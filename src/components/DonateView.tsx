@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { ArrowLeft, Check, Copy, Heart, ShieldCheck, Wallet } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { ArrowLeft, Check, Copy, Heart, RefreshCw, ShieldCheck, Wallet } from 'lucide-react';
 import type { AuthUser } from '../types.ts';
 import { ConfirmButton } from './TactileButtons.tsx';
 
@@ -8,26 +8,20 @@ interface DonateViewProps {
   onBack: () => void;
 }
 
-export function DonateView({ currentUser, onBack }: DonateViewProps) {
+export function DonateView({ currentUser: _currentUser, onBack }: DonateViewProps) {
   const [copiedPhone, setCopiedPhone] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [donateCode, setDonateCode] = useState('482910');
 
+  const generateNewCode = useCallback(() => {
+    const generated = String(Math.floor(100000 + Math.random() * 900000));
+    setDonateCode(generated);
+  }, []);
+
+  // Generate a fresh 6-digit code every time DonateView mounts or when user clicks reset
   useEffect(() => {
-    const storageKey = `bus_donate_code_${currentUser ? `${currentUser.authType}:${currentUser.identifier}` : 'guest'}`;
-    try {
-      const existing = window.localStorage.getItem(storageKey);
-      if (existing && /^\d{6}$/.test(existing)) {
-        setDonateCode(existing);
-      } else {
-        const generated = String(Math.floor(100000 + Math.random() * 900000));
-        window.localStorage.setItem(storageKey, generated);
-        setDonateCode(generated);
-      }
-    } catch {
-      setDonateCode('482910');
-    }
-  }, [currentUser]);
+    generateNewCode();
+  }, [generateNewCode]);
 
   const handleCopyPhone = async () => {
     try {
@@ -130,14 +124,20 @@ export function DonateView({ currentUser, onBack }: DonateViewProps) {
 
         {/* Unique 6-digit Code for User */}
         <div className="rounded-xl border border-cyan-400/40 bg-[#071222] p-4 text-xs space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-slate-300 font-semibold flex items-center gap-1.5">
-              <Wallet className="h-4 w-4 text-cyan-400" />
-              <span>Nội dung mô tả chuyển khoản riêng của bạn:</span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-300 font-semibold flex items-center gap-1.5 min-w-0">
+              <Wallet className="h-4 w-4 text-cyan-400 shrink-0" />
+              <span className="truncate">Nội dung mô tả chuyển khoản riêng của bạn:</span>
             </span>
-            <span className="rounded-md bg-cyan-500/20 px-2 py-0.5 font-mono text-[11px] font-bold text-cyan-300 border border-cyan-400/40">
-              6 số riêng biệt
-            </span>
+            <button
+              type="button"
+              onClick={generateNewCode}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/60 bg-cyan-500/15 px-3 py-1.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer shrink-0 transition-colors"
+              title="Tạo mã 6 số mới"
+            >
+              <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+              <span>Tạo mã mới</span>
+            </button>
           </div>
 
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 rounded-xl border border-slate-700 bg-[#0b1628] p-3.5">
@@ -164,7 +164,7 @@ export function DonateView({ currentUser, onBack }: DonateViewProps) {
           </div>
 
           <p className="text-[11px] text-slate-400 leading-relaxed">
-            * Mỗi tài khoản khi truy cập sẽ hiển thị 6 số riêng biệt này. Khi bạn ghi đúng nội dung <strong className="text-slate-200 font-mono">{transferContent}</strong> khi chuyển khoản qua Zalo Pay, hệ thống sẽ ghi nhận và tự động cộng quyền lợi Owner 1 lần cho bạn.
+            * Mỗi lần bạn mở lại trang hoặc bấm <strong className="text-cyan-300">&quot;Tạo mã mới&quot;</strong>, mã 6 số sẽ tự động được làm mới (reset). Khi chuyển khoản qua Zalo Pay với nội dung <strong className="text-slate-200 font-mono">{transferContent}</strong>, hệ thống sẽ ghi nhận quyền lợi Owner 1 lần.
           </p>
         </div>
 
