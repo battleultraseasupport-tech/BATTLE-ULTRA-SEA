@@ -719,7 +719,14 @@ function extractCookieToken(req: express.Request): string | null {
 function isHttpsRequest(req: express.Request): boolean {
   const forwardedProto = req.headers['x-forwarded-proto'];
   if (typeof forwardedProto === 'string') {
-    return forwardedProto.split(',')[0].trim().toLowerCase() === 'https';
+    if (forwardedProto.split(',')[0].trim().toLowerCase() === 'https') {
+      return true;
+    }
+  }
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim().toLowerCase() : '';
+  const referer = typeof req.headers.referer === 'string' ? req.headers.referer.trim().toLowerCase() : '';
+  if (origin.startsWith('https://') || referer.startsWith('https://')) {
+    return true;
   }
   return Boolean(req.secure);
 }

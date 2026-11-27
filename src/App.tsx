@@ -23,6 +23,87 @@ import type {
   UpdateAnnouncement,
 } from './types.ts';
 
+const ACTIVE_TOKEN_STORAGE_KEY = 'bus_active_session_token_v1';
+const SAVED_SESSIONS_STORAGE_KEY = 'bus_saved_sessions_v1';
+
+function readStorageItem(key: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const fromLocal = window.localStorage.getItem(key);
+    if (fromLocal) return fromLocal;
+  } catch {
+    // Ignore storage access restriction
+  }
+  try {
+    return window.sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorageItem(key: string, value: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (value === null) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, value);
+    }
+  } catch {
+    // Ignore storage access restriction
+  }
+  try {
+    if (value === null) {
+      window.sessionStorage.removeItem(key);
+    } else {
+      window.sessionStorage.setItem(key, value);
+    }
+  } catch {
+    // Ignore storage access restriction
+  }
+}
+
+function readStoredToken(): string | null {
+  const raw = readStorageItem(ACTIVE_TOKEN_STORAGE_KEY);
+  return raw && raw.trim() ? raw.trim() : null;
+}
+
+function writeStoredToken(token: string | null): void {
+  writeStorageItem(ACTIVE_TOKEN_STORAGE_KEY, token && token.trim() ? token.trim() : null);
+}
+
+function readStoredSessions(): SavedAccountSession[] {
+  const raw = readStorageItem(SAVED_SESSIONS_STORAGE_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is SavedAccountSession =>
+        Boolean(item) &&
+        typeof item.token === 'string' &&
+        item.token.trim().length > 0 &&
+        Boolean(item.user) &&
+        typeof item.user.identifier === 'string' &&
+        (item.user.authType === 'gmail' || item.user.authType === 'roblox')
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredSessions(sessions: SavedAccountSession[]): void {
+  if (sessions.length === 0) {
+    writeStorageItem(SAVED_SESSIONS_STORAGE_KEY, null);
+    return;
+  }
+  try {
+    writeStorageItem(SAVED_SESSIONS_STORAGE_KEY, JSON.stringify(sessions));
+  } catch {
+    // Ignore serialization failure
+  }
+}
+
 function readPageFromHash(): AppPage {
   if (typeof window === 'undefined') return 'announcement';
   if (window.location.hash.startsWith('#/reset-password')) return 'reset-password';
@@ -39,11 +120,13 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Auth session restored from HttpOnly cookie on load and kept in React memory
+  // Auth session restored from HttpOnly cookie or persistent signed token on load
   const [authReady, setAuthReady] = useState(false);
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
-  const [savedSessions, setSavedSessions] = useState<SavedAccountSession[]>([]);
+  const [savedSessions, setSavedSessions] = useState<SavedAccountSession[]>(() =>
+    readStoredSessions()
+  );
   const [addAccountMode, setAddAccountMode] = useState<'login' | 'register' | null>(null);
 
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
@@ -99,40 +182,64 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    const loadAuthStatusWithRetry = async () => {
-      for (let attempt = 0; attempt < 2; attempt++) {
+    const loadAuthStatusWithRetry = async (candidateToken: string | null) => {
+      for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          const res = await apiFetch('/api/auth/status');
+          const res = await apiFetch('/api/auth/status', {
+            headers: candidateToken ? { Authorization: `Bearer ${candidateToken}` } : {},
+          });
           if (res.ok) {
             return await readJsonSafe<{
               user?: AuthUser | null;
               token?: string | null;
+              banned?: boolean;
             }>(res);
           }
-          if (res.status < 500 || attempt === 1) {
+          if (res.status < 500 || attempt === 2) {
             return null;
           }
         } catch {
-          if (attempt === 1) return null;
+          if (attempt === 2) return null;
         }
-        await new Promise((resolve) => window.setTimeout(resolve, 450));
+        await new Promise((resolve) => window.setTimeout(resolve, 450 * (attempt + 1)));
       }
       return null;
     };
 
     (async () => {
       try {
-        const data = await loadAuthStatusWithRetry();
-        if (active && data?.user && data?.token) {
+        const storedSessions = readStoredSessions();
+        const candidateToken = readStoredToken() || storedSessions[0]?.token || null;
+        const data = await loadAuthStatusWithRetry(candidateToken);
+        if (active && data?.banned) {
+          writeStoredToken(null);
+          writeStoredSessions([]);
+          setSavedSessions([]);
+        } else if (active && data?.user && data?.token) {
           const restored = { token: data.token, user: data.user };
+          const mergedSessions = [
+            ...storedSessions.filter(
+              (s) =>
+                !(
+                  s.user.authType === restored.user.authType &&
+                  s.user.identifier === restored.user.identifier
+                )
+            ),
+            restored,
+          ];
+          writeStoredToken(data.token);
+          writeStoredSessions(mergedSessions);
           setAuthToken(data.token);
           setCurrentUser(data.user);
-          setSavedSessions([restored]);
+          setSavedSessions(mergedSessions);
           await Promise.all([
             fetchState(data.token),
             fetchNotifyPreference(data.token),
           ]);
           return;
+        } else if (active && data && !data.user && candidateToken) {
+          // Server explicitly responded with no valid session -> clear stale active token
+          writeStoredToken(null);
         }
       } catch {
         // Fallback cleanly to unauthenticated state if status check fails
@@ -150,7 +257,7 @@ export default function App() {
     };
   }, []);
 
-  // Keep session cookie sliding forward & sync latest Owner edits across tabs/devices
+  // Keep session cookie & local token sliding forward & sync latest Owner edits across tabs/devices
   useEffect(() => {
     if (!currentUser) return;
     let lastSyncAt = Date.now();
@@ -161,7 +268,10 @@ export default function App() {
       if (!force && Date.now() - lastSyncAt < 5 * 60 * 1000) return;
       inFlight = true;
       try {
-        const res = await apiFetch('/api/auth/status');
+        const activeToken = authToken || readStoredToken();
+        const res = await apiFetch('/api/auth/status', {
+          headers: activeToken ? { Authorization: `Bearer ${activeToken}` } : {},
+        });
         if (!res.ok) return;
         lastSyncAt = Date.now();
         const data = await readJsonSafe<{
@@ -170,16 +280,19 @@ export default function App() {
           banned?: boolean;
         }>(res);
         if (data.banned) {
+          writeStoredToken(null);
+          writeStoredSessions([]);
           setAuthToken(null);
           setCurrentUser(null);
           setSavedSessions([]);
           return;
         }
         if (data.user && data.token) {
+          writeStoredToken(data.token);
           setAuthToken(data.token);
           setCurrentUser(data.user);
-          setSavedSessions((prev) =>
-            prev.some(
+          setSavedSessions((prev) => {
+            const next = prev.some(
               (s) =>
                 s.user.authType === data.user!.authType &&
                 s.user.identifier === data.user!.identifier
@@ -190,8 +303,10 @@ export default function App() {
                     ? { token: data.token!, user: data.user! }
                     : s
                 )
-              : [...prev, { token: data.token!, user: data.user! }]
-          );
+              : [...prev, { token: data.token!, user: data.user! }];
+            writeStoredSessions(next);
+            return next;
+          });
           await fetchState(data.token);
         }
       } catch {
@@ -216,7 +331,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.clearInterval(intervalId);
     };
-  }, [currentUser, fetchState]);
+  }, [authToken, currentUser, fetchState]);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -261,18 +376,23 @@ export default function App() {
 
   const handleAuthSuccess = async (session: { token: string; user: AuthUser }) => {
     setAuthReady(true);
+    writeStoredToken(session.token);
     setAuthToken(session.token);
     setCurrentUser(session.user);
-    setSavedSessions((prev) => [
-      ...prev.filter(
-        (s) =>
-          !(
-            s.user.authType === session.user.authType &&
-            s.user.identifier === session.user.identifier
-          )
-      ),
-      session,
-    ]);
+    setSavedSessions((prev) => {
+      const next = [
+        ...prev.filter(
+          (s) =>
+            !(
+              s.user.authType === session.user.authType &&
+              s.user.identifier === session.user.identifier
+            )
+        ),
+        session,
+      ];
+      writeStoredSessions(next);
+      return next;
+    });
     setAddAccountMode(null);
     setNotifyNotice(null);
     await Promise.all([fetchState(session.token), fetchNotifyPreference(session.token)]);
@@ -295,16 +415,19 @@ export default function App() {
     } catch {
       // Keep local memory session if network hiccups
     }
+    writeStoredToken(activeSession.token);
     setAuthToken(activeSession.token);
     setCurrentUser(activeSession.user);
-    setSavedSessions((prev) =>
-      prev.map((s) =>
+    setSavedSessions((prev) => {
+      const next = prev.map((s) =>
         s.user.authType === activeSession.user.authType &&
         s.user.identifier === activeSession.user.identifier
           ? activeSession
           : s
-      )
-    );
+      );
+      writeStoredSessions(next);
+      return next;
+    });
     setAddAccountMode(null);
     setNotifyNotice(null);
     await Promise.all([
@@ -319,6 +442,8 @@ export default function App() {
     } catch {
       // Clear client state even if logout request fails
     }
+    writeStoredToken(null);
+    writeStoredSessions([]);
     setAuthToken(null);
     setCurrentUser(null);
     setSavedSessions([]);
@@ -381,13 +506,17 @@ export default function App() {
 
   const recoverAuthToken = useCallback(async (): Promise<string | null> => {
     try {
-      const res = await apiFetch('/api/auth/status');
+      const candidate = authToken || readStoredToken();
+      const res = await apiFetch('/api/auth/status', {
+        headers: candidate ? { Authorization: `Bearer ${candidate}` } : {},
+      });
       if (!res.ok) return null;
       const data = await readJsonSafe<{
         user?: AuthUser | null;
         token?: string | null;
       }>(res);
       if (data.user && data.token) {
+        writeStoredToken(data.token);
         setAuthToken(data.token);
         setCurrentUser(data.user);
         return data.token;
@@ -396,7 +525,7 @@ export default function App() {
     } catch {
       return null;
     }
-  }, []);
+  }, [authToken]);
 
   const fetchWithSessionRetry = useCallback(
     async (url: string, body: unknown): Promise<Response> => {
