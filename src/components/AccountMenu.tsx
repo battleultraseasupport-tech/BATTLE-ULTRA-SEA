@@ -293,7 +293,7 @@ export function AccountMenu({
         onClick={handleToggleOpen}
         aria-label="Mở menu tài khoản"
         aria-expanded={open}
-        className={`inline-flex h-10 w-10 items-center justify-center rounded-xl border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+        className={`inline-flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-xl border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
           open
             ? 'border-amber-400/75 bg-amber-400/15 text-amber-200'
             : 'border-slate-600 bg-[#0d1e36] text-slate-100 hover:border-amber-400/60 hover:text-amber-200'
@@ -303,7 +303,7 @@ export function AccountMenu({
       </button>
 
       {open && (
-        <div className="absolute right-0 mt-2.5 w-[min(92vw,340px)] rounded-2xl border border-slate-700/80 bg-[#0b1628]/98 p-4 shadow-2xl backdrop-blur-xl z-50">
+        <div className="absolute right-0 mt-2.5 w-[min(calc(100vw-1.5rem),340px)] max-h-[80vh] overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#0b1628]/98 p-3.5 sm:p-4 shadow-2xl backdrop-blur-xl z-50">
           {/* Top Account Identity Header */}
           <div className="mb-3 flex items-center gap-3 rounded-xl border border-slate-700/60 bg-[#071222] px-3.5 py-2.5">
             {isGmail ? (
@@ -554,7 +554,7 @@ export function AccountMenu({
                       value={pwOtpCode}
                       onChange={handlePasswordOtpChange}
                       placeholder="000000"
-                      className="w-full rounded-xl border border-amber-400/60 bg-[#071222] px-3 py-2.5 text-center font-mono text-xl font-bold tracking-[0.4em] text-amber-300 placeholder-slate-600 focus:border-amber-400 focus:outline-none"
+                      className="w-full rounded-xl border border-amber-400/60 bg-[#071222] px-3 py-2.5 text-center font-mono text-xl font-bold tracking-[0.28em] sm:tracking-[0.4em] text-amber-300 placeholder-slate-600 focus:border-amber-400 focus:outline-none"
                     />
                     <p className="mt-1.5 text-center text-[11px] text-slate-400">
                       {pwLoading
@@ -589,13 +589,13 @@ export function AccountMenu({
                         value={currentPassword}
                         onChange={(e) => setCurrentPassword(e.target.value)}
                         placeholder="Nhập mật khẩu hiện tại..."
-                        className="w-full bg-transparent px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none"
+                        className="min-w-0 w-full bg-transparent px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none"
                       />
                       <button
                         type="button"
                         onClick={() => setShowPasswords((prev) => !prev)}
                         aria-label={showPasswords ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                        className="px-2.5 py-2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                        className="px-2.5 py-2 text-slate-400 hover:text-slate-200 shrink-0 cursor-pointer"
                       >
                         {showPasswords ? (
                           <EyeOff className="h-3.5 w-3.5" />

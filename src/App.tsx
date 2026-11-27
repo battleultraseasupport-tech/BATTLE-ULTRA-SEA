@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  Bell,
   Gift,
   LifeBuoy,
   Loader2,
@@ -690,8 +691,8 @@ export default function App() {
   if (page === 'reset-password') {
     return (
       <div className="min-h-screen bg-transparent text-slate-100">
-        <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0b1020]/75 backdrop-blur-md">
-          <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6 lg:px-8">
+        <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0b1020]/85 backdrop-blur-md">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3.5 py-2.5 sm:px-6 sm:py-3.5 lg:px-8">
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
@@ -699,10 +700,10 @@ export default function App() {
                   setAddAccountMode(null);
                   navigateTo('announcement');
                 }}
-                className="inline-flex items-center gap-2 rounded-xl border border-slate-600 bg-[#0d1e36] px-3.5 py-2 text-sm font-bold text-slate-100 transition-colors hover:border-amber-400/60 hover:text-amber-200 whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-600 bg-[#0d1e36] px-3 py-2 text-xs sm:text-sm font-bold text-slate-100 transition-colors hover:border-amber-400/60 hover:text-amber-200 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ArrowLeft className="h-4 w-4 shrink-0" />
-                <span>{currentUser ? 'Về Trang Chủ' : 'Quay lại Đăng Nhập'}</span>
+                <span>{currentUser ? 'Về Trang Chủ' : 'Quay lại'}</span>
               </button>
             </div>
 
@@ -712,7 +713,7 @@ export default function App() {
               </span>
             </div>
 
-            <span className="font-display text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
+            <span className="font-display text-sm sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
               BATTLE ULTRA SEA
             </span>
           </div>
@@ -727,7 +728,7 @@ export default function App() {
           />
         </main>
 
-        <footer className="border-t border-slate-800/70 py-6 text-center text-xs text-slate-400">
+        <footer className="border-t border-slate-800/70 px-4 py-6 text-center text-xs text-slate-400">
           BATTLE ULTRA SEA · Cổng Thông Báo Cập Nhật &amp; Hỗ Trợ
         </footer>
       </div>
@@ -752,17 +753,17 @@ export default function App() {
 
     return (
       <div className="min-h-screen bg-transparent text-slate-100">
-        <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0b1020]/75 backdrop-blur-md">
-          <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6 lg:px-8">
+        <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0b1020]/85 backdrop-blur-md">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3.5 py-2.5 sm:px-6 sm:py-3.5 lg:px-8">
             <div className="flex items-center gap-2 shrink-0">
               {isGuestSupportPage ? (
                 <button
                   type="button"
                   onClick={() => navigateTo('announcement')}
-                  className="inline-flex items-center gap-2 rounded-xl border border-slate-600 bg-[#0d1e36] px-3.5 py-2 text-sm font-bold text-slate-100 transition-colors hover:border-amber-400/60 hover:text-amber-200 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-600 bg-[#0d1e36] px-3 py-2 text-xs sm:text-sm font-bold text-slate-100 transition-colors hover:border-amber-400/60 hover:text-amber-200 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <ArrowLeft className="h-4 w-4 shrink-0" />
-                  <span>Quay lại Đăng Nhập</span>
+                  <span>Quay lại</span>
                 </button>
               ) : (
                 <button
@@ -771,7 +772,7 @@ export default function App() {
                     setAddAccountMode(null);
                     navigateTo('support');
                   }}
-                  className="inline-flex items-center gap-2 rounded-xl border border-amber-400/70 bg-amber-400/15 px-3.5 py-2 text-sm font-bold text-amber-300 transition-colors hover:bg-amber-400/25 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-400/70 bg-amber-400/15 px-3 py-2 text-xs sm:text-sm font-bold text-amber-300 transition-colors hover:bg-amber-400/25 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <LifeBuoy className="h-4 w-4 shrink-0" />
                   <span>Support</span>
@@ -785,7 +786,7 @@ export default function App() {
               </span>
             </div>
 
-            <span className="font-display text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
+            <span className="font-display text-sm sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
               BATTLE ULTRA SEA
             </span>
           </div>
@@ -814,7 +815,7 @@ export default function App() {
             />
           )}
         </main>
-        <footer className="border-t border-slate-800/70 py-6 text-center text-xs text-slate-400">
+        <footer className="border-t border-slate-800/70 px-4 py-6 text-center text-xs text-slate-400">
           BATTLE ULTRA SEA · Cổng Thông Báo Cập Nhật &amp; Hỗ Trợ
         </footer>
       </div>
@@ -822,12 +823,38 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-transparent text-slate-100">
-      {/* Top Bar: Support button pinned at top-left corner */}
-      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0b1020]/75 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6 lg:px-8">
-          {/* Zone 1 (Top-Left Corner): Support & Nhận Code Mới / Back button */}
-          <div className="flex items-center gap-2 shrink-0">
+    <div className="min-h-screen bg-transparent pb-20 text-slate-100 md:pb-0">
+      {/* Top Bar: Compact Brand + Account Menu on Mobile, Full 3-Zone Header on Desktop */}
+      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0b1020]/85 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-3.5 py-2.5 sm:px-6 sm:py-3.5 lg:px-8">
+          {/* Mobile Brand & Active Page (Left) */}
+          <div className="flex min-w-0 items-center gap-2 md:hidden">
+            <a
+              href="#/"
+              onClick={(e) => {
+                e.preventDefault();
+                navigateTo('announcement');
+              }}
+              className="font-display text-sm font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
+            >
+              BATTLE ULTRA SEA
+            </a>
+            <span aria-hidden="true" className="text-slate-600 text-xs">
+              ·
+            </span>
+            <span className="truncate text-xs font-semibold text-amber-300">
+              {page === 'support'
+                ? 'Support'
+                : page === 'codes'
+                ? 'Code Mới'
+                : page === 'members'
+                ? 'Thành Viên'
+                : 'Thông Báo'}
+            </span>
+          </div>
+
+          {/* Desktop Zone 1 (Top-Left Corner): Navigation buttons */}
+          <div className="hidden md:flex items-center gap-2 shrink-0">
             {page !== 'announcement' && (
               <button
                 type="button"
@@ -870,7 +897,7 @@ export default function App() {
             )}
           </div>
 
-          {/* Zone 2: Single active page title (switches when navigating between pages) */}
+          {/* Desktop Zone 2: Single active page title */}
           <div className="hidden md:flex items-center justify-center text-sm font-semibold">
             {page === 'support' ? (
               <span className="text-white underline underline-offset-8 decoration-amber-400 whitespace-nowrap shrink-0">
@@ -891,7 +918,7 @@ export default function App() {
             )}
           </div>
 
-          {/* Zone 3: 3-line Account Menu & Brand wordmark */}
+          {/* Zone 3: Account Menu & Desktop Brand wordmark */}
           <div className="flex items-center gap-3 shrink-0">
             <a
               href="#/"
@@ -899,7 +926,7 @@ export default function App() {
                 e.preventDefault();
                 navigateTo('announcement');
               }}
-              className="hidden sm:inline font-display text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
+              className="hidden md:inline font-display text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
             >
               BATTLE ULTRA SEA
             </a>
@@ -920,17 +947,17 @@ export default function App() {
 
       <main>
         {loading ? (
-          <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 text-slate-400">
+          <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 px-4 text-slate-400">
             <Loader2 className="h-8 w-8 animate-spin text-amber-400" />
-            <span className="text-sm">Đang tải cổng thông tin BATTLE ULTRA SEA...</span>
+            <span className="text-sm text-center">Đang tải cổng thông tin BATTLE ULTRA SEA...</span>
           </div>
         ) : loadError || !portalState ? (
-          <div className="mx-auto mt-16 max-w-md rounded-2xl border border-red-500/40 bg-[#0d1e36] p-6 text-center">
+          <div className="mx-4 mt-12 sm:mx-auto sm:mt-16 max-w-md rounded-2xl border border-red-500/40 bg-[#0d1e36] p-6 text-center">
             <p className="text-sm text-red-200">{loadError || 'Lỗi tải dữ liệu.'}</p>
             <button
               type="button"
               onClick={() => fetchState()}
-              className="mt-4 rounded-xl border border-slate-600 bg-[#071222] px-4 py-2 text-sm font-semibold text-white hover:border-amber-400 cursor-pointer"
+              className="mt-4 min-h-[44px] rounded-xl border border-slate-600 bg-[#071222] px-5 py-2.5 text-sm font-semibold text-white hover:border-amber-400 cursor-pointer"
             >
               Thử lại
             </button>
@@ -979,9 +1006,63 @@ export default function App() {
         )}
       </main>
 
-      <footer className="border-t border-slate-800/70 py-6 text-center text-xs text-slate-400">
+      <footer className="border-t border-slate-800/70 px-4 py-6 text-center text-xs text-slate-400">
         BATTLE ULTRA SEA · Cổng Thông Báo Cập Nhật &amp; Hỗ Trợ
       </footer>
+
+      {/* Mobile Fixed Bottom Thumb-Zone Navigation Bar */}
+      <nav
+        aria-label="Điều hướng chính trên điện thoại"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-white/15 bg-[#0b1020]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className={`grid h-14 ${canViewMembers ? 'grid-cols-4' : 'grid-cols-3'}`}>
+          <button
+            type="button"
+            onClick={() => navigateTo('announcement')}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+              page === 'announcement' ? 'text-amber-300' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Bell className="h-5 w-5 shrink-0" />
+            <span className="whitespace-nowrap">Thông Báo</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateTo('support')}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+              page === 'support' ? 'text-amber-300' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <LifeBuoy className="h-5 w-5 shrink-0" />
+            <span className="whitespace-nowrap">Support</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateTo('codes')}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+              page === 'codes' ? 'text-red-300' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Gift className="h-5 w-5 shrink-0" />
+            <span className="whitespace-nowrap">Code Mới</span>
+          </button>
+
+          {canViewMembers && (
+            <button
+              type="button"
+              onClick={() => navigateTo('members')}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                page === 'members' ? 'text-cyan-300' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Users className="h-5 w-5 shrink-0" />
+              <span className="whitespace-nowrap">Thành Viên</span>
+            </button>
+          )}
+        </div>
+      </nav>
     </div>
   );
 }

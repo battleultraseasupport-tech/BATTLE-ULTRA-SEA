@@ -177,9 +177,9 @@ export function HumanVerifyModal({
       role="dialog"
       aria-modal="true"
       aria-label="Tôi không phải người máy"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-4"
     >
-      <div className="w-full max-w-lg rounded-2xl border border-amber-400/50 bg-[#0d1e36] p-5 sm:p-6 shadow-2xl">
+      <div className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl border border-amber-400/50 bg-[#0d1e36] p-4 sm:p-6 shadow-2xl">
         {/* Header */}
         <div className="mb-3 flex items-center justify-between gap-3 border-b border-slate-700/70 pb-3">
           <div className="flex items-center gap-2">
@@ -212,10 +212,10 @@ export function HumanVerifyModal({
           </div>
         ) : (
           <div>
-            <div className="grid grid-cols-2 gap-3 sm:gap-4">
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
               {/* Left: Target Reference 3D Orientation */}
-              <div className="flex items-center justify-center rounded-xl border border-cyan-400/35 bg-[#071222] p-3">
-                <div className="relative h-36 w-36 sm:h-44 sm:w-44 overflow-hidden rounded-full border-2 border-cyan-400/40 bg-[#06101f] shadow-[0_0_24px_rgba(34,211,238,0.16)]">
+              <div className="flex items-center justify-center rounded-xl border border-cyan-400/35 bg-[#071222] p-2 sm:p-3">
+                <div className="relative h-28 w-28 min-[390px]:h-36 min-[390px]:w-36 sm:h-44 sm:w-44 overflow-hidden rounded-full border-2 border-cyan-400/40 bg-[#06101f] shadow-[0_0_24px_rgba(34,211,238,0.16)]">
                   <Captcha3DViewport
                     shapeId={challenge.shapeId}
                     angleDeg={challenge.targetAngle}
@@ -225,8 +225,8 @@ export function HumanVerifyModal({
               </div>
 
               {/* Right: User Rotatable 3D Orientation */}
-              <div className="flex items-center justify-center rounded-xl border border-amber-400/45 bg-[#071222] p-3">
-                <div className="relative h-36 w-36 sm:h-44 sm:w-44 overflow-hidden rounded-full border-2 border-amber-400/50 bg-[#06101f] shadow-[0_0_24px_rgba(251,191,36,0.18)]">
+              <div className="flex items-center justify-center rounded-xl border border-amber-400/45 bg-[#071222] p-2 sm:p-3">
+                <div className="relative h-28 w-28 min-[390px]:h-36 min-[390px]:w-36 sm:h-44 sm:w-44 overflow-hidden rounded-full border-2 border-amber-400/50 bg-[#06101f] shadow-[0_0_24px_rgba(251,191,36,0.18)]">
                   <Captcha3DViewport
                     shapeId={challenge.shapeId}
                     angleDeg={displayAngle}
@@ -238,12 +238,12 @@ export function HumanVerifyModal({
             </div>
 
             {/* Rotate Left / Right Buttons */}
-            <div className="mt-3.5 flex items-center justify-center gap-3">
+            <div className="mt-3.5 grid grid-cols-2 sm:flex sm:items-center sm:justify-center gap-2.5 sm:gap-3">
               <button
                 type="button"
                 disabled={submitting}
                 onClick={() => handleRotate(-45)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-600 bg-[#071222] px-4 py-2.5 text-xs font-bold text-slate-100 transition-colors hover:border-cyan-400/70 hover:text-cyan-200 cursor-pointer disabled:opacity-50"
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-600 bg-[#071222] px-4 py-2.5 text-xs font-bold text-slate-100 transition-colors hover:border-cyan-400/70 hover:text-cyan-200 cursor-pointer disabled:opacity-50"
               >
                 <RotateCcw className="h-4 w-4 shrink-0" />
                 <span>Xoay trái</span>
@@ -252,7 +252,7 @@ export function HumanVerifyModal({
                 type="button"
                 disabled={submitting}
                 onClick={() => handleRotate(45)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-600 bg-[#071222] px-4 py-2.5 text-xs font-bold text-slate-100 transition-colors hover:border-amber-400/70 hover:text-amber-200 cursor-pointer disabled:opacity-50"
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-600 bg-[#071222] px-4 py-2.5 text-xs font-bold text-slate-100 transition-colors hover:border-amber-400/70 hover:text-amber-200 cursor-pointer disabled:opacity-50"
               >
                 <span>Xoay phải</span>
                 <RotateCw className="h-4 w-4 shrink-0" />
@@ -260,18 +260,18 @@ export function HumanVerifyModal({
             </div>
 
             {/* Modal Footer: Decline / Confirm */}
-            <div className="mt-5 flex items-center justify-between gap-3 border-t border-slate-700/60 pt-4">
+            <div className="mt-5 grid grid-cols-2 sm:flex sm:items-center sm:justify-between gap-3 border-t border-slate-700/60 pt-4">
               <DeclineButton
                 label="Từ Chối"
                 onClick={onClose}
                 disabled={submitting}
-                className="px-5 py-2.5 text-xs"
+                className="w-full sm:w-auto min-h-[44px] px-4 sm:px-5 py-2.5 text-xs"
               />
               <ConfirmButton
                 label={challenge.step === 1 ? 'Tiếp Theo' : 'Xác Nhận'}
                 state={submitting ? 'loading' : 'idle'}
                 onClick={handleConfirmStep}
-                className="px-6 py-2.5 text-xs"
+                className="w-full sm:w-auto min-h-[44px] px-4 sm:px-6 py-2.5 text-xs"
               />
             </div>
           </div>

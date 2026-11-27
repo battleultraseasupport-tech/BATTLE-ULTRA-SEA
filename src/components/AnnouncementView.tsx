@@ -286,29 +286,29 @@ export function AnnouncementView({
   };
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-4 pb-16 pt-6 sm:px-6 lg:px-8">
+    <div className="mx-auto w-full max-w-5xl px-3.5 pb-12 pt-4 sm:px-6 sm:pb-16 sm:pt-6 lg:px-8">
       {/* Centered Brand Showcase with Attached Logo */}
       <section className="relative flex flex-col items-center text-center">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute top-0 flex h-56 w-96 items-center justify-center"
+          className="pointer-events-none absolute top-0 flex h-44 w-full max-w-sm items-center justify-center overflow-hidden sm:h-56"
         >
-          <div className="h-48 w-48 -translate-x-10 rounded-full bg-red-600/25 blur-3xl" />
-          <div className="h-48 w-48 translate-x-10 rounded-full bg-blue-500/25 blur-3xl" />
+          <div className="h-40 w-40 -translate-x-8 rounded-full bg-red-600/25 blur-3xl sm:h-48 sm:w-48 sm:-translate-x-10" />
+          <div className="h-40 w-40 translate-x-8 rounded-full bg-blue-500/25 blur-3xl sm:h-48 sm:w-48 sm:translate-x-10" />
         </div>
-        <div className="relative mb-5 flex items-center justify-center">
+        <div className="relative mb-4 flex items-center justify-center sm:mb-5">
           {!logoError ? (
             <img
               src="/assets/aistudio/BATTLE_ULTRA_SEA_dd84808b.png"
               alt="Logo BATTLE ULTRA SEA"
               referrerPolicy="no-referrer"
               onError={() => setLogoError(true)}
-              className="h-44 w-auto object-contain drop-shadow-[0_14px_30px_rgba(6,182,212,0.28)] sm:h-52"
+              className="h-32 w-auto object-contain drop-shadow-[0_14px_30px_rgba(6,182,212,0.28)] sm:h-48"
             />
           ) : (
-            <div className="flex h-44 w-64 flex-col items-center justify-center rounded-2xl border border-slate-700/60 bg-[#0d1e36] p-6">
-              <Anchor className="mb-2 h-10 w-10 text-amber-400" />
-              <span className="font-display text-2xl font-extrabold tracking-tight text-white">
+            <div className="flex h-32 w-56 flex-col items-center justify-center rounded-2xl border border-slate-700/60 bg-[#0d1e36] p-5 sm:h-44 sm:w-64 sm:p-6">
+              <Anchor className="mb-2 h-8 w-8 text-amber-400 sm:h-10 sm:w-10" />
+              <span className="font-display text-xl font-extrabold tracking-tight text-white sm:text-2xl">
                 BATTLE ULTRA SEA
               </span>
             </div>
@@ -317,11 +317,11 @@ export function AnnouncementView({
 
         {/* Direct On-Web Edit Controls Bar (Visible ONLY to Owner) */}
         {isAdmin && (
-          <div className="mb-6 flex flex-wrap items-center justify-center gap-3">
+          <div className="mb-5 flex w-full flex-wrap items-center justify-center gap-2.5 sm:mb-6 sm:w-auto sm:gap-3">
             <button
               type="button"
               onClick={openAnnouncementEditor}
-              className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex min-h-[44px] flex-1 sm:flex-initial items-center justify-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 editorMode === 'announcement'
                   ? 'border-amber-400/70 bg-amber-400/15 text-amber-200'
                   : 'border-slate-700/80 bg-[#0d1e36] text-slate-300 hover:border-slate-500 hover:text-white'
@@ -334,7 +334,7 @@ export function AnnouncementView({
             <button
               type="button"
               onClick={openMaintenanceEditor}
-              className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex min-h-[44px] flex-1 sm:flex-initial items-center justify-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 editorMode === 'maintenance'
                   ? 'border-amber-400/70 bg-amber-400/15 text-amber-200'
                   : 'border-slate-700/80 bg-[#0d1e36] text-slate-300 hover:border-slate-500 hover:text-white'
@@ -347,7 +347,7 @@ export function AnnouncementView({
         )}
 
         {isAdmin && feedbackMsg && (
-          <div className="mb-5 inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/60 px-4 py-2 text-sm text-emerald-200">
+          <div className="mb-5 inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/60 px-4 py-2 text-xs sm:text-sm text-emerald-200">
             <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
             <span>{feedbackMsg}</span>
           </div>
@@ -356,7 +356,7 @@ export function AnnouncementView({
 
       {/* Inline Editor: Edit Update Announcement */}
       {isAdmin && editorMode === 'announcement' && (
-        <section className="rounded-2xl border border-amber-400/35 bg-[#0d1e36] p-6 sm:p-8 shadow-2xl">
+        <section className="rounded-2xl border border-amber-400/35 bg-[#0d1e36] p-4 sm:p-8 shadow-2xl">
           <div className="mb-6 flex items-center justify-between gap-4 border-b border-slate-700/60 pb-4">
             <div>
               <h2 className="font-display text-xl font-bold text-white">
@@ -436,7 +436,7 @@ export function AnnouncementView({
                 <button
                   type="button"
                   onClick={() => setDraftHighlights((prev) => [...prev, ''])}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#071222] px-3 py-1.5 text-xs font-semibold text-amber-300 hover:border-amber-400/60 cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-700 bg-[#071222] px-3 py-1.5 text-xs font-semibold text-amber-300 hover:border-amber-400/60 cursor-pointer shrink-0"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   <span>Thêm dòng</span>
@@ -445,7 +445,7 @@ export function AnnouncementView({
               <div className="space-y-2.5">
                 {draftHighlights.map((item, idx) => (
                   <div key={idx} className="flex items-center gap-2">
-                    <span className="w-7 text-right font-mono text-xs text-slate-400 tabular-nums shrink-0">
+                    <span className="w-6 text-right font-mono text-xs text-slate-400 tabular-nums shrink-0">
                       {String(idx + 1).padStart(2, '0')}.
                     </span>
                     <input
@@ -456,7 +456,7 @@ export function AnnouncementView({
                         setDraftHighlights((prev) => prev.map((row, i) => (i === idx ? val : row)));
                       }}
                       placeholder="Nội dung tính năng / sửa lỗi..."
-                      className="flex-1 rounded-xl border border-slate-700 bg-[#071222] px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                      className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#071222] px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
                     />
                     <button
                       type="button"
@@ -464,7 +464,7 @@ export function AnnouncementView({
                         setDraftHighlights((prev) => prev.filter((_, i) => i !== idx))
                       }
                       aria-label="Xóa dòng"
-                      className="rounded-lg border border-slate-700/80 bg-[#071222] p-2.5 text-slate-400 hover:border-red-500/60 hover:text-red-400 cursor-pointer"
+                      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-slate-700/80 bg-[#071222] p-2.5 text-slate-400 hover:border-red-500/60 hover:text-red-400 cursor-pointer shrink-0"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -473,18 +473,20 @@ export function AnnouncementView({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-4 border-t border-slate-700/60 pt-5">
+            <div className="grid grid-cols-2 gap-3 border-t border-slate-700/60 pt-5 sm:flex sm:flex-wrap sm:items-center sm:justify-end sm:gap-4">
               <DeclineButton
                 label="Từ Chối"
                 onClick={() => {
                   setEditorMode('none');
                   setErrorMsg(null);
                 }}
+                className="w-full sm:w-auto"
               />
               <ConfirmButton
                 label="Xác Nhận"
                 state={saving ? 'loading' : 'idle'}
                 onClick={handleSaveAnnouncement}
+                className="w-full sm:w-auto"
               />
             </div>
           </div>
@@ -493,7 +495,7 @@ export function AnnouncementView({
 
       {/* Inline Editor: Schedule & Edit Maintenance Notice */}
       {isAdmin && editorMode === 'maintenance' && (
-        <section className="rounded-2xl border border-amber-400/35 bg-[#0d1e36] p-6 sm:p-8 shadow-2xl">
+        <section className="rounded-2xl border border-amber-400/35 bg-[#0d1e36] p-4 sm:p-8 shadow-2xl">
           <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-slate-700/60 pb-4">
             <div>
               <h2 className="font-display text-xl font-bold text-white">
@@ -599,12 +601,17 @@ export function AnnouncementView({
               />
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-4 border-t border-slate-700/60 pt-5">
-              <DeclineButton label="Từ Chối" onClick={handleCancelOrDisableMaintenance} />
+            <div className="grid grid-cols-2 gap-3 border-t border-slate-700/60 pt-5 sm:flex sm:flex-wrap sm:items-center sm:justify-end sm:gap-4">
+              <DeclineButton
+                label="Từ Chối"
+                onClick={handleCancelOrDisableMaintenance}
+                className="w-full sm:w-auto"
+              />
               <ConfirmButton
                 label="Xác Nhận"
                 state={saving ? 'loading' : 'idle'}
                 onClick={handleSaveMaintenance}
+                className="w-full sm:w-auto"
               />
             </div>
           </div>
@@ -613,14 +620,14 @@ export function AnnouncementView({
 
       {/* Main Public View: Either Active Scheduled Maintenance OR Update Announcement */}
       {editorMode === 'none' && scheduleState.isActive && (
-        <section className="rounded-2xl border border-red-500/40 bg-[#0d1e36] p-7 sm:p-10 shadow-2xl">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-700/60 pb-5">
-            <div className="flex items-center gap-3 text-sm font-semibold text-amber-300">
+        <section className="rounded-2xl border border-red-500/40 bg-[#0d1e36] p-4 sm:p-8 lg:p-10 shadow-2xl">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-700/60 pb-4 sm:pb-5">
+            <div className="flex items-center gap-2.5 text-sm font-semibold text-amber-300">
               <ShieldAlert className="h-5 w-5 text-red-400 shrink-0" />
               <span>Đang Trong Thời Gian Bảo Trì</span>
             </div>
             <div className="flex items-center gap-2 text-xs text-slate-400 font-mono tabular-nums">
-              <Clock className="h-4 w-4 text-cyan-400" />
+              <Clock className="h-4 w-4 text-cyan-400 shrink-0" />
               <span>Tự động mở lại sau:</span>
               <span className="font-bold text-amber-300">
                 {formatCountdown(scheduleState.remainingMs)}
@@ -628,22 +635,22 @@ export function AnnouncementView({
             </div>
           </div>
 
-          <div className="mt-7">
-            <h1 className="font-display text-3xl font-extrabold tracking-tight text-white sm:text-4xl [text-wrap:balance]">
+          <div className="mt-5 sm:mt-7">
+            <h1 className="font-display text-2xl font-extrabold tracking-tight text-white sm:text-4xl [text-wrap:balance]">
               {maintenance.title}
             </h1>
-            <p className="mt-4 max-w-3xl text-base leading-relaxed text-slate-300">
+            <p className="mt-3 sm:mt-4 max-w-3xl text-sm sm:text-base leading-relaxed text-slate-300">
               {maintenance.message}
             </p>
 
-            <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-slate-400">
+            <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs sm:text-sm text-slate-400">
               <span>
                 Bắt đầu:{' '}
                 <strong className="font-mono font-semibold text-slate-200 tabular-nums">
                   {formatReadableDateTime(maintenance.startTime)}
                 </strong>
               </span>
-              <span aria-hidden="true">·</span>
+              <span aria-hidden="true" className="hidden sm:inline">·</span>
               <span>
                 Dự kiến kết thúc:{' '}
                 <strong className="font-mono font-semibold text-slate-200 tabular-nums">
@@ -654,11 +661,11 @@ export function AnnouncementView({
           </div>
 
           {/* Maintenance Xác Nhận (Yellow) & Từ Chối (Red) + Chỉnh sửa */}
-          <div className="mt-8 flex flex-wrap items-center justify-between gap-4 border-t border-slate-700/60 pt-6">
+          <div className="mt-7 flex flex-col gap-4 border-t border-slate-700/60 pt-5 sm:mt-8 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:pt-6">
             <div className="text-sm text-slate-300">
               {maintenanceDecision === 'confirmed' && (
                 <span className="inline-flex items-center gap-2 font-medium text-emerald-300">
-                  <CheckCircle2 className="h-4 w-4" />
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
                   Bạn đã xác nhận thông tin bảo trì.
                 </span>
               )}
@@ -667,14 +674,16 @@ export function AnnouncementView({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-4">
+            <div className="grid grid-cols-2 gap-3 sm:flex sm:flex-wrap sm:items-center sm:gap-4">
               <DeclineButton
                 label="Từ Chối"
                 onClick={() => setMaintenanceDecision('declined')}
+                className="w-full sm:w-auto"
               />
               <ConfirmButton
                 label="Xác Nhận"
                 onClick={() => setMaintenanceDecision('confirmed')}
+                className="w-full sm:w-auto"
               />
             </div>
           </div>
@@ -682,7 +691,7 @@ export function AnnouncementView({
       )}
 
       {editorMode === 'none' && !scheduleState.isActive && (
-        <section className="rounded-2xl border border-slate-700/60 bg-[#0d1e36] p-7 sm:p-10 shadow-2xl">
+        <section className="rounded-2xl border border-slate-700/60 bg-[#0d1e36] p-4 sm:p-8 lg:p-10 shadow-2xl">
           {/* Quiet upcoming maintenance notice if scheduled for the future */}
           {scheduleState.isUpcoming && (
             <div className="mb-6 flex flex-wrap items-center justify-between gap-2 border-b border-slate-700/60 pb-4 text-xs text-amber-300/90">
@@ -700,7 +709,7 @@ export function AnnouncementView({
           )}
 
           {/* Unboxed typographic metadata (Zero-Pill Discipline) */}
-          <div className="flex flex-wrap items-center gap-2.5 text-sm font-medium text-cyan-300">
+          <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-medium text-cyan-300">
             <span>Thông Báo Cập Nhật</span>
             <span aria-hidden="true" className="text-slate-500">
               ·
@@ -714,27 +723,27 @@ export function AnnouncementView({
             </span>
           </div>
 
-          <h1 className="mt-3 font-display text-3xl font-extrabold tracking-tight text-white sm:text-4xl [text-wrap:balance]">
+          <h1 className="mt-2.5 sm:mt-3 font-display text-2xl font-extrabold tracking-tight text-white sm:text-4xl [text-wrap:balance]">
             {announcement.title}
           </h1>
 
-          <p className="mt-4 max-w-3xl text-base leading-relaxed text-slate-300">
+          <p className="mt-3 sm:mt-4 max-w-3xl text-sm sm:text-base leading-relaxed text-slate-300">
             {announcement.summary}
           </p>
 
           {/* Editorial Patch Notes List */}
           {announcement.highlights.length > 0 && (
-            <div className="mt-8 border-t border-slate-700/60 pt-6">
+            <div className="mt-6 sm:mt-8 border-t border-slate-700/60 pt-5 sm:pt-6">
               <h2 className="text-sm font-semibold text-slate-300">
                 Nội dung cập nhật chi tiết
               </h2>
-              <ol className="mt-4 space-y-3.5">
+              <ol className="mt-3.5 sm:mt-4 space-y-3 sm:space-y-3.5">
                 {announcement.highlights.map((item, idx) => (
-                  <li key={idx} className="flex items-start gap-3.5 text-slate-200">
-                    <span className="mt-0.5 font-mono text-sm font-bold text-amber-400 tabular-nums shrink-0">
+                  <li key={idx} className="flex items-start gap-3 text-slate-200">
+                    <span className="mt-0.5 font-mono text-xs sm:text-sm font-bold text-amber-400 tabular-nums shrink-0">
                       {String(idx + 1).padStart(2, '0')}.
                     </span>
-                    <span className="text-[15px] leading-relaxed">{item}</span>
+                    <span className="text-sm sm:text-[15px] leading-relaxed">{item}</span>
                   </li>
                 ))}
               </ol>
@@ -742,13 +751,13 @@ export function AnnouncementView({
           )}
 
           {/* Action Buttons on Update Announcement: Quan Tâm + Nhận/Tắt Thông Báo */}
-          <div className="mt-9 border-t border-slate-700/60 pt-6">
-            <div className="flex flex-wrap items-center justify-start gap-3">
+          <div className="mt-7 sm:mt-9 border-t border-slate-700/60 pt-5 sm:pt-6">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-start gap-3">
               <button
                 type="button"
                 disabled={interestBusy}
                 onClick={handleInterestClick}
-                className={`inline-flex items-center gap-3 rounded-xl px-6 py-3.5 text-sm font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+                className={`inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center gap-3 rounded-xl px-5 py-3 sm:px-6 sm:py-3.5 text-sm font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                   interested
                     ? 'border border-cyan-400/70 bg-cyan-500/20 text-cyan-200 shadow-[0_0_24px_-4px_rgba(34,211,238,0.45)]'
                     : 'border border-slate-600 bg-[#071222] text-white hover:border-cyan-400/60 hover:text-cyan-200'
@@ -765,7 +774,7 @@ export function AnnouncementView({
                 type="button"
                 disabled={notifyBusy}
                 onClick={onToggleNotifications}
-                className={`inline-flex items-center gap-3 rounded-xl px-6 py-3.5 text-sm font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                className={`inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center gap-3 rounded-xl px-5 py-3 sm:px-6 sm:py-3.5 text-sm font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                   notificationsEnabled
                     ? 'border border-amber-400/75 bg-amber-500/20 text-amber-200 shadow-[0_0_24px_-4px_rgba(245,158,11,0.4)]'
                     : 'border border-slate-600 bg-[#071222] text-white hover:border-amber-400/60 hover:text-amber-200'

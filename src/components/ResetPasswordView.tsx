@@ -146,15 +146,15 @@ export function ResetPasswordView({ onBackToLogin }: ResetPasswordViewProps) {
   };
 
   return (
-    <div className="mx-auto flex min-h-[82vh] w-full max-w-md flex-col justify-center px-4 py-10 sm:px-6">
-      <div className="mb-6 flex flex-col items-center text-center">
+    <div className="mx-auto flex min-h-[calc(100vh-110px)] w-full max-w-md flex-col justify-center px-3.5 py-6 sm:px-6 sm:py-10">
+      <div className="mb-5 sm:mb-6 flex flex-col items-center text-center">
         {!logoError ? (
           <img
             src="/assets/aistudio/BATTLE_ULTRA_SEA_dd84808b.png"
             alt="Logo BATTLE ULTRA SEA"
             referrerPolicy="no-referrer"
             onError={() => setLogoError(true)}
-            className="h-28 w-auto object-contain drop-shadow-[0_12px_24px_rgba(6,182,212,0.28)]"
+            className="h-24 w-auto object-contain drop-shadow-[0_12px_24px_rgba(6,182,212,0.28)] sm:h-28"
           />
         ) : (
           <div className="flex items-center gap-2 text-white">
@@ -166,10 +166,10 @@ export function ResetPasswordView({ onBackToLogin }: ResetPasswordViewProps) {
         )}
       </div>
 
-      <section className="rounded-2xl border border-amber-400/45 bg-[#0d1e36]/95 p-6 sm:p-8 shadow-2xl backdrop-blur-md">
+      <section className="rounded-2xl border border-amber-400/45 bg-[#0d1e36]/95 p-4 sm:p-8 shadow-2xl backdrop-blur-md">
         <div className="mb-5 flex items-center gap-2.5 border-b border-slate-700/60 pb-4">
           <KeyRound className="h-5 w-5 text-amber-400 shrink-0" />
-          <h1 className="font-display text-lg font-bold text-white">
+          <h1 className="font-display text-base sm:text-lg font-bold text-white">
             Đặt Lại Mật Khẩu Tài Khoản
           </h1>
         </div>
@@ -188,7 +188,7 @@ export function ResetPasswordView({ onBackToLogin }: ResetPasswordViewProps) {
             <button
               type="button"
               onClick={onBackToLogin}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-600 bg-[#071222] px-4 py-3 text-xs font-bold text-slate-200 hover:border-amber-400/60 hover:text-white cursor-pointer"
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-600 bg-[#071222] px-4 py-3 text-xs font-bold text-slate-200 hover:border-amber-400/60 hover:text-white cursor-pointer"
             >
               <ArrowLeft className="h-4 w-4" />
               <span>Quay lại trang Đăng nhập</span>
@@ -219,20 +219,20 @@ export function ResetPasswordView({ onBackToLogin }: ResetPasswordViewProps) {
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             {targetAccount && (
-              <div className="rounded-xl border border-slate-700/80 bg-[#071222] p-3.5 text-xs space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-400">Tài khoản:</span>
-                  <span className="inline-flex items-center gap-1.5 font-mono font-bold text-white truncate">
+              <div className="rounded-xl border border-slate-700/80 bg-[#071222] p-3.5 text-xs space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-slate-400 shrink-0">Tài khoản:</span>
+                  <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 font-mono font-bold text-white">
                     {targetAccount.authType === 'gmail' ? (
                       <Mail className="h-3.5 w-3.5 text-amber-400 shrink-0" />
                     ) : (
                       <Gamepad2 className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
                     )}
-                    <span>{targetAccount.identifier}</span>
+                    <span className="truncate">{targetAccount.identifier}</span>
                   </span>
                 </div>
                 {targetAccount.expiresAt && (
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-slate-400">Liên kết hết hạn sau 1 ngày:</span>
                     <span className="text-amber-300 font-semibold">
                       {new Date(targetAccount.expiresAt).toLocaleString('vi-VN')}
@@ -263,13 +263,13 @@ export function ResetPasswordView({ onBackToLogin }: ResetPasswordViewProps) {
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="Nhập mật khẩu mới (tối thiểu 6 ký tự)..."
-                  className="w-full bg-transparent px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none"
+                  className="min-w-0 w-full bg-transparent px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
                   aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                  className="px-3.5 py-2.5 text-slate-400 hover:text-slate-200 cursor-pointer"
+                  className="px-3.5 py-2.5 text-slate-400 hover:text-slate-200 shrink-0 cursor-pointer"
                 >
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>

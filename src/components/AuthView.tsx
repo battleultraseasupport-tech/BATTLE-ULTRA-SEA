@@ -382,16 +382,16 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
   };
 
   return (
-    <div className="mx-auto flex min-h-[84vh] w-full max-w-md flex-col justify-center px-4 py-10 sm:px-6">
+    <div className="mx-auto flex min-h-[calc(100vh-110px)] w-full max-w-md flex-col justify-center px-3.5 py-6 sm:px-6 sm:py-10">
       {/* Brand Logo Showcase */}
-      <div className="mb-6 flex flex-col items-center text-center">
+      <div className="mb-5 sm:mb-6 flex flex-col items-center text-center">
         {!logoError ? (
           <img
             src="/assets/aistudio/BATTLE_ULTRA_SEA_dd84808b.png"
             alt="Logo BATTLE ULTRA SEA"
             referrerPolicy="no-referrer"
             onError={() => setLogoError(true)}
-            className="h-32 w-auto object-contain drop-shadow-[0_12px_24px_rgba(6,182,212,0.28)] sm:h-36"
+            className="h-24 w-auto object-contain drop-shadow-[0_12px_24px_rgba(6,182,212,0.28)] sm:h-36"
           />
         ) : (
           <div className="flex items-center gap-2 text-white">
@@ -408,7 +408,7 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-600 bg-[#0d1e36] px-4 py-2 text-xs font-bold text-slate-100 transition-colors hover:border-amber-400/60 hover:text-amber-200 whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-600 bg-[#0d1e36] px-4 py-2 text-xs font-bold text-slate-100 transition-colors hover:border-amber-400/60 hover:text-amber-200 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <ArrowLeft className="h-4 w-4 shrink-0" />
             <span>Quay lại</span>
@@ -418,19 +418,19 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
 
       {/* Single Active Panel: Either Gmail OR Roblox */}
       <section
-        className={`rounded-2xl border bg-[#0d1e36]/95 p-6 sm:p-8 shadow-2xl backdrop-blur-md ${
+        className={`rounded-2xl border bg-[#0d1e36]/95 p-4 sm:p-8 shadow-2xl backdrop-blur-md ${
           isRoblox ? 'border-cyan-400/45' : 'border-slate-700/70'
         }`}
       >
         {/* Panel Title + Switch Button */}
-        <div className="mb-5 flex items-center justify-between gap-3 border-b border-slate-700/60 pb-4">
-          <div className="flex items-center gap-2.5">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 border-b border-slate-700/60 pb-4">
+          <div className="flex min-w-0 items-center gap-2.5">
             {isRoblox ? (
               <Gamepad2 className="h-5 w-5 text-cyan-400 shrink-0" />
             ) : (
               <Mail className="h-5 w-5 text-amber-400 shrink-0" />
             )}
-            <span className="font-display text-base font-bold text-white">
+            <span className="font-display text-base font-bold text-white truncate">
               {isRoblox ? 'Đăng Nhập Roblox' : 'Tài Khoản Gmail'}
             </span>
           </div>
@@ -439,7 +439,7 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
             <button
               type="button"
               onClick={() => switchProvider('roblox')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/60 bg-cyan-500/15 px-3 py-1.5 text-xs font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-cyan-400/60 bg-cyan-500/15 px-3 py-1.5 text-xs font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Gamepad2 className="h-3.5 w-3.5 shrink-0" />
               <span>Đăng nhập Roblox</span>
@@ -448,7 +448,7 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
             <button
               type="button"
               onClick={() => switchProvider('gmail')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-[#071222] px-3 py-1.5 text-xs font-bold text-slate-200 transition-colors hover:border-amber-400/60 hover:text-amber-200 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-600 bg-[#071222] px-3 py-1.5 text-xs font-bold text-slate-200 transition-colors hover:border-amber-400/60 hover:text-amber-200 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
               <span>Quay lại Gmail</span>
@@ -468,11 +468,11 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
 
             <p className="mb-4 text-xs leading-relaxed text-slate-300">
               Mã OTP 6 số đã được gửi từ{' '}
-              <strong className="font-mono text-amber-300">
+              <strong className="font-mono text-amber-300 break-all">
                 battleultraseasupport@gmail.com
               </strong>{' '}
               tới Gmail{' '}
-              <strong className="font-mono text-white">{otpEmail}</strong>. Nhập mã bên dưới để
+              <strong className="font-mono text-white break-all">{otpEmail}</strong>. Nhập mã bên dưới để
               hoàn tất đăng ký và quay lại đăng nhập.
             </p>
 
@@ -501,7 +501,7 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
                   value={otpCode}
                   onChange={handleOtpInputChange}
                   placeholder="000000"
-                  className="w-full rounded-xl border border-amber-400/60 bg-[#071222] px-4 py-3 text-center font-mono text-2xl font-bold tracking-[0.45em] text-amber-300 placeholder-slate-600 focus:border-amber-400 focus:outline-none"
+                  className="w-full rounded-xl border border-amber-400/60 bg-[#071222] px-4 py-3 text-center font-mono text-xl sm:text-2xl font-bold tracking-[0.28em] sm:tracking-[0.45em] text-amber-300 placeholder-slate-600 focus:border-amber-400 focus:outline-none"
                 />
                 <p className="mt-2 text-center text-[11px] text-slate-400">
                   {loading
@@ -541,7 +541,7 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
                 <button
                   type="button"
                   onClick={() => switchMode('login')}
-                  className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                  className={`inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
                     mode === 'login'
                       ? 'border border-amber-400/60 bg-amber-400/20 text-amber-200'
                       : 'border border-transparent text-slate-400 hover:text-white'
@@ -553,7 +553,7 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
                 <button
                   type="button"
                   onClick={() => switchMode('register')}
-                  className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                  className={`inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
                     mode === 'register'
                       ? 'border border-cyan-400/60 bg-cyan-400/20 text-cyan-200'
                       : 'border border-transparent text-slate-400 hover:text-white'
@@ -565,16 +565,16 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
               </div>
             ) : (
               <div className="mb-4 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
+                <div className="flex min-w-0 items-center gap-2.5">
                   <ShieldCheck className="h-5 w-5 text-amber-400 shrink-0" />
-                  <h1 className="font-display text-base font-bold text-white">
+                  <h1 className="font-display text-base font-bold text-white truncate">
                     Kích Hoạt Chủ Sở Hữu ({isRoblox ? 'Roblox' : 'Gmail'})
                   </h1>
                 </div>
                 <button
                   type="button"
                   onClick={() => switchMode('login')}
-                  className="text-xs font-semibold text-slate-400 hover:text-white cursor-pointer"
+                  className="text-xs font-semibold text-slate-400 hover:text-white shrink-0 cursor-pointer"
                 >
                   Đăng nhập
                 </button>
@@ -582,7 +582,7 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
             )}
 
             {!isRoblox && currentOwnerConfigured === false && mode !== 'claim-owner' && (
-              <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-amber-400/50 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+              <div className="mb-4 flex flex-col items-start sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-amber-400/50 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
                 <span>Chủ sở hữu chưa được kích hoạt trên máy chủ này.</span>
                 <button
                   type="button"
@@ -590,7 +590,7 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
                     switchMode('claim-owner');
                     setIdentifier('battleultraseasupport@gmail.com');
                   }}
-                  className="rounded-lg border border-amber-400/70 bg-amber-400/20 px-2.5 py-1 font-bold text-amber-100 hover:bg-amber-400/30 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="min-h-[38px] rounded-lg border border-amber-400/70 bg-amber-400/20 px-3 py-1.5 font-bold text-amber-100 hover:bg-amber-400/30 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Kích hoạt Owner
                 </button>
@@ -598,12 +598,12 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
             )}
 
             {apiStatusError && apiStatusError !== errorMsg && (
-              <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-amber-500/50 bg-amber-950/40 px-3.5 py-2.5 text-xs text-amber-200">
+              <div className="mb-4 flex flex-col items-start sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-amber-500/50 bg-amber-950/40 px-3.5 py-2.5 text-xs text-amber-200">
                 <span>{apiStatusError}</span>
                 <button
                   type="button"
                   onClick={() => void refreshAuthStatus()}
-                  className="rounded-lg border border-amber-400/60 bg-amber-400/15 px-2.5 py-1 font-bold text-amber-100 hover:bg-amber-400/25 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="min-h-[38px] rounded-lg border border-amber-400/60 bg-amber-400/15 px-3 py-1.5 font-bold text-amber-100 hover:bg-amber-400/25 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Thử lại
                 </button>
@@ -654,7 +654,7 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
                       value={identifier}
                       onChange={(e) => setIdentifier(e.target.value)}
                       placeholder="Nhập tên tài khoản Roblox..."
-                      className="w-full bg-transparent px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none"
+                      className="min-w-0 w-full bg-transparent px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none"
                     />
                     <span className="border-l border-slate-700/80 bg-[#0b192d] px-3 py-2.5 font-mono text-[11px] font-bold text-cyan-300 shrink-0">
                       Roblox
@@ -687,13 +687,13 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Nhập mật khẩu..."
-                    className="w-full bg-transparent px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none"
+                    className="min-w-0 w-full bg-transparent px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((prev) => !prev)}
                     aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                    className="px-3.5 py-2.5 text-slate-400 hover:text-slate-200 cursor-pointer"
+                    className="px-3.5 py-2.5 text-slate-400 hover:text-slate-200 shrink-0 cursor-pointer"
                   >
                     {showPassword ? (
                       <EyeOff className="h-4 w-4" />

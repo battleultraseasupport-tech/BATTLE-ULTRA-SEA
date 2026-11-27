@@ -555,24 +555,26 @@ export function MembersView({
   };
 
   return (
-    <div className="mx-auto w-full max-w-4xl px-4 pb-20 pt-6 sm:px-6">
+    <div className="mx-auto w-full max-w-4xl px-3.5 pb-12 pt-4 sm:px-6 sm:pb-20 sm:pt-6">
       {/* Header with Back button */}
-      <div className="mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-800 pb-5">
+      <div className="mb-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5 sm:gap-4 border-b border-slate-800 pb-4 sm:mb-6 sm:pb-5">
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#071222] px-3.5 py-2 text-xs font-semibold text-slate-300 hover:border-cyan-400 hover:text-white cursor-pointer transition-colors"
+            className="hidden sm:inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-700 bg-[#071222] px-3.5 py-2 text-xs font-semibold text-slate-300 hover:border-cyan-400 hover:text-white cursor-pointer transition-colors"
           >
             <ArrowLeft className="h-4 w-4" />
             <span>Quay lại</span>
           </button>
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300 shadow-lg">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300 shadow-lg">
               <Users className="h-5 w-5" />
             </div>
-            <div>
-              <h1 className="font-display text-xl font-bold text-white">Quản Lý Thành Viên Hệ Thống</h1>
+            <div className="min-w-0">
+              <h1 className="font-display text-lg sm:text-xl font-bold text-white truncate">
+                Quản Lý Thành Viên Hệ Thống
+              </h1>
               <p className="text-xs text-slate-400">
                 {canEditRoles
                   ? 'Phân loại, bổ nhiệm vai trò (Quyền Owner) và quản lý cấm thành viên'
@@ -588,7 +590,7 @@ export function MembersView({
           <button
             type="button"
             onClick={openResetModal}
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-amber-400/70 bg-amber-400/15 px-4 py-2 text-xs font-bold text-amber-200 hover:bg-amber-400/25 cursor-pointer transition-colors whitespace-nowrap shrink-0 self-start sm:self-center shadow-sm"
+            className="inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center gap-2 rounded-xl border border-amber-400/70 bg-amber-400/15 px-4 py-2.5 text-xs font-bold text-amber-200 hover:bg-amber-400/25 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-sm"
           >
             <KeyRound className="h-4 w-4 text-amber-300 shrink-0" />
             <span>Reset Tài Khoản</span>
@@ -612,7 +614,7 @@ export function MembersView({
           <button
             type="button"
             onClick={() => void fetchMembers()}
-            className="rounded-lg border border-red-400/50 bg-red-500/20 px-2.5 py-1 text-[11px] font-bold text-red-100 hover:bg-red-500/35 shrink-0 cursor-pointer"
+            className="min-h-[36px] rounded-lg border border-red-400/50 bg-red-500/20 px-3 py-1 text-[11px] font-bold text-red-100 hover:bg-red-500/35 shrink-0 cursor-pointer"
           >
             Thử lại
           </button>
@@ -620,13 +622,13 @@ export function MembersView({
       )}
 
       {/* Phân Loại Filter Tabs & Search Bar */}
-      <div className="mb-6 space-y-3">
-        {/* Filter categories */}
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="mb-5 sm:mb-6 space-y-3">
+        {/* Filter categories: single-row horizontal scroll on phones, wrapped on desktop */}
+        <div className="flex flex-nowrap items-center gap-2 overflow-x-auto pb-1 no-scrollbar sm:flex-wrap sm:overflow-visible sm:pb-0">
           <button
             type="button"
             onClick={() => setSelectedCategory('all')}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+            className={`inline-flex min-h-[40px] shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
               selectedCategory === 'all'
                 ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
                 : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
@@ -641,7 +643,7 @@ export function MembersView({
           <button
             type="button"
             onClick={() => setSelectedCategory('user')}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+            className={`inline-flex min-h-[40px] shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
               selectedCategory === 'user'
                 ? 'border-slate-400 bg-slate-500/20 text-slate-200'
                 : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
@@ -656,7 +658,7 @@ export function MembersView({
           <button
             type="button"
             onClick={() => setSelectedCategory('tester')}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+            className={`inline-flex min-h-[40px] shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
               selectedCategory === 'tester'
                 ? 'border-purple-400 bg-purple-500/20 text-purple-200'
                 : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
@@ -671,7 +673,7 @@ export function MembersView({
           <button
             type="button"
             onClick={() => setSelectedCategory('manager')}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+            className={`inline-flex min-h-[40px] shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
               selectedCategory === 'manager'
                 ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
                 : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
@@ -686,7 +688,7 @@ export function MembersView({
           <button
             type="button"
             onClick={() => setSelectedCategory('admin')}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+            className={`inline-flex min-h-[40px] shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
               selectedCategory === 'admin'
                 ? 'border-amber-400/80 bg-amber-500/20 text-amber-200'
                 : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
@@ -702,7 +704,7 @@ export function MembersView({
           <button
             type="button"
             onClick={() => setSelectedCategory('owner')}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+            className={`inline-flex min-h-[40px] shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
               selectedCategory === 'owner'
                 ? 'border-amber-400 bg-amber-400/20 text-amber-200'
                 : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
@@ -718,7 +720,7 @@ export function MembersView({
           <button
             type="button"
             onClick={() => setSelectedCategory('ban')}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+            className={`inline-flex min-h-[40px] shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
               selectedCategory === 'ban'
                 ? 'border-red-400 bg-red-500/20 text-red-200'
                 : 'border-red-900/60 bg-red-950/30 text-red-400 hover:text-red-200'
@@ -846,7 +848,7 @@ export function MembersView({
                 </div>
 
                 {/* Right controls */}
-                <div className="flex items-center gap-2.5 shrink-0 self-end sm:self-center">
+                <div className="flex w-full sm:w-auto flex-wrap items-center justify-end gap-2 shrink-0">
                   {/* Category / Role Badge */}
                   {m.isOwner ? (
                     <span className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-amber-400/20 px-3 py-1.5 text-xs font-extrabold text-amber-200">
@@ -881,7 +883,7 @@ export function MembersView({
                           action: m.banned ? 'unban' : 'ban',
                         })
                       }
-                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer shadow-sm ${
+                      className={`inline-flex min-h-[40px] sm:min-h-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer shadow-sm ${
                         m.banned
                           ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
                           : 'border-red-500/60 bg-red-500/15 text-red-300 hover:bg-red-500/25'
@@ -908,7 +910,7 @@ export function MembersView({
                       <button
                         type="button"
                         onClick={() => setActiveMenuKey((prev) => (prev === rowKey ? null : rowKey))}
-                        className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-700 bg-[#071222] text-slate-300 hover:border-cyan-400/60 hover:text-cyan-200 cursor-pointer shadow-sm transition-colors"
+                        className="inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center rounded-xl border border-slate-700 bg-[#071222] text-slate-300 hover:border-cyan-400/60 hover:text-cyan-200 cursor-pointer shadow-sm transition-colors"
                         title="Bổ nhiệm vai trò"
                       >
                         <MoreHorizontal className="h-4 w-4" />
@@ -924,7 +926,7 @@ export function MembersView({
                               key={r}
                               type="button"
                               onClick={() => void handleUpdateRole(m.authType, m.identifier, r)}
-                              className={`flex w-full items-center justify-between px-3.5 py-2 text-xs font-semibold text-left transition-colors hover:bg-cyan-500/25 cursor-pointer ${
+                              className={`flex min-h-[42px] w-full items-center justify-between px-3.5 py-2 text-xs font-semibold text-left transition-colors hover:bg-cyan-500/25 cursor-pointer ${
                                 m.role === r ? 'text-cyan-300 font-bold bg-cyan-500/10' : 'text-slate-200'
                               }`}
                             >
@@ -945,8 +947,8 @@ export function MembersView({
 
       {/* Confirmation Modal for Ban / Unban */}
       {banConfirmTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0b1628] p-6 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3.5 sm:p-4 backdrop-blur-sm">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-700 bg-[#0b1628] p-4 sm:p-6 shadow-2xl">
             <div className="flex items-center gap-3">
               <div
                 className={`flex h-11 w-11 items-center justify-center rounded-xl border ${
@@ -1022,8 +1024,8 @@ export function MembersView({
 
       {/* Reset Account Password Modal (Owner & Admin only) */}
       {canResetAccounts && resetModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-amber-400/40 bg-[#0b1628] p-6 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3.5 sm:p-4 backdrop-blur-sm">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-amber-400/40 bg-[#0b1628] p-4 sm:p-6 shadow-2xl">
             <div className="mb-4 flex items-center justify-between gap-3 border-b border-slate-800 pb-4">
               <div className="flex items-center gap-3">
                 <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-400/50 bg-amber-400/15 text-amber-300">
@@ -1247,7 +1249,7 @@ export function MembersView({
                       </div>
                     )}
 
-                    <div className="flex items-center justify-between gap-3 pt-2">
+                    <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
                       <button
                         type="button"
                         disabled={resetBusy}
@@ -1256,21 +1258,21 @@ export function MembersView({
                           setGeneratedResetLink(null);
                           setResetErrorMsg(null);
                         }}
-                        className="text-xs font-semibold text-slate-400 hover:text-white cursor-pointer disabled:opacity-50"
+                        className="min-h-[40px] text-xs font-semibold text-slate-400 hover:text-white cursor-pointer disabled:opacity-50"
                       >
                         Tìm tài khoản khác
                       </button>
-                      <div className="flex items-center gap-2.5">
+                      <div className="grid grid-cols-2 sm:flex items-center gap-2.5">
                         <DeclineButton
                           label="Đóng"
                           onClick={() => setResetModalOpen(false)}
-                          className="px-4 py-2 text-xs"
+                          className="w-full sm:w-auto px-4 py-2 text-xs"
                         />
                         <ConfirmButton
                           type="submit"
-                          label={generatedResetLink ? 'Gửi Lại Thông Báo' : 'Gửi Thông Báo'}
+                          label={generatedResetLink ? 'Gửi Lại' : 'Gửi Thông Báo'}
                           state={resetBusy ? 'loading' : 'idle'}
-                          className="px-4 py-2 text-xs"
+                          className="w-full sm:w-auto px-4 py-2 text-xs"
                         />
                       </div>
                     </div>
@@ -1326,7 +1328,7 @@ export function MembersView({
                       />
                     </div>
 
-                    <div className="flex items-center justify-between gap-3 pt-2">
+                    <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3 pt-2">
                       <button
                         type="button"
                         disabled={resetBusy}
@@ -1335,21 +1337,21 @@ export function MembersView({
                           setGeneratedResetLink(null);
                           setResetErrorMsg(null);
                         }}
-                        className="text-xs font-semibold text-slate-400 hover:text-white cursor-pointer disabled:opacity-50"
+                        className="min-h-[40px] text-xs font-semibold text-slate-400 hover:text-white cursor-pointer disabled:opacity-50"
                       >
                         Tìm tài khoản khác
                       </button>
-                      <div className="flex items-center gap-2.5">
+                      <div className="grid grid-cols-2 sm:flex items-center gap-2.5">
                         <DeclineButton
                           label="Hủy"
                           onClick={() => setResetModalOpen(false)}
-                          className="px-4 py-2 text-xs"
+                          className="w-full sm:w-auto px-4 py-2 text-xs"
                         />
                         <ConfirmButton
                           type="submit"
                           label="Đặt lại mật khẩu"
                           state={resetBusy ? 'loading' : 'idle'}
-                          className="px-5 py-2 text-xs"
+                          className="w-full sm:w-auto px-5 py-2 text-xs"
                         />
                       </div>
                     </div>

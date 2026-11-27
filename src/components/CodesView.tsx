@@ -143,20 +143,20 @@ export function CodesView({ isAdmin, codes, onUpdateCodes }: CodesViewProps) {
   };
 
   return (
-    <div className="mx-auto w-full max-w-6xl px-4 pb-16 pt-6 sm:px-6 lg:px-8">
+    <div className="mx-auto w-full max-w-6xl px-3.5 pb-12 pt-4 sm:px-6 sm:pb-16 sm:pt-6 lg:px-8">
       {/* Top header controls */}
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 sm:gap-4">
         <div>
           <h1 className="font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
             Nhận Code Mới
           </h1>
-          <p className="mt-1 text-sm text-slate-300">
-            Bấm trực tiếp vào mã CODE trong bảng để sao chép nhanh vào game.
+          <p className="mt-1 text-xs sm:text-sm text-slate-300">
+            Bấm trực tiếp vào mã CODE để sao chép nhanh vào game.
           </p>
         </div>
 
         {isAdmin && (
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex w-full sm:w-auto flex-wrap items-center gap-2.5 sm:gap-3">
             {!isEditing ? (
               <button
                 type="button"
@@ -166,24 +166,24 @@ export function CodesView({ isAdmin, codes, onUpdateCodes }: CodesViewProps) {
                   setDraftRows(padRows(codes));
                   setIsEditing(true);
                 }}
-                className="inline-flex items-center gap-2 rounded-xl border border-amber-400/70 bg-amber-400/15 px-4 py-2.5 text-xs font-bold text-amber-200 transition-colors hover:bg-amber-400/25 whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-amber-400/70 bg-amber-400/15 px-4 py-2.5 text-xs font-bold text-amber-200 transition-colors hover:bg-amber-400/25 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Pencil className="h-4 w-4 shrink-0" />
                 <span>Thêm Code</span>
               </button>
             ) : (
-              <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex w-full sm:w-auto flex-wrap items-center gap-2 sm:gap-2.5">
                 <button
                   type="button"
                   onClick={handleClearAll}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/50 bg-red-950/40 px-3.5 py-2.5 text-xs font-bold text-red-200 hover:bg-red-950/70 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-red-500/50 bg-red-950/40 px-3.5 py-2.5 text-xs font-bold text-red-200 hover:bg-red-950/70 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Eraser className="h-3.5 w-3.5" />
                   <span>Xóa Trống 30 Ô</span>
                 </button>
                 <DeclineButton
                   label="Từ Chối"
-                  className="!px-4 !py-2.5 !text-xs"
+                  className="!px-4 !py-2.5 !text-xs min-h-[44px]"
                   onClick={() => {
                     setDraftRows(padRows(codes));
                     setIsEditing(false);
@@ -193,7 +193,7 @@ export function CodesView({ isAdmin, codes, onUpdateCodes }: CodesViewProps) {
                 <ConfirmButton
                   label="Xác Nhận"
                   state={saving ? 'loading' : 'idle'}
-                  className="!px-4 !py-2.5 !text-xs"
+                  className="!px-4 !py-2.5 !text-xs min-h-[44px]"
                   onClick={handleSave}
                 />
               </div>
@@ -271,7 +271,7 @@ export function CodesView({ isAdmin, codes, onUpdateCodes }: CodesViewProps) {
                       onChange={(e) => handleCellChange(rowIdx, col.key, e.target.value)}
                       placeholder={`${col.label} ${rowIdx + 1}`}
                       aria-label={`${col.label} hàng ${rowIdx + 1}`}
-                      className={`h-full w-full rounded bg-black/45 px-1.5 text-center text-[clamp(7px,1.22cqw,15px)] leading-none outline-none border ${col.focusBorderClass} ${col.textColorClass} placeholder-slate-400/70`}
+                      className={`code-cell-input h-full w-full rounded bg-black/45 px-1.5 text-center text-[clamp(7px,1.22cqw,15px)] leading-none outline-none border ${col.focusBorderClass} ${col.textColorClass} placeholder-slate-400/70`}
                     />
                   ) : isCodeCol && cellValue.trim() ? (
                     <button
@@ -303,9 +303,81 @@ export function CodesView({ isAdmin, codes, onUpdateCodes }: CodesViewProps) {
         </div>
       </section>
 
+      {/* Mobile Touch-Friendly Code List (shown on small screens when not editing) */}
+      {!isEditing && (
+        <section className="mt-4 space-y-2.5 md:hidden">
+          {activeRows.every((r) => !r.code.trim() && !r.reward.trim() && !r.duration.trim()) ? (
+            <div className="rounded-2xl border border-slate-700/60 bg-[#0d1e36] p-6 text-center text-xs text-slate-400">
+              Hiện chưa có mã code mới nào được đăng tải.
+            </div>
+          ) : (
+            activeRows.map((row, rowIdx) => {
+              if (!row.code.trim() && !row.reward.trim() && !row.duration.trim()) {
+                return null;
+              }
+              const isCopied = copiedRow === rowIdx;
+              return (
+                <div
+                  key={rowIdx}
+                  className="flex items-center justify-between gap-3 rounded-2xl border border-slate-700/75 bg-[#0d1e36] p-3.5 shadow-lg"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] font-bold text-slate-400 tabular-nums">
+                        #{String(rowIdx + 1).padStart(2, '0')}
+                      </span>
+                      <span className="truncate font-mono text-sm font-extrabold uppercase tracking-wider text-white">
+                        {row.code || '—'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                      {row.reward && (
+                        <span className="font-semibold text-amber-200">{row.reward}</span>
+                      )}
+                      {row.reward && row.duration && (
+                        <span aria-hidden="true" className="text-slate-500">
+                          ·
+                        </span>
+                      )}
+                      {row.duration && (
+                        <span className="text-cyan-200">{row.duration}</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {row.code.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCode(rowIdx, row.code)}
+                      className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold shrink-0 cursor-pointer transition-colors ${
+                        isCopied
+                          ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                          : 'border-red-400/60 bg-red-500/15 text-red-100 hover:bg-red-500/25'
+                      }`}
+                    >
+                      {isCopied ? (
+                        <>
+                          <Check className="h-4 w-4 text-emerald-400 shrink-0" />
+                          <span>Đã chép</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-4 w-4 shrink-0" />
+                          <span>Chép</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </section>
+      )}
+
       {/* Owner-only synchronized 10-row quick editor below the image */}
       {isAdmin && isEditing && (
-        <section className="mt-6 rounded-2xl border border-amber-400/35 bg-[#0d1e36] p-5 sm:p-6 shadow-2xl">
+        <section className="mt-6 rounded-2xl border border-amber-400/35 bg-[#0d1e36] p-4 sm:p-6 shadow-2xl">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-slate-700/60 pb-3">
             <div>
               <h2 className="font-display text-lg font-bold text-white">
@@ -363,7 +435,7 @@ export function CodesView({ isAdmin, codes, onUpdateCodes }: CodesViewProps) {
             ))}
           </div>
 
-          <div className="mt-5 flex flex-wrap items-center justify-end gap-3 border-t border-slate-700/60 pt-4">
+          <div className="mt-5 grid grid-cols-2 gap-3 border-t border-slate-700/60 pt-4 sm:flex sm:flex-wrap sm:items-center sm:justify-end">
             <DeclineButton
               label="Từ Chối"
               onClick={() => {
@@ -371,11 +443,13 @@ export function CodesView({ isAdmin, codes, onUpdateCodes }: CodesViewProps) {
                 setIsEditing(false);
                 setErrorMsg(null);
               }}
+              className="w-full sm:w-auto"
             />
             <ConfirmButton
               label="Xác Nhận"
               state={saving ? 'loading' : 'idle'}
               onClick={handleSave}
+              className="w-full sm:w-auto"
             />
           </div>
         </section>
