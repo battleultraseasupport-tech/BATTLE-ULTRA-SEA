@@ -79,6 +79,18 @@ export function SupportView({
   const [draftCategories, setDraftCategories] = useState<string[]>(supportConfig.categories);
   const [savingCategories, setSavingCategories] = useState(false);
 
+  useEffect(() => {
+    if (!editingEmail) {
+      setDraftEmail(supportConfig.recipientEmail || '');
+    }
+  }, [supportConfig.recipientEmail, editingEmail]);
+
+  useEffect(() => {
+    if (!editingCategories) {
+      setDraftCategories(supportConfig.categories);
+    }
+  }, [supportConfig.categories, editingCategories]);
+
   // Submission state
   const [submitState, setSubmitState] = useState<'idle' | 'loading' | 'success'>('idle');
   const [lastIssuedTicket, setLastIssuedTicket] = useState<string | null>(null);
@@ -240,12 +252,14 @@ export function SupportView({
           {!editingEmail ? (
             <div className="mt-1.5 flex flex-wrap items-center justify-between gap-3">
               <span className="truncate font-mono text-sm font-semibold text-white">
-                {supportConfig.recipientEmail || 'Chưa cấu hình'}
+                {supportConfig.recipientEmail || 'battleultraseasupport@gmail.com'}
               </span>
               <button
                 type="button"
                 onClick={() => {
-                  setDraftEmail(supportConfig.recipientEmail || '');
+                  setDraftEmail(
+                    supportConfig.recipientEmail || 'battleultraseasupport@gmail.com'
+                  );
                   setEditingEmail(true);
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-[#071222] px-3 py-1.5 text-xs font-semibold text-amber-300 hover:border-amber-400/60 cursor-pointer whitespace-nowrap shrink-0"

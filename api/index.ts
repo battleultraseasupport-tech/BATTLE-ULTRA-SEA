@@ -543,13 +543,18 @@ async function readUsersAsync(): Promise<StoredUser[]> {
 
 async function writeUsersAsync(users: StoredUser[]): Promise<void> {
   if (getRemoteKvConfig()) {
-    await kvSetRaw(KV_KEY_USERS, JSON.stringify(users));
+    const ok = await kvSetRaw(KV_KEY_USERS, JSON.stringify(users));
+    if (!ok) {
+      throw new Error('Không thể lưu dữ liệu tài khoản lên cơ sở dữ liệu KV.');
+    }
   }
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2), 'utf-8');
-  } catch {
-    // Ignore local write error when remote KV is active
+  } catch (err) {
+    if (!getRemoteKvConfig()) {
+      throw err;
+    }
   }
 }
 
@@ -776,6 +781,11 @@ function normalizePortalState(parsed: Partial<PortalState> | null | undefined): 
     support: {
       ...DEFAULT_STATE.support,
       ...(parsed.support || {}),
+      recipientEmail:
+        typeof parsed.support?.recipientEmail === 'string' &&
+        parsed.support.recipientEmail.trim()
+          ? parsed.support.recipientEmail.trim()
+          : DEFAULT_STATE.support.recipientEmail,
       categories: Array.isArray(parsed.support?.categories)
         ? parsed.support.categories
         : DEFAULT_CATEGORIES,
@@ -825,13 +835,18 @@ async function ensureStoreAsync(): Promise<PortalState> {
 
 async function saveStoreAsync(state: PortalState): Promise<void> {
   if (getRemoteKvConfig()) {
-    await kvSetRaw(KV_KEY_STATE, JSON.stringify(state));
+    const ok = await kvSetRaw(KV_KEY_STATE, JSON.stringify(state));
+    if (!ok) {
+      throw new Error('Không thể lưu dữ liệu trang web lên cơ sở dữ liệu KV.');
+    }
   }
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.writeFileSync(DATA_FILE, JSON.stringify(state, null, 2), 'utf-8');
-  } catch {
-    // Ignore local write error when remote KV is active
+  } catch (err) {
+    if (!getRemoteKvConfig()) {
+      throw err;
+    }
   }
 }
 
@@ -1153,6 +1168,10 @@ export function createApiApp(): express.Express {
   const app = express();
   app.set('trust proxy', 1);
   app.use('/api', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+
     const origin = req.headers.origin;
     const hostHeader =
       typeof req.headers['x-forwarded-host'] === 'string'

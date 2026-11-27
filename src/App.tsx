@@ -359,8 +359,6 @@ export default function App() {
         setCurrentUser(data.user);
         return data.token;
       }
-      setAuthToken(null);
-      setCurrentUser(null);
       return null;
     } catch {
       return null;

@@ -36,6 +36,7 @@ export function apiFetch(path: string, init: RequestInit = {}): Promise<Response
     ...init,
     headers,
     credentials: init.credentials ?? 'include',
+    cache: init.cache ?? 'no-store',
   });
 }
 
