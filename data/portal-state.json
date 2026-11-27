@@ -1,0 +1,33 @@
+{
+  "announcement": {
+    "title": "Cập Nhật Hải Chiến Siêu Cấp - Vùng Biển Rực Lửa",
+    "version": "Phiên bản 1.0",
+    "releaseDate": "24/11/2026",
+    "summary": "Khám phá hải đồ mới, nâng cấp chiến thuyền huyền thoại và tham gia đấu trường thủy chiến thời gian thực cùng đồng đội trên khắp đại dương.",
+    "highlights": [
+      "Mở khóa Vùng Biển Rực Lửa với Boss Hải Vương xuất hiện mỗi 60 phút.",
+      "Thêm hệ thống nâng cấp Bánh Lái Hoàng Kim và 4 kỹ năng Đại Bác mới.",
+      "Cân bằng sức mạnh vũ khí PvP và tối ưu tốc độ khung hình khi hải chiến đông người.",
+      "Sửa lỗi hiển thị túi đồ và cải thiện độ ổn định kết nối máy chủ Roblox."
+    ],
+    "interestCount": 0
+  },
+  "maintenance": {
+    "enabled": false,
+    "title": "Thông Báo Bảo Trì Hệ Thống",
+    "message": "Máy chủ BATTLE ULTRA SEA đang tạm đóng để nâng cấp hạ tầng và đồng bộ dữ liệu bản cập nhật mới. Mong thuyền trưởng thông cảm và quay lại khi thời gian đếm ngược kết thúc.",
+    "startTime": "",
+    "endTime": ""
+  },
+  "support": {
+    "recipientEmail": "battleultraseasupport@gmail.com",
+    "categories": [
+      "Tố cáo tài khoản hack",
+      "Báo lỗi trong game",
+      "Khiếu nại",
+      "Mất đồ",
+      "Khác"
+    ],
+    "nextTicketNumber": 0
+  }
+}

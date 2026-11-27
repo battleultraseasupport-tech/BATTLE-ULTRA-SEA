@@ -1,0 +1,517 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Anchor,
+  CheckCircle2,
+  Mail,
+  Pencil,
+  Plus,
+  Trash2,
+} from 'lucide-react';
+import type { SupportConfig } from '../types.ts';
+import { ConfirmButton, DeclineButton } from './TactileButtons.tsx';
+
+interface SupportSubmitPayload {
+  displayName: string;
+  robloxId: string;
+  senderEmail: string;
+  confirmSenderEmail: string;
+  supportType: string;
+  description: string;
+}
+
+interface SupportViewProps {
+  isAdmin: boolean;
+  userEmail?: string | null;
+  userRobloxName?: string | null;
+  supportConfig: SupportConfig;
+  onUpdateSupportConfig: (next: {
+    recipientEmail?: string;
+    categories?: string[];
+  }) => Promise<void>;
+  onSubmitSupport: (payload: SupportSubmitPayload) => Promise<{
+    ok: boolean;
+    ticketCode: string;
+    emailDispatched: boolean;
+  }>;
+  onRefreshState: () => Promise<void>;
+}
+
+export function SupportView({
+  isAdmin,
+  userEmail,
+  userRobloxName,
+  supportConfig,
+  onUpdateSupportConfig,
+  onSubmitSupport,
+  onRefreshState,
+}: SupportViewProps) {
+  const [logoError, setLogoError] = useState(false);
+
+  // Support form inputs
+  const [displayName, setDisplayName] = useState(userRobloxName || '');
+  const [robloxId, setRobloxId] = useState('');
+  const [senderEmail, setSenderEmail] = useState(userEmail || '');
+  const [confirmSenderEmail, setConfirmSenderEmail] = useState(userEmail || '');
+  const [supportType, setSupportType] = useState('');
+  const [description, setDescription] = useState('');
+
+  useEffect(() => {
+    if (userEmail) {
+      setSenderEmail((prev) => prev || userEmail);
+      setConfirmSenderEmail((prev) => prev || userEmail);
+    }
+  }, [userEmail]);
+
+  useEffect(() => {
+    if (userRobloxName) {
+      setDisplayName((prev) => prev || userRobloxName);
+    }
+  }, [userRobloxName]);
+
+  // Editable recipient Gmail
+  const [editingEmail, setEditingEmail] = useState(false);
+  const [draftEmail, setDraftEmail] = useState(supportConfig.recipientEmail || '');
+  const [savingEmail, setSavingEmail] = useState(false);
+
+  // Editable custom support categories
+  const [editingCategories, setEditingCategories] = useState(false);
+  const [newCategoryInput, setNewCategoryInput] = useState('');
+  const [draftCategories, setDraftCategories] = useState<string[]>(supportConfig.categories);
+  const [savingCategories, setSavingCategories] = useState(false);
+
+  // Submission state
+  const [submitState, setSubmitState] = useState<'idle' | 'loading' | 'success'>('idle');
+  const [lastIssuedTicket, setLastIssuedTicket] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const resetTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) {
+        window.clearTimeout(resetTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleSaveEmail = async () => {
+    const trimmed = draftEmail.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      setErrorMsg('Địa chỉ Gmail nhận hỗ trợ không hợp lệ.');
+      return;
+    }
+    setSavingEmail(true);
+    setErrorMsg(null);
+    try {
+      await onUpdateSupportConfig({ recipientEmail: trimmed });
+      setEditingEmail(false);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Lỗi cập nhật Gmail.');
+    } finally {
+      setSavingEmail(false);
+    }
+  };
+
+  const handleAddDraftCategory = () => {
+    const trimmed = newCategoryInput.trim();
+    if (!trimmed) return;
+    if (!draftCategories.includes(trimmed)) {
+      setDraftCategories((prev) => [...prev, trimmed]);
+    }
+    setNewCategoryInput('');
+  };
+
+  const handleSaveCategories = async () => {
+    const cleaned = draftCategories.map((c) => c.trim()).filter(Boolean);
+    if (cleaned.length === 0) {
+      setErrorMsg('Cần có ít nhất 1 loại hỗ trợ.');
+      return;
+    }
+    setSavingCategories(true);
+    setErrorMsg(null);
+    try {
+      await onUpdateSupportConfig({ categories: cleaned });
+      if (supportType && !cleaned.includes(supportType)) {
+        setSupportType('');
+      }
+      setEditingCategories(false);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Lỗi lưu danh sách loại hỗ trợ.');
+    } finally {
+      setSavingCategories(false);
+    }
+  };
+
+  const handleSubmitForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+
+    if (!displayName.trim()) {
+      setErrorMsg('Vui lòng nhập Tên hiển thị.');
+      return;
+    }
+    if (!robloxId.trim()) {
+      setErrorMsg('Vui lòng nhập ID.');
+      return;
+    }
+    const cleanEmail = senderEmail.trim();
+    const cleanConfirm = confirmSenderEmail.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setErrorMsg('Vui lòng nhập địa chỉ Gmail hợp lệ của bạn.');
+      return;
+    }
+    if (cleanEmail.toLowerCase() !== cleanConfirm.toLowerCase()) {
+      setErrorMsg('Gmail nhập lại xác nhận không khớp với Gmail của bạn.');
+      return;
+    }
+    const chosenType = supportType.trim();
+    if (!chosenType) {
+      setErrorMsg('Vui lòng chọn Loại hỗ trợ.');
+      return;
+    }
+    if (!description.trim()) {
+      setErrorMsg('Vui lòng nhập Mô tả chi tiết.');
+      return;
+    }
+
+    setSubmitState('loading');
+    try {
+      const result = await onSubmitSupport({
+        displayName: displayName.trim(),
+        robloxId: robloxId.trim(),
+        senderEmail: cleanEmail,
+        confirmSenderEmail: cleanConfirm,
+        supportType: chosenType,
+        description: description.trim(),
+      });
+
+      setLastIssuedTicket(result.ticketCode);
+      setSubmitState('success');
+
+      // Show green "Thành Công" button briefly, then clear all form inputs and refresh state
+      resetTimerRef.current = window.setTimeout(async () => {
+        resetTimerRef.current = null;
+        setDisplayName('');
+        setRobloxId('');
+        setSenderEmail('');
+        setConfirmSenderEmail('');
+        setSupportType('');
+        setDescription('');
+        setLastIssuedTicket(null);
+        setSubmitState('idle');
+        await onRefreshState();
+      }, 1800);
+    } catch (err) {
+      setSubmitState('idle');
+      setErrorMsg(err instanceof Error ? err.message : 'Không thể gửi yêu cầu hỗ trợ.');
+    }
+  };
+
+  return (
+    <div className="mx-auto w-full max-w-3xl px-4 pb-16 pt-6 sm:px-6">
+      {/* Compact Brand Header */}
+      <div className="mb-7 flex flex-col items-center text-center">
+        {!logoError ? (
+          <img
+            src="/assets/aistudio/BATTLE_ULTRA_SEA_dd84808b.png"
+            alt="Logo BATTLE ULTRA SEA"
+            referrerPolicy="no-referrer"
+            onError={() => setLogoError(true)}
+            className="h-28 w-auto object-contain drop-shadow-[0_10px_22px_rgba(6,182,212,0.25)]"
+          />
+        ) : (
+          <div className="flex items-center gap-2 text-white">
+            <Anchor className="h-7 w-7 text-amber-400" />
+            <span className="font-display text-2xl font-extrabold">BATTLE ULTRA SEA</span>
+          </div>
+        )}
+        <h1 className="mt-3 font-display text-3xl font-extrabold tracking-tight text-white">
+          Trung Tâm Hỗ Trợ Người Chơi
+        </h1>
+      </div>
+
+      {/* Recipient Gmail Card (Visible ONLY to Owner) */}
+      {isAdmin && (
+        <section className="mb-6 rounded-2xl border border-slate-700/60 bg-[#0d1e36] p-5 sm:p-6">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-400">
+            <Mail className="h-4 w-4 text-cyan-400 shrink-0" />
+            <span>Gmail nhận phiếu hỗ trợ</span>
+          </div>
+
+          {!editingEmail ? (
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-3">
+              <span className="truncate font-mono text-sm font-semibold text-white">
+                {supportConfig.recipientEmail || 'Chưa cấu hình'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftEmail(supportConfig.recipientEmail || '');
+                  setEditingEmail(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-[#071222] px-3 py-1.5 text-xs font-semibold text-amber-300 hover:border-amber-400/60 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                <span>Edit Gmail</span>
+              </button>
+            </div>
+          ) : (
+            <div className="mt-2.5 flex flex-wrap items-center gap-2.5">
+              <input
+                type="email"
+                value={draftEmail}
+                onChange={(e) => setDraftEmail(e.target.value)}
+                placeholder="nhap-gmail@gmail.com"
+                className="min-w-[220px] flex-1 rounded-xl border border-slate-600 bg-[#071222] px-3.5 py-2 text-sm text-white focus:border-amber-400 focus:outline-none"
+              />
+              <ConfirmButton
+                label="Xác Nhận"
+                state={savingEmail ? 'loading' : 'idle'}
+                onClick={handleSaveEmail}
+                className="px-4 py-2 text-xs"
+              />
+              <DeclineButton
+                label="Từ Chối"
+                onClick={() => setEditingEmail(false)}
+                className="px-4 py-2 text-xs"
+              />
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Main Support Form */}
+      <section className="rounded-2xl border border-slate-700/60 bg-[#0d1e36] p-6 sm:p-8 shadow-2xl">
+        {errorMsg && (
+          <div className="mb-5 rounded-xl border border-red-500/50 bg-red-950/50 px-4 py-3 text-sm text-red-200">
+            {errorMsg}
+          </div>
+        )}
+
+        {lastIssuedTicket && submitState === 'success' && (
+          <div className="mb-5 flex items-center gap-3 rounded-xl border border-emerald-500/50 bg-emerald-950/50 px-4 py-3 text-sm text-emerald-200">
+            <CheckCircle2 className="h-5 w-5 text-emerald-400 shrink-0" />
+            <span>
+              Đã gửi thành công với mã phiếu{' '}
+              <strong className="font-mono text-white">{lastIssuedTicket}</strong>. Đang làm mới trang...
+            </span>
+          </div>
+        )}
+
+        <form onSubmit={handleSubmitForm} className="space-y-5">
+          {/* 1. Tên hiển thị (+ Roblox) */}
+          <div>
+            <label
+              htmlFor="support-display-name"
+              className="mb-2 block text-sm font-semibold text-slate-200"
+            >
+              Tên hiển thị
+            </label>
+            <div className="flex items-center overflow-hidden rounded-xl border border-slate-700 bg-[#071222] focus-within:border-amber-400">
+              <input
+                id="support-display-name"
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="Nhập tên hiển thị trong game..."
+                className="w-full bg-transparent px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none"
+              />
+              <span className="border-l border-slate-700/80 bg-[#0b192d] px-4 py-3 font-mono text-xs font-bold text-cyan-300 shrink-0">
+                Roblox
+              </span>
+            </div>
+          </div>
+
+          {/* 2. ID (+ Roblox) */}
+          <div>
+            <label
+              htmlFor="support-roblox-id"
+              className="mb-2 block text-sm font-semibold text-slate-200"
+            >
+              ID
+            </label>
+            <div className="flex items-center overflow-hidden rounded-xl border border-slate-700 bg-[#071222] focus-within:border-amber-400">
+              <input
+                id="support-roblox-id"
+                type="text"
+                value={robloxId}
+                onChange={(e) => setRobloxId(e.target.value)}
+                placeholder="Nhập ID tài khoản..."
+                className="w-full bg-transparent px-4 py-3 font-mono text-sm text-white placeholder-slate-500 focus:outline-none"
+              />
+              <span className="border-l border-slate-700/80 bg-[#0b192d] px-4 py-3 font-mono text-xs font-bold text-cyan-300 shrink-0">
+                Roblox
+              </span>
+            </div>
+          </div>
+
+          {/* 3. Nhập Gmail của người dùng */}
+          <div>
+            <label
+              htmlFor="support-sender-email"
+              className="mb-2 block text-sm font-semibold text-slate-200"
+            >
+              Gmail của bạn
+            </label>
+            <input
+              id="support-sender-email"
+              type="email"
+              value={senderEmail}
+              onChange={(e) => setSenderEmail(e.target.value)}
+              placeholder="Nhập địa chỉ Gmail của bạn..."
+              className="w-full rounded-xl border border-slate-700 bg-[#071222] px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+            />
+          </div>
+
+          {/* 4. Nhập lại Gmail xác nhận */}
+          <div>
+            <label
+              htmlFor="support-confirm-email"
+              className="mb-2 block text-sm font-semibold text-slate-200"
+            >
+              Nhập lại Gmail xác nhận
+            </label>
+            <input
+              id="support-confirm-email"
+              type="email"
+              value={confirmSenderEmail}
+              onChange={(e) => setConfirmSenderEmail(e.target.value)}
+              placeholder="Nhập lại đúng địa chỉ Gmail ở trên để xác nhận..."
+              className="w-full rounded-xl border border-slate-700 bg-[#071222] px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+            />
+          </div>
+
+          {/* 5. Loại hỗ trợ */}
+          <div>
+            <div className="mb-2 flex items-center justify-between gap-3">
+              <label
+                htmlFor="support-category"
+                className="text-sm font-semibold text-slate-200"
+              >
+                Loại hỗ trợ
+              </label>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftCategories([...supportConfig.categories]);
+                    setEditingCategories((prev) => !prev);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#071222] px-3 py-1 text-xs font-semibold text-amber-300 hover:border-amber-400/60 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Pencil className="h-3 w-3" />
+                  <span>{editingCategories ? 'Đóng chỉnh sửa' : 'Tự thêm / Sửa loại'}</span>
+                </button>
+              )}
+            </div>
+
+            <select
+              id="support-category"
+              value={supportType}
+              onChange={(e) => setSupportType(e.target.value)}
+              className="w-full rounded-xl border border-slate-700 bg-[#071222] px-4 py-3 text-sm text-white focus:border-amber-400 focus:outline-none"
+            >
+              <option value="">-Loại Hỗ Trợ-</option>
+              {supportConfig.categories.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+
+            {isAdmin && editingCategories && (
+              <div className="mt-3 rounded-xl border border-amber-400/35 bg-[#071222] p-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={newCategoryInput}
+                    onChange={(e) => setNewCategoryInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddDraftCategory();
+                      }
+                    }}
+                    placeholder="Nhập loại hỗ trợ mới muốn thêm..."
+                    className="flex-1 rounded-lg border border-slate-700 bg-[#0d1e36] px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddDraftCategory}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-400/15 px-3.5 py-2 text-xs font-bold text-amber-200 hover:bg-amber-400/25 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Thêm</span>
+                  </button>
+                </div>
+
+                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                  {draftCategories.map((cat, idx) => (
+                    <div
+                      key={`${cat}-${idx}`}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#0d1e36] px-3 py-2 text-sm text-slate-200"
+                    >
+                      <span className="truncate">{cat}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftCategories((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        aria-label="Xóa loại hỗ trợ"
+                        className="text-slate-400 hover:text-red-400 cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-end gap-3 pt-2">
+                  <DeclineButton
+                    label="Từ Chối"
+                    onClick={() => setEditingCategories(false)}
+                    className="px-4 py-2 text-xs"
+                  />
+                  <ConfirmButton
+                    label="Xác Nhận"
+                    state={savingCategories ? 'loading' : 'idle'}
+                    onClick={handleSaveCategories}
+                    className="px-4 py-2 text-xs"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 6. Mô tả chi tiết */}
+          <div>
+            <label
+              htmlFor="support-description"
+              className="mb-2 block text-sm font-semibold text-slate-200"
+            >
+              Mô tả chi tiết
+            </label>
+            <textarea
+              id="support-description"
+              rows={5}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Mô tả rõ sự cố, thời gian xảy ra hoặc yêu cầu hỗ trợ của bạn..."
+              className="w-full rounded-xl border border-slate-700 bg-[#071222] px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+            />
+          </div>
+
+          {/* 7. Bottom Submit Button: Yellow Xác Nhận -> Green Thành Công */}
+          <div className="pt-2">
+            <ConfirmButton
+              type="submit"
+              label="Xác Nhận"
+              successLabel="Thành Công"
+              state={submitState}
+              className="w-full py-4 text-base"
+            />
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+}

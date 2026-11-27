@@ -1,0 +1,787 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Anchor,
+  ArrowLeft,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Gamepad2,
+  KeyRound,
+  LogIn,
+  Mail,
+  ShieldCheck,
+  UserPlus,
+} from 'lucide-react';
+import { apiFetch, readJsonSafe } from '../lib/http.ts';
+import type { AuthProviderType, AuthUser } from '../types.ts';
+import { HumanVerifyModal } from './HumanVerifyBox.tsx';
+import { ConfirmButton } from './TactileButtons.tsx';
+
+interface AuthViewProps {
+  initialMode?: 'login' | 'register' | 'claim-owner';
+  onSuccess: (session: { token: string; user: AuthUser }) => void;
+  onBack?: () => void;
+}
+
+export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewProps) {
+  const [activeProvider, setActiveProvider] = useState<AuthProviderType>('gmail');
+  const [mode, setMode] = useState<'login' | 'register' | 'claim-owner'>(initialMode);
+  const [gmailOwnerConfigured, setGmailOwnerConfigured] = useState<boolean | null>(null);
+  const [robloxOwnerConfigured, setRobloxOwnerConfigured] = useState<boolean | null>(null);
+
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  // 6-digit OTP registration verification step (Gmail only)
+  const [otpStep, setOtpStep] = useState(false);
+  const [otpEmail, setOtpEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpToken, setOtpToken] = useState('');
+  const [registeredProof, setRegisteredProof] = useState('');
+  const verifyingOtpRef = useRef(false);
+  const otpInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [captchaOpen, setCaptchaOpen] = useState(false);
+  const [logoError, setLogoError] = useState(false);
+  const [apiStatusError, setApiStatusError] = useState<string | null>(null);
+
+  const isRoblox = activeProvider === 'roblox';
+  const currentOwnerConfigured = isRoblox ? robloxOwnerConfigured : gmailOwnerConfigured;
+
+  const refreshAuthStatus = async () => {
+    try {
+      const res = await apiFetch('/api/auth/status');
+      const data = await readJsonSafe<{
+        gmailOwnerConfigured?: boolean;
+        robloxOwnerConfigured?: boolean;
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      setApiStatusError(null);
+      setGmailOwnerConfigured(Boolean(data?.gmailOwnerConfigured));
+      setRobloxOwnerConfigured(Boolean(data?.robloxOwnerConfigured));
+    } catch (err) {
+      setGmailOwnerConfigured(true);
+      setRobloxOwnerConfigured(true);
+      setApiStatusError(
+        err instanceof Error
+          ? err.message
+          : 'Không kết nối được tới máy chủ API (/api).'
+      );
+    }
+  };
+
+  useEffect(() => {
+    void refreshAuthStatus();
+  }, []);
+
+  useEffect(() => {
+    setMode(initialMode);
+  }, [initialMode]);
+
+  useEffect(() => {
+    if (initialMode === 'claim-owner' && currentOwnerConfigured === true) {
+      setMode('login');
+    }
+  }, [initialMode, currentOwnerConfigured]);
+
+  const switchProvider = (nextProvider: AuthProviderType) => {
+    setActiveProvider(nextProvider);
+    setMode('login');
+    setOtpStep(false);
+    setOtpCode('');
+    setOtpEmail('');
+    setOtpToken('');
+    setRegisteredProof('');
+    setIdentifier('');
+    setPassword('');
+    setConfirmPassword('');
+    setCaptchaOpen(false);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+  };
+
+  const switchMode = (nextMode: 'login' | 'register' | 'claim-owner') => {
+    setMode(nextMode);
+    setOtpStep(false);
+    setOtpCode('');
+    setOtpToken('');
+    setRegisteredProof('');
+    setCaptchaOpen(false);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setPassword('');
+    setConfirmPassword('');
+  };
+
+  const executeGmailRequestOtp = async (
+    verifiedToken: string | null,
+    isResend = false
+  ) => {
+    const cleanEmail = identifier.trim().toLowerCase();
+    setLoading(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await apiFetch('/api/auth/register/request-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: cleanEmail,
+          password,
+          confirmPassword,
+          humanToken: verifiedToken,
+          resend: isResend,
+          otpToken: isResend ? otpToken : undefined,
+        }),
+      });
+      const data = await readJsonSafe<{
+        error?: string;
+        otpToken?: string;
+        needsOwnerClaim?: boolean;
+      }>(res);
+      if (!res.ok) {
+        if (data.needsOwnerClaim) {
+          setMode('claim-owner');
+          setPassword('');
+          setConfirmPassword('');
+          setErrorMsg(
+            data.error ||
+              'Tài khoản chủ sở hữu chưa được kích hoạt trên máy chủ này. Vui lòng thiết lập mật khẩu tại đây.'
+          );
+          return;
+        }
+        throw new Error(data.error || 'Không thể gửi mã OTP.');
+      }
+      setOtpEmail(cleanEmail);
+      setOtpToken(data.otpToken || '');
+      setOtpCode('');
+      setOtpStep(true);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Lỗi gửi mã OTP.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRequestOtp = async (skipHumanCheck = false) => {
+    const cleanEmail = identifier.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setErrorMsg('Vui lòng nhập địa chỉ Gmail hợp lệ.');
+      return;
+    }
+    if (password.length < 6) {
+      setErrorMsg('Mật khẩu phải có ít nhất 6 ký tự.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setErrorMsg('Mật khẩu xác nhận không khớp.');
+      return;
+    }
+    if (!skipHumanCheck) {
+      setErrorMsg(null);
+      setCaptchaOpen(true);
+      return;
+    }
+    await executeGmailRequestOtp(null, true);
+  };
+
+  const submitOtpCode = async (rawOtp: string) => {
+    const cleanOtp = rawOtp.replace(/\D/g, '');
+    if (cleanOtp.length !== 6) {
+      setErrorMsg('Vui lòng nhập đủ 6 chữ số mã OTP.');
+      return;
+    }
+    if (verifyingOtpRef.current) return;
+
+    verifyingOtpRef.current = true;
+    setErrorMsg(null);
+    setLoading(true);
+    try {
+      const res = await apiFetch('/api/auth/register/verify-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: otpEmail,
+          otp: cleanOtp,
+          otpToken,
+        }),
+      });
+      const data = await readJsonSafe<{ error?: string; accountProof?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Xác minh mã OTP thất bại.');
+      }
+
+      // Return to Login tab after OTP verification succeeds
+      setOtpStep(false);
+      setOtpCode('');
+      setOtpToken('');
+      setRegisteredProof(data.accountProof || '');
+      setMode('login');
+      setIdentifier(otpEmail);
+      setPassword('');
+      setConfirmPassword('');
+      setSuccessMsg(
+        'Xác minh mã OTP thành công! Tài khoản đã được tạo, vui lòng nhập mật khẩu để đăng nhập.'
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Mã OTP không đúng.');
+      window.setTimeout(() => {
+        otpInputRef.current?.focus();
+      }, 0);
+    } finally {
+      verifyingOtpRef.current = false;
+      setLoading(false);
+    }
+  };
+
+  const handleOtpInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const nextOtp = e.target.value.replace(/\D/g, '').slice(0, 6);
+    setOtpCode(nextOtp);
+    setErrorMsg(null);
+
+    if (nextOtp.length === 6) {
+      void submitOtpCode(nextOtp);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitOtpCode(otpCode);
+  };
+
+  const handleSubmitMainForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    if (!isRoblox && mode === 'register') {
+      await handleRequestOtp();
+      return;
+    }
+
+    const cleanId = identifier.trim();
+    if (isRoblox) {
+      if (!/^[a-zA-Z0-9_]{3,32}$/.test(cleanId)) {
+        setErrorMsg('Tên tài khoản Roblox phải từ 3–32 ký tự (chữ, số hoặc dấu _).');
+        return;
+      }
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanId)) {
+      setErrorMsg('Vui lòng nhập địa chỉ Gmail hợp lệ.');
+      return;
+    }
+
+    if (mode === 'claim-owner') {
+      if (password.length < 6) {
+        setErrorMsg('Mật khẩu phải có ít nhất 6 ký tự.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setErrorMsg('Mật khẩu xác nhận không khớp.');
+        return;
+      }
+      setLoading(true);
+      try {
+        const res = await apiFetch('/api/auth/claim-owner', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            authType: activeProvider,
+            identifier: cleanId.toLowerCase(),
+            password,
+          }),
+        });
+        const data = await readJsonSafe<{ token: string; user: AuthUser; error?: string }>(res);
+        if (!res.ok) {
+          throw new Error(data.error || 'Không thể kích hoạt tài khoản chủ sở hữu.');
+        }
+        onSuccess(data);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Lỗi kích hoạt chủ sở hữu.');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    if (isRoblox && mode === 'register') {
+      if (password.length < 6) {
+        setErrorMsg('Mật khẩu phải có ít nhất 6 ký tự.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setErrorMsg('Mật khẩu xác nhận không khớp.');
+        return;
+      }
+      setErrorMsg(null);
+      setCaptchaOpen(true);
+      return;
+    }
+
+    if (!password) {
+      setErrorMsg('Vui lòng nhập mật khẩu.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res = await apiFetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          authType: activeProvider,
+          identifier: cleanId.toLowerCase(),
+          password,
+          accountProof: registeredProof || undefined,
+        }),
+      });
+      const data = await readJsonSafe<{
+        token: string;
+        user: AuthUser;
+        error?: string;
+        needsOwnerClaim?: boolean;
+      }>(res);
+      if (!res.ok) {
+        if (data.needsOwnerClaim) {
+          setMode('claim-owner');
+          setPassword('');
+          setConfirmPassword('');
+          setErrorMsg(
+            data.error ||
+              'Tài khoản chủ sở hữu chưa được kích hoạt trên máy chủ này. Hãy thiết lập mật khẩu tại đây.'
+          );
+          return;
+        }
+        throw new Error(
+          data.error ||
+            (isRoblox
+              ? 'Tên tài khoản Roblox hoặc mật khẩu không đúng.'
+              : 'Gmail hoặc mật khẩu không đúng.')
+        );
+      }
+      setRegisteredProof('');
+      onSuccess(data);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Không thể đăng nhập.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="mx-auto flex min-h-[84vh] w-full max-w-md flex-col justify-center px-4 py-10 sm:px-6">
+      {/* Brand Logo Showcase */}
+      <div className="mb-6 flex flex-col items-center text-center">
+        {!logoError ? (
+          <img
+            src="/assets/aistudio/BATTLE_ULTRA_SEA_dd84808b.png"
+            alt="Logo BATTLE ULTRA SEA"
+            referrerPolicy="no-referrer"
+            onError={() => setLogoError(true)}
+            className="h-32 w-auto object-contain drop-shadow-[0_12px_24px_rgba(6,182,212,0.28)] sm:h-36"
+          />
+        ) : (
+          <div className="flex items-center gap-2 text-white">
+            <Anchor className="h-8 w-8 text-amber-400" />
+            <span className="font-display text-2xl font-extrabold tracking-tight">
+              BATTLE ULTRA SEA
+            </span>
+          </div>
+        )}
+      </div>
+
+      {onBack && (
+        <div className="mb-3 flex justify-start">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-600 bg-[#0d1e36] px-4 py-2 text-xs font-bold text-slate-100 transition-colors hover:border-amber-400/60 hover:text-amber-200 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ArrowLeft className="h-4 w-4 shrink-0" />
+            <span>Quay lại</span>
+          </button>
+        </div>
+      )}
+
+      {/* Single Active Panel: Either Gmail OR Roblox */}
+      <section
+        className={`rounded-2xl border bg-[#0d1e36]/95 p-6 sm:p-8 shadow-2xl backdrop-blur-md ${
+          isRoblox ? 'border-cyan-400/45' : 'border-slate-700/70'
+        }`}
+      >
+        {/* Panel Title + Switch Button */}
+        <div className="mb-5 flex items-center justify-between gap-3 border-b border-slate-700/60 pb-4">
+          <div className="flex items-center gap-2.5">
+            {isRoblox ? (
+              <Gamepad2 className="h-5 w-5 text-cyan-400 shrink-0" />
+            ) : (
+              <Mail className="h-5 w-5 text-amber-400 shrink-0" />
+            )}
+            <span className="font-display text-base font-bold text-white">
+              {isRoblox ? 'Đăng Nhập Roblox' : 'Tài Khoản Gmail'}
+            </span>
+          </div>
+
+          {!isRoblox ? (
+            <button
+              type="button"
+              onClick={() => switchProvider('roblox')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/60 bg-cyan-500/15 px-3 py-1.5 text-xs font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Gamepad2 className="h-3.5 w-3.5 shrink-0" />
+              <span>Đăng nhập Roblox</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => switchProvider('gmail')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-[#071222] px-3 py-1.5 text-xs font-bold text-slate-200 transition-colors hover:border-amber-400/60 hover:text-amber-200 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+              <span>Quay lại Gmail</span>
+            </button>
+          )}
+        </div>
+
+        {/* OTP Step UI (Shown right after Gmail Đăng Ký password confirmation) */}
+        {!isRoblox && otpStep ? (
+          <div>
+            <div className="mb-4 flex items-center gap-2.5">
+              <KeyRound className="h-5 w-5 text-amber-400 shrink-0" />
+              <h1 className="font-display text-lg font-bold text-white">
+                Nhập Mã OTP Xác Nhận
+              </h1>
+            </div>
+
+            <p className="mb-4 text-xs leading-relaxed text-slate-300">
+              Mã OTP 6 số đã được gửi từ{' '}
+              <strong className="font-mono text-amber-300">
+                battleultraseasupport@gmail.com
+              </strong>{' '}
+              tới Gmail{' '}
+              <strong className="font-mono text-white">{otpEmail}</strong>. Nhập mã bên dưới để
+              hoàn tất đăng ký và quay lại đăng nhập.
+            </p>
+
+            {errorMsg && (
+              <div className="mb-4 rounded-xl border border-red-500/50 bg-red-950/50 px-3.5 py-2.5 text-xs text-red-200">
+                {errorMsg}
+              </div>
+            )}
+
+            <form onSubmit={handleVerifyOtp} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="gmail-otp-code"
+                  className="mb-1.5 block text-xs font-semibold text-slate-200"
+                >
+                  Mã OTP (6 chữ số)
+                </label>
+                <input
+                  ref={otpInputRef}
+                  id="gmail-otp-code"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  autoFocus
+                  readOnly={loading}
+                  value={otpCode}
+                  onChange={handleOtpInputChange}
+                  placeholder="000000"
+                  className="w-full rounded-xl border border-amber-400/60 bg-[#071222] px-4 py-3 text-center font-mono text-2xl font-bold tracking-[0.45em] text-amber-300 placeholder-slate-600 focus:border-amber-400 focus:outline-none"
+                />
+                <p className="mt-2 text-center text-[11px] text-slate-400">
+                  {loading
+                    ? 'Đang tự động kiểm tra và kích hoạt tài khoản...'
+                    : 'Nhập đủ 6 chữ số sẽ tự động kích hoạt ngay (nếu sai hãy xóa và nhập lại số khác).'}
+                </p>
+              </div>
+            </form>
+
+            <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-700/60 pt-3">
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => {
+                  setOtpStep(false);
+                  setErrorMsg(null);
+                }}
+                className="text-xs font-semibold text-slate-400 hover:text-white cursor-pointer disabled:opacity-50"
+              >
+                Quay lại
+              </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void handleRequestOtp(true)}
+                className="text-xs font-semibold text-cyan-300 hover:text-cyan-200 underline underline-offset-4 cursor-pointer disabled:opacity-50"
+              >
+                Gửi lại mã OTP 6 số
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Login / Register Tabs */}
+            {mode !== 'claim-owner' ? (
+              <div className="mb-5 grid grid-cols-2 gap-2 rounded-xl border border-slate-700/70 bg-[#071222] p-1">
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                    mode === 'login'
+                      ? 'border border-amber-400/60 bg-amber-400/20 text-amber-200'
+                      : 'border border-transparent text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <LogIn className="h-3.5 w-3.5 shrink-0" />
+                  <span>Đăng Nhập</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchMode('register')}
+                  className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                    mode === 'register'
+                      ? 'border border-cyan-400/60 bg-cyan-400/20 text-cyan-200'
+                      : 'border border-transparent text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <UserPlus className="h-3.5 w-3.5 shrink-0" />
+                  <span>Đăng Ký</span>
+                </button>
+              </div>
+            ) : (
+              <div className="mb-4 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <ShieldCheck className="h-5 w-5 text-amber-400 shrink-0" />
+                  <h1 className="font-display text-base font-bold text-white">
+                    Kích Hoạt Chủ Sở Hữu ({isRoblox ? 'Roblox' : 'Gmail'})
+                  </h1>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  className="text-xs font-semibold text-slate-400 hover:text-white cursor-pointer"
+                >
+                  Đăng nhập
+                </button>
+              </div>
+            )}
+
+            {currentOwnerConfigured === false && mode !== 'claim-owner' && (
+              <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-amber-400/50 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+                <span>Chủ sở hữu chưa được kích hoạt trên máy chủ này.</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    switchMode('claim-owner');
+                    setIdentifier(isRoblox ? 'hieuchoyyyyy' : 'battleultraseasupport@gmail.com');
+                  }}
+                  className="rounded-lg border border-amber-400/70 bg-amber-400/20 px-2.5 py-1 font-bold text-amber-100 hover:bg-amber-400/30 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Kích hoạt Owner
+                </button>
+              </div>
+            )}
+
+            {apiStatusError && apiStatusError !== errorMsg && (
+              <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-amber-500/50 bg-amber-950/40 px-3.5 py-2.5 text-xs text-amber-200">
+                <span>{apiStatusError}</span>
+                <button
+                  type="button"
+                  onClick={() => void refreshAuthStatus()}
+                  className="rounded-lg border border-amber-400/60 bg-amber-400/15 px-2.5 py-1 font-bold text-amber-100 hover:bg-amber-400/25 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Thử lại
+                </button>
+              </div>
+            )}
+
+            <p className="mb-4 text-xs leading-relaxed text-slate-400">
+              {mode === 'claim-owner'
+                ? isRoblox
+                  ? 'Thiết lập mật khẩu lần đầu cho tài khoản Roblox chủ sở hữu.'
+                  : 'Thiết lập mật khẩu lần đầu cho Gmail chủ sở hữu (battleultraseasupport@gmail.com).'
+                : mode === 'login'
+                  ? isRoblox
+                    ? 'Nhập tên tài khoản Roblox và mật khẩu để vào cổng thông tin.'
+                    : 'Nhập Gmail và mật khẩu để truy cập cổng thông tin BATTLE ULTRA SEA.'
+                  : isRoblox
+                    ? 'Đăng ký tài khoản Roblox phụ mới để xem thông báo và gửi hỗ trợ.'
+                    : 'Nhập Gmail và mật khẩu. Hệ thống sẽ gửi mã OTP 6 số từ battleultraseasupport@gmail.com để xác nhận.'}
+            </p>
+
+            {successMsg && (
+              <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-emerald-500/50 bg-emerald-950/50 px-3.5 py-2.5 text-xs text-emerald-200">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 text-emerald-400 shrink-0" />
+                <span>{successMsg}</span>
+              </div>
+            )}
+
+            {errorMsg && (
+              <div className="mb-4 rounded-xl border border-red-500/50 bg-red-950/50 px-3.5 py-2.5 text-xs text-red-200">
+                {errorMsg}
+              </div>
+            )}
+
+            <form onSubmit={handleSubmitMainForm} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="auth-identifier"
+                  className="mb-1.5 block text-xs font-semibold text-slate-200"
+                >
+                  {isRoblox ? 'Tên tài khoản Roblox' : 'Gmail'}
+                </label>
+                {isRoblox ? (
+                  <div className="flex items-center overflow-hidden rounded-xl border border-slate-700 bg-[#071222] focus-within:border-cyan-400">
+                    <input
+                      id="auth-identifier"
+                      type="text"
+                      autoFocus
+                      value={identifier}
+                      onChange={(e) => setIdentifier(e.target.value)}
+                      placeholder="Nhập tên tài khoản Roblox..."
+                      className="w-full bg-transparent px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none"
+                    />
+                    <span className="border-l border-slate-700/80 bg-[#0b192d] px-3 py-2.5 font-mono text-[11px] font-bold text-cyan-300 shrink-0">
+                      Roblox
+                    </span>
+                  </div>
+                ) : (
+                  <input
+                    id="auth-identifier"
+                    type="email"
+                    autoFocus
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    placeholder="nhap-gmail@gmail.com"
+                    className="w-full rounded-xl border border-slate-700 bg-[#071222] px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                  />
+                )}
+              </div>
+
+              <div>
+                <label
+                  htmlFor="auth-password"
+                  className="mb-1.5 block text-xs font-semibold text-slate-200"
+                >
+                  Mật khẩu
+                </label>
+                <div className="flex items-center overflow-hidden rounded-xl border border-slate-700 bg-[#071222] focus-within:border-amber-400">
+                  <input
+                    id="auth-password"
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Nhập mật khẩu..."
+                    className="w-full bg-transparent px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                    className="px-3.5 py-2.5 text-slate-400 hover:text-slate-200 cursor-pointer"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {(mode === 'register' || mode === 'claim-owner') && (
+                <div>
+                  <label
+                    htmlFor="auth-confirm-password"
+                    className="mb-1.5 block text-xs font-semibold text-slate-200"
+                  >
+                    Nhập lại mật khẩu xác nhận
+                  </label>
+                  <input
+                    id="auth-confirm-password"
+                    type={showPassword ? 'text' : 'password'}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Nhập lại mật khẩu..."
+                    className="w-full rounded-xl border border-slate-700 bg-[#071222] px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <div className="pt-1.5">
+                <ConfirmButton
+                  type="submit"
+                  label="Xác Nhận"
+                  state={loading ? 'loading' : 'idle'}
+                  className="w-full py-3.5 text-sm"
+                />
+              </div>
+            </form>
+          </>
+        )}
+      </section>
+
+      <HumanVerifyModal
+        open={captchaOpen}
+        onClose={() => setCaptchaOpen(false)}
+        onVerified={async (verifiedToken) => {
+          setCaptchaOpen(false);
+          if (!isRoblox && mode === 'register') {
+            await executeGmailRequestOtp(verifiedToken, false);
+            return;
+          }
+          if (isRoblox && mode === 'register') {
+            setLoading(true);
+            setErrorMsg(null);
+            try {
+              const res = await apiFetch('/api/auth/register', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  authType: 'roblox',
+                  identifier: identifier.trim(),
+                  password,
+                  confirmPassword,
+                  humanToken: verifiedToken,
+                }),
+              });
+              const data = await readJsonSafe<{
+                token: string;
+                user: AuthUser;
+                error?: string;
+                needsOwnerClaim?: boolean;
+              }>(res);
+              if (!res.ok) {
+                if (data.needsOwnerClaim) {
+                  setMode('claim-owner');
+                  setPassword('');
+                  setConfirmPassword('');
+                  setErrorMsg(
+                    data.error ||
+                      'Tài khoản chủ sở hữu chưa được kích hoạt trên máy chủ này. Vui lòng thiết lập mật khẩu tại đây.'
+                  );
+                  return;
+                }
+                throw new Error(data.error || 'Không thể đăng ký tài khoản Roblox.');
+              }
+              onSuccess(data);
+            } catch (err) {
+              setErrorMsg(err instanceof Error ? err.message : 'Lỗi đăng ký Roblox.');
+            } finally {
+              setLoading(false);
+            }
+          }
+        }}
+      />
+    </div>
+  );
+}

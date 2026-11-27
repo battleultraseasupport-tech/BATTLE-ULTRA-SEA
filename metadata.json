@@ -1,0 +1,6 @@
+{
+  "name": "BATTLE ULTRA SEA - Thông Báo & Hỗ Trợ",
+  "description": "Trang Thông Báo Cập Nhật, Lịch Bảo Trì Tự Động và Cổng Hỗ Trợ BATTLE ULTRA SEA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

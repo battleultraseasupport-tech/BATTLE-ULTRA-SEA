@@ -1,0 +1,51 @@
+export interface UpdateAnnouncement {
+  title: string;
+  version: string;
+  releaseDate: string;
+  summary: string;
+  highlights: string[];
+  interestCount: number;
+}
+
+export interface MaintenanceConfig {
+  enabled: boolean;
+  title: string;
+  message: string;
+  startTime: string;
+  endTime: string;
+}
+
+export interface SupportConfig {
+  recipientEmail?: string;
+  categories: string[];
+  nextTicketNumber: number;
+}
+
+export interface GiftCodeRow {
+  code: string;
+  reward: string;
+  duration: string;
+}
+
+export interface PortalState {
+  announcement: UpdateAnnouncement;
+  maintenance: MaintenanceConfig;
+  support: SupportConfig;
+  codes: GiftCodeRow[];
+}
+
+export type UserRole = 'admin' | 'user';
+export type AuthProviderType = 'gmail' | 'roblox';
+
+export interface AuthUser {
+  identifier: string;
+  authType: AuthProviderType;
+  role: UserRole;
+}
+
+export type AppPage = 'announcement' | 'codes' | 'support' | 'auth' | 'admin';
+
+export function formatTicketCode(ticketNumber: number): string {
+  const safeNum = Math.max(0, Math.floor(ticketNumber));
+  return `TICKET-${String(safeNum).padStart(7, '0')}`;
+}

@@ -1,0 +1,647 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  Gift,
+  LifeBuoy,
+  Loader2,
+} from 'lucide-react';
+import { AccountMenu, type SavedAccountSession } from './components/AccountMenu.tsx';
+import { AnnouncementView } from './components/AnnouncementView.tsx';
+import { AuthView } from './components/AuthView.tsx';
+import { CodesView } from './components/CodesView.tsx';
+import { SupportView } from './components/SupportView.tsx';
+import { apiFetch, readJsonSafe } from './lib/http.ts';
+import type {
+  AppPage,
+  AuthUser,
+  GiftCodeRow,
+  MaintenanceConfig,
+  PortalState,
+  UpdateAnnouncement,
+} from './types.ts';
+
+function readPageFromHash(): AppPage {
+  if (typeof window === 'undefined') return 'announcement';
+  if (window.location.hash === '#/support') return 'support';
+  if (window.location.hash === '#/codes') return 'codes';
+  if (window.location.hash === '#/admin') return 'admin';
+  return 'announcement';
+}
+
+export default function App() {
+  const [page, setPage] = useState<AppPage>(() => readPageFromHash());
+  const [portalState, setPortalState] = useState<PortalState | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Auth session restored from HttpOnly cookie on load and kept in React memory
+  const [authReady, setAuthReady] = useState(false);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [savedSessions, setSavedSessions] = useState<SavedAccountSession[]>([]);
+  const [addAccountMode, setAddAccountMode] = useState<'login' | 'register' | null>(null);
+
+  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+  const [notifyBusy, setNotifyBusy] = useState(false);
+  const [notifyNotice, setNotifyNotice] = useState<string | null>(null);
+
+  const isAdmin = currentUser?.role === 'admin';
+
+  const fetchState = useCallback(
+    async (tokenOverride?: string | null) => {
+      const activeToken = tokenOverride !== undefined ? tokenOverride : authToken;
+      try {
+        const headers: Record<string, string> = {};
+        if (activeToken) {
+          headers.Authorization = `Bearer ${activeToken}`;
+        }
+        const res = await apiFetch('/api/state', { headers });
+        const data = await readJsonSafe<PortalState & { error?: string }>(res);
+        if (!res.ok) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        setPortalState(data);
+        setLoadError(null);
+      } catch (err) {
+        setLoadError(
+          err instanceof Error ? err.message : 'Không thể tải dữ liệu từ máy chủ.'
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [authToken]
+  );
+
+  useEffect(() => {
+    let active = true;
+    const loadAuthStatusWithRetry = async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await apiFetch('/api/auth/status');
+          if (res.ok) {
+            return await readJsonSafe<{
+              user?: AuthUser | null;
+              token?: string | null;
+            }>(res);
+          }
+          if (res.status < 500 || attempt === 1) {
+            return null;
+          }
+        } catch {
+          if (attempt === 1) return null;
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 450));
+      }
+      return null;
+    };
+
+    (async () => {
+      try {
+        const data = await loadAuthStatusWithRetry();
+        if (active && data?.user && data?.token) {
+          const restored = { token: data.token, user: data.user };
+          setAuthToken(data.token);
+          setCurrentUser(data.user);
+          setSavedSessions([restored]);
+          await Promise.all([
+            fetchState(data.token),
+            fetchNotifyPreference(data.token),
+          ]);
+          return;
+        }
+      } catch {
+        // Fallback cleanly to unauthenticated state if status check fails
+      } finally {
+        if (active) {
+          setAuthReady(true);
+        }
+      }
+      if (active) {
+        await fetchState(null);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Keep session cookie sliding forward & sync latest Owner edits across tabs/devices
+  useEffect(() => {
+    if (!currentUser) return;
+    let lastSyncAt = Date.now();
+    let inFlight = false;
+
+    const silentRefresh = async (force = false) => {
+      if (inFlight) return;
+      if (!force && Date.now() - lastSyncAt < 5 * 60 * 1000) return;
+      inFlight = true;
+      try {
+        const res = await apiFetch('/api/auth/status');
+        if (!res.ok) return;
+        lastSyncAt = Date.now();
+        const data = await readJsonSafe<{
+          user?: AuthUser | null;
+          token?: string | null;
+        }>(res);
+        if (data.user && data.token) {
+          setAuthToken(data.token);
+          setCurrentUser(data.user);
+          setSavedSessions((prev) =>
+            prev.some(
+              (s) =>
+                s.user.authType === data.user!.authType &&
+                s.user.identifier === data.user!.identifier
+            )
+              ? prev.map((s) =>
+                  s.user.authType === data.user!.authType &&
+                  s.user.identifier === data.user!.identifier
+                    ? { token: data.token!, user: data.user! }
+                    : s
+                )
+              : [...prev, { token: data.token!, user: data.user! }]
+          );
+          await fetchState(data.token);
+        }
+      } catch {
+        // Never log user out on transient network errors
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void silentRefresh(false);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    const intervalId = window.setInterval(() => {
+      void silentRefresh(true);
+    }, 25 * 60 * 1000);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(intervalId);
+    };
+  }, [currentUser, fetchState]);
+
+  useEffect(() => {
+    const handleHashChange = () => {
+      setPage(readPageFromHash());
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => {
+      window.removeEventListener('hashchange', handleHashChange);
+    };
+  }, []);
+
+  const navigateTo = (target: AppPage) => {
+    setPage(target);
+    if (target === 'support') {
+      window.location.hash = '#/support';
+    } else if (target === 'codes') {
+      window.location.hash = '#/codes';
+    } else {
+      window.location.hash = '#/';
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const fetchNotifyPreference = useCallback(async (token: string | null) => {
+    if (!token) {
+      setNotificationsEnabled(false);
+      return;
+    }
+    try {
+      const res = await apiFetch('/api/announcement/notify-preference', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const data = await readJsonSafe<{ enabled?: boolean }>(res);
+      setNotificationsEnabled(Boolean(data.enabled));
+    } catch {
+      // Ignore preference read failure
+    }
+  }, []);
+
+  const handleAuthSuccess = async (session: { token: string; user: AuthUser }) => {
+    setAuthReady(true);
+    setAuthToken(session.token);
+    setCurrentUser(session.user);
+    setSavedSessions((prev) => [
+      ...prev.filter(
+        (s) =>
+          !(
+            s.user.authType === session.user.authType &&
+            s.user.identifier === session.user.identifier
+          )
+      ),
+      session,
+    ]);
+    setAddAccountMode(null);
+    setNotifyNotice(null);
+    await Promise.all([fetchState(session.token), fetchNotifyPreference(session.token)]);
+    navigateTo(page === 'support' ? 'support' : page === 'codes' ? 'codes' : 'announcement');
+  };
+
+  const handleSwitchSession = async (session: SavedAccountSession) => {
+    let activeSession = session;
+    try {
+      const res = await apiFetch('/api/auth/switch-session', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${session.token}` },
+      });
+      if (res.ok) {
+        const refreshed = await readJsonSafe<SavedAccountSession>(res);
+        if (refreshed.token && refreshed.user) {
+          activeSession = refreshed;
+        }
+      }
+    } catch {
+      // Keep local memory session if network hiccups
+    }
+    setAuthToken(activeSession.token);
+    setCurrentUser(activeSession.user);
+    setSavedSessions((prev) =>
+      prev.map((s) =>
+        s.user.authType === activeSession.user.authType &&
+        s.user.identifier === activeSession.user.identifier
+          ? activeSession
+          : s
+      )
+    );
+    setAddAccountMode(null);
+    setNotifyNotice(null);
+    await Promise.all([
+      fetchState(activeSession.token),
+      fetchNotifyPreference(activeSession.token),
+    ]);
+  };
+
+  const handleLogout = async () => {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Clear client state even if logout request fails
+    }
+    setAuthToken(null);
+    setCurrentUser(null);
+    setSavedSessions([]);
+    setAddAccountMode(null);
+    setNotificationsEnabled(false);
+    setNotifyNotice(null);
+    await fetchState(null);
+  };
+
+  const handleToggleNotifications = async () => {
+    if (!authToken || notifyBusy) return;
+    const nextEnabled = !notificationsEnabled;
+    setNotifyBusy(true);
+    setNotifyNotice(null);
+    try {
+      const res = await apiFetch('/api/announcement/notify-preference', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      const data = await readJsonSafe<{ enabled?: boolean; error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể cập nhật cài đặt thông báo.');
+      }
+      const saved = Boolean(data.enabled);
+      setNotificationsEnabled(saved);
+
+      if (saved) {
+        if (typeof window !== 'undefined' && 'Notification' in window) {
+          try {
+            if (window.Notification.permission === 'default') {
+              await window.Notification.requestPermission();
+            }
+            if (window.Notification.permission === 'granted') {
+              new window.Notification('BATTLE ULTRA SEA', {
+                body: 'Đã bật nhận thông báo tin nhắn & cập nhật mới nhất.',
+              });
+            }
+          } catch {
+            // Browser notifications may be restricted in embedded previews
+          }
+        }
+        setNotifyNotice(
+          currentUser?.authType === 'gmail'
+            ? `Đã bật nhận thông báo tin nhắn & bản cập nhật mới qua ${currentUser.identifier}.`
+            : 'Đã bật nhận thông báo tin nhắn & bản cập nhật mới trên trình duyệt.'
+        );
+      } else {
+        setNotifyNotice('Đã tắt thông báo tin nhắn.');
+      }
+    } catch (err) {
+      setNotifyNotice(err instanceof Error ? err.message : 'Lỗi cập nhật thông báo.');
+    } finally {
+      setNotifyBusy(false);
+    }
+  };
+
+  const recoverAuthToken = useCallback(async (): Promise<string | null> => {
+    try {
+      const res = await apiFetch('/api/auth/status');
+      if (!res.ok) return null;
+      const data = await readJsonSafe<{
+        user?: AuthUser | null;
+        token?: string | null;
+      }>(res);
+      if (data.user && data.token) {
+        setAuthToken(data.token);
+        setCurrentUser(data.user);
+        return data.token;
+      }
+      setAuthToken(null);
+      setCurrentUser(null);
+      return null;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const fetchWithSessionRetry = useCallback(
+    async (url: string, body: unknown): Promise<Response> => {
+      const send = (token: string | null) =>
+        apiFetch(url, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify(body),
+        });
+
+      const firstRes = await send(authToken);
+      if (firstRes.status !== 401) {
+        return firstRes;
+      }
+      const recovered = await recoverAuthToken();
+      if (!recovered) {
+        return firstRes;
+      }
+      return send(recovered);
+    },
+    [authToken, recoverAuthToken]
+  );
+
+  const handleUpdateAnnouncement = async (
+    next: Omit<UpdateAnnouncement, 'interestCount'>
+  ) => {
+    const res = await fetchWithSessionRetry('/api/announcement', next);
+    const data = await readJsonSafe<UpdateAnnouncement & { error?: string }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể lưu thông báo.');
+    }
+    setPortalState((prev) => (prev ? { ...prev, announcement: data } : prev));
+  };
+
+  const handleToggleInterest = async (delta: 1 | -1) => {
+    const res = await apiFetch('/api/announcement/interest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ delta }),
+    });
+    const data = await readJsonSafe<{ interestCount: number }>(res);
+    if (!res.ok) return;
+    setPortalState((prev) =>
+      prev
+        ? {
+            ...prev,
+            announcement: { ...prev.announcement, interestCount: data.interestCount },
+          }
+        : prev
+    );
+  };
+
+  const handleUpdateMaintenance = async (next: MaintenanceConfig) => {
+    const res = await fetchWithSessionRetry('/api/maintenance', next);
+    const data = await readJsonSafe<MaintenanceConfig & { error?: string }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể cập nhật lịch bảo trì.');
+    }
+    setPortalState((prev) => (prev ? { ...prev, maintenance: data } : prev));
+  };
+
+  const handleUpdateSupportConfig = async (next: {
+    recipientEmail?: string;
+    categories?: string[];
+  }) => {
+    const res = await fetchWithSessionRetry('/api/support/config', next);
+    const data = await readJsonSafe<PortalState['support'] & { error?: string }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể cập nhật cấu hình hỗ trợ.');
+    }
+    setPortalState((prev) => (prev ? { ...prev, support: data } : prev));
+  };
+
+  const handleUpdateCodes = async (nextCodes: GiftCodeRow[]) => {
+    const res = await fetchWithSessionRetry('/api/codes', { codes: nextCodes });
+    const data = await readJsonSafe<{ codes?: GiftCodeRow[]; error?: string }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể lưu bảng code.');
+    }
+    setPortalState((prev) =>
+      prev && Array.isArray(data.codes) ? { ...prev, codes: data.codes } : prev
+    );
+  };
+
+  const handleSubmitSupport = async (payload: {
+    displayName: string;
+    robloxId: string;
+    senderEmail: string;
+    confirmSenderEmail: string;
+    supportType: string;
+    description: string;
+  }) => {
+    const res = await apiFetch('/api/support/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await readJsonSafe<{
+      ok: boolean;
+      ticketCode: string;
+      emailDispatched: boolean;
+      error?: string;
+    }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể gửi phiếu hỗ trợ.');
+    }
+    return data;
+  };
+
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 text-slate-300">
+        <Loader2 className="h-8 w-8 animate-spin text-amber-400" />
+        <span className="text-sm">Đang khôi phục phiên đăng nhập...</span>
+      </div>
+    );
+  }
+
+  // Require login / registration gate when unauthenticated or adding another account
+  if (!currentUser || addAccountMode !== null) {
+    return (
+      <div className="min-h-screen bg-transparent text-slate-100">
+        <main>
+          <AuthView
+            initialMode={
+              addAccountMode ?? (page === 'admin' ? 'claim-owner' : 'login')
+            }
+            onSuccess={handleAuthSuccess}
+            onBack={addAccountMode && currentUser ? () => setAddAccountMode(null) : undefined}
+          />
+        </main>
+        <footer className="border-t border-slate-800/70 py-6 text-center text-xs text-slate-400">
+          BATTLE ULTRA SEA · Cổng Thông Báo Cập Nhật &amp; Hỗ Trợ
+        </footer>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-transparent text-slate-100">
+      {/* Top Bar: Support button pinned at top-left corner */}
+      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0b1020]/75 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6 lg:px-8">
+          {/* Zone 1 (Top-Left Corner): Support & Nhận Code Mới / Back button */}
+          <div className="flex items-center gap-2 shrink-0">
+            {page !== 'announcement' && (
+              <button
+                type="button"
+                onClick={() => navigateTo('announcement')}
+                className="inline-flex items-center gap-2 rounded-xl border border-slate-600 bg-[#0d1e36] px-3.5 py-2 text-sm font-bold text-slate-100 transition-colors hover:border-cyan-400/60 hover:text-cyan-200 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+              >
+                <ArrowLeft className="h-4 w-4 shrink-0" />
+                <span>Thông Báo</span>
+              </button>
+            )}
+            {page !== 'support' && (
+              <button
+                type="button"
+                onClick={() => navigateTo('support')}
+                className="inline-flex items-center gap-2 rounded-xl border border-amber-400/70 bg-amber-400/15 px-3.5 py-2 text-sm font-bold text-amber-300 transition-colors hover:bg-amber-400/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+              >
+                <LifeBuoy className="h-4 w-4 shrink-0" />
+                <span>Support</span>
+              </button>
+            )}
+            {page !== 'codes' && (
+              <button
+                type="button"
+                onClick={() => navigateTo('codes')}
+                className="inline-flex items-center gap-2 rounded-xl border border-red-400/70 bg-red-500/15 px-3.5 py-2 text-sm font-bold text-red-200 transition-colors hover:bg-red-500/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+              >
+                <Gift className="h-4 w-4 shrink-0" />
+                <span>Nhận Code Mới</span>
+              </button>
+            )}
+          </div>
+
+          {/* Zone 2: Single active page title (switches when navigating between pages) */}
+          <div className="hidden md:flex items-center justify-center text-sm font-semibold">
+            {page === 'support' ? (
+              <span className="text-white underline underline-offset-8 decoration-amber-400 whitespace-nowrap shrink-0">
+                Hỗ Trợ Roblox
+              </span>
+            ) : page === 'codes' ? (
+              <span className="text-white underline underline-offset-8 decoration-red-400 whitespace-nowrap shrink-0">
+                Nhận Code Mới
+              </span>
+            ) : (
+              <span className="text-white underline underline-offset-8 decoration-amber-400 whitespace-nowrap shrink-0">
+                Thông Báo Cập Nhật
+              </span>
+            )}
+          </div>
+
+          {/* Zone 3: 3-line Account Menu & Brand wordmark */}
+          <div className="flex items-center gap-3 shrink-0">
+            <a
+              href="#/"
+              onClick={(e) => {
+                e.preventDefault();
+                navigateTo('announcement');
+              }}
+              className="hidden sm:inline font-display text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
+            >
+              BATTLE ULTRA SEA
+            </a>
+
+            {authToken && (
+              <AccountMenu
+                currentUser={currentUser}
+                authToken={authToken}
+                savedSessions={savedSessions}
+                onSwitchSession={handleSwitchSession}
+                onOpenAuthGate={(mode) => setAddAccountMode(mode)}
+                onLogout={handleLogout}
+              />
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main>
+        {loading ? (
+          <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 text-slate-400">
+            <Loader2 className="h-8 w-8 animate-spin text-amber-400" />
+            <span className="text-sm">Đang tải cổng thông tin BATTLE ULTRA SEA...</span>
+          </div>
+        ) : loadError || !portalState ? (
+          <div className="mx-auto mt-16 max-w-md rounded-2xl border border-red-500/40 bg-[#0d1e36] p-6 text-center">
+            <p className="text-sm text-red-200">{loadError || 'Lỗi tải dữ liệu.'}</p>
+            <button
+              type="button"
+              onClick={() => fetchState()}
+              className="mt-4 rounded-xl border border-slate-600 bg-[#071222] px-4 py-2 text-sm font-semibold text-white hover:border-amber-400 cursor-pointer"
+            >
+              Thử lại
+            </button>
+          </div>
+        ) : page === 'support' ? (
+          <SupportView
+            isAdmin={isAdmin}
+            userEmail={currentUser.authType === 'gmail' ? currentUser.identifier : null}
+            userRobloxName={currentUser.authType === 'roblox' ? currentUser.identifier : null}
+            supportConfig={portalState.support}
+            onUpdateSupportConfig={handleUpdateSupportConfig}
+            onSubmitSupport={handleSubmitSupport}
+            onRefreshState={() => fetchState()}
+          />
+        ) : page === 'codes' ? (
+          <CodesView
+            isAdmin={isAdmin}
+            codes={portalState.codes ?? []}
+            onUpdateCodes={handleUpdateCodes}
+          />
+        ) : (
+          <AnnouncementView
+            isAdmin={isAdmin}
+            announcement={portalState.announcement}
+            maintenance={portalState.maintenance}
+            notificationsEnabled={notificationsEnabled}
+            notifyBusy={notifyBusy}
+            notifyNotice={notifyNotice}
+            onUpdateAnnouncement={handleUpdateAnnouncement}
+            onToggleInterest={handleToggleInterest}
+            onToggleNotifications={handleToggleNotifications}
+            onUpdateMaintenance={handleUpdateMaintenance}
+          />
+        )}
+      </main>
+
+      <footer className="border-t border-slate-800/70 py-6 text-center text-xs text-slate-400">
+        BATTLE ULTRA SEA · Cổng Thông Báo Cập Nhật &amp; Hỗ Trợ
+      </footer>
+    </div>
+  );
+}
