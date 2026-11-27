@@ -34,7 +34,7 @@ export interface PortalState {
   codes: GiftCodeRow[];
 }
 
-export type UserRole = 'admin' | 'user';
+export type UserRole = 'admin' | 'manager' | 'tester' | 'user';
 export type AuthProviderType = 'gmail' | 'roblox';
 
 export interface AuthUser {
@@ -43,7 +43,14 @@ export interface AuthUser {
   role: UserRole;
 }
 
-export type AppPage = 'announcement' | 'codes' | 'support' | 'auth' | 'admin';
+export type AppPage =
+  | 'announcement'
+  | 'codes'
+  | 'support'
+  | 'auth'
+  | 'admin'
+  | 'members'
+  | 'reset-password';
 
 export function formatTicketCode(ticketNumber: number): string {
   const safeNum = Math.max(0, Math.floor(ticketNumber));

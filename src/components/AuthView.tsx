@@ -92,6 +92,12 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
     }
   }, [initialMode, currentOwnerConfigured]);
 
+  useEffect(() => {
+    if (isRoblox && mode === 'claim-owner') {
+      setMode('login');
+    }
+  }, [isRoblox, mode]);
+
   const switchProvider = (nextProvider: AuthProviderType) => {
     setActiveProvider(nextProvider);
     setMode('login');
@@ -349,7 +355,7 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
         needsOwnerClaim?: boolean;
       }>(res);
       if (!res.ok) {
-        if (data.needsOwnerClaim) {
+        if (!isRoblox && data.needsOwnerClaim) {
           setMode('claim-owner');
           setPassword('');
           setConfirmPassword('');
@@ -575,14 +581,14 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
               </div>
             )}
 
-            {currentOwnerConfigured === false && mode !== 'claim-owner' && (
+            {!isRoblox && currentOwnerConfigured === false && mode !== 'claim-owner' && (
               <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-amber-400/50 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
                 <span>Chủ sở hữu chưa được kích hoạt trên máy chủ này.</span>
                 <button
                   type="button"
                   onClick={() => {
                     switchMode('claim-owner');
-                    setIdentifier(isRoblox ? 'hieuchoyyyyy' : 'battleultraseasupport@gmail.com');
+                    setIdentifier('battleultraseasupport@gmail.com');
                   }}
                   className="rounded-lg border border-amber-400/70 bg-amber-400/20 px-2.5 py-1 font-bold text-amber-100 hover:bg-amber-400/30 whitespace-nowrap shrink-0 cursor-pointer"
                 >
@@ -761,16 +767,6 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
                 needsOwnerClaim?: boolean;
               }>(res);
               if (!res.ok) {
-                if (data.needsOwnerClaim) {
-                  setMode('claim-owner');
-                  setPassword('');
-                  setConfirmPassword('');
-                  setErrorMsg(
-                    data.error ||
-                      'Tài khoản chủ sở hữu chưa được kích hoạt trên máy chủ này. Vui lòng thiết lập mật khẩu tại đây.'
-                  );
-                  return;
-                }
                 throw new Error(data.error || 'Không thể đăng ký tài khoản Roblox.');
               }
               onSuccess(data);

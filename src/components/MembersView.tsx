@@ -1,0 +1,1274 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Users,
+  Mail,
+  Gamepad2,
+  MoreHorizontal,
+  Check,
+  ArrowLeft,
+  ShieldCheck,
+  Loader2,
+  Crown,
+  Ban,
+  UserCheck,
+  Search,
+  X,
+  AlertTriangle,
+  KeyRound,
+  Eye,
+  EyeOff,
+  Copy,
+  Link2,
+} from 'lucide-react';
+import type { AuthProviderType, AuthUser, UserRole } from '../types.ts';
+import { apiFetch, readJsonSafe } from '../lib/http.ts';
+import { ConfirmButton, DeclineButton } from './TactileButtons.tsx';
+
+interface MembersViewProps {
+  authToken: string;
+  currentUser: AuthUser | null;
+  canEditRoles?: boolean;
+  canBanMembers?: boolean;
+  canResetAccounts?: boolean;
+  onBack: () => void;
+}
+
+export interface MemberRow {
+  identifier: string;
+  authType: AuthProviderType;
+  role: UserRole;
+  isOwner?: boolean;
+  banned?: boolean;
+  bannedAt?: string | null;
+  bannedBy?: string | null;
+  createdAt: string;
+}
+
+type FilterCategory = 'all' | 'user' | 'tester' | 'manager' | 'admin' | 'owner' | 'ban';
+
+export function MembersView({
+  authToken,
+  currentUser,
+  canEditRoles = false,
+  canBanMembers = false,
+  canResetAccounts = false,
+  onBack,
+}: MembersViewProps) {
+  const [members, setMembers] = useState<MemberRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [activeMenuKey, setActiveMenuKey] = useState<string | null>(null);
+
+  // Filter & Search states
+  const [selectedCategory, setSelectedCategory] = useState<FilterCategory>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Ban confirmation modal state
+  const [banConfirmTarget, setBanConfirmTarget] = useState<{
+    member: MemberRow;
+    action: 'ban' | 'unban';
+  } | null>(null);
+  const [banBusy, setBanBusy] = useState(false);
+
+  // Reset Account (Owner & Admin only) modal state
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [resetIdentifierInput, setResetIdentifierInput] = useState('');
+  const [resetAuthTypeInput, setResetAuthTypeInput] = useState<'auto' | AuthProviderType>('auto');
+  const [resetLookupTarget, setResetLookupTarget] = useState<{
+    identifier: string;
+    authType: AuthProviderType;
+    role: UserRole;
+    isOwner?: boolean;
+    banned?: boolean;
+  } | null>(null);
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [resetActionMode, setResetActionMode] = useState<'link' | 'direct'>('link');
+  const [resetRecipientEmail, setResetRecipientEmail] = useState('');
+  const [generatedResetLink, setGeneratedResetLink] = useState<{
+    resetUrl: string;
+    recipientEmail: string;
+    expiresAt: string;
+    emailDispatched: boolean;
+    emailNote?: string;
+  } | null>(null);
+  const [copiedResetLink, setCopiedResetLink] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetErrorMsg, setResetErrorMsg] = useState<string | null>(null);
+
+  const openResetModal = () => {
+    setResetModalOpen(true);
+    setResetIdentifierInput('');
+    setResetAuthTypeInput('auto');
+    setResetLookupTarget(null);
+    setResetNewPassword('');
+    setResetConfirmPassword('');
+    setShowResetPassword(false);
+    setResetActionMode('link');
+    setResetRecipientEmail('');
+    setGeneratedResetLink(null);
+    setCopiedResetLink(false);
+    setResetErrorMsg(null);
+  };
+
+  const handleLookupResetAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanId = resetIdentifierInput.trim().toLowerCase();
+    if (!cleanId) {
+      setResetErrorMsg('Vui lòng nhập Gmail hoặc tên/ID tài khoản Roblox.');
+      return;
+    }
+    setResetBusy(true);
+    setResetErrorMsg(null);
+    try {
+      const res = await apiFetch('/api/admin/users/lookup', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          identifier: cleanId,
+          authType: resetAuthTypeInput === 'auto' ? undefined : resetAuthTypeInput,
+        }),
+      });
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        user?: {
+          identifier: string;
+          authType: AuthProviderType;
+          role: UserRole;
+          isOwner?: boolean;
+          banned?: boolean;
+        };
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.user) {
+        throw new Error(data.error || 'Không tìm thấy tài khoản.');
+      }
+      setResetLookupTarget(data.user);
+      const defaultEmail = data.user.authType === 'gmail' ? data.user.identifier : '';
+      setResetRecipientEmail(defaultEmail);
+      setGeneratedResetLink(null);
+      setCopiedResetLink(false);
+      setResetNewPassword('');
+      setResetConfirmPassword('');
+
+      // Khi nhập đúng Gmail bị mất, tự động tạo & gửi thông báo đặt lại mật khẩu luôn
+      if (data.user.authType === 'gmail' && !data.user.banned && defaultEmail) {
+        try {
+          const linkRes = await apiFetch('/api/admin/users/create-reset-link', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({
+              identifier: data.user.identifier,
+              authType: data.user.authType,
+              recipientEmail: defaultEmail,
+            }),
+          });
+          const linkData = await readJsonSafe<{
+            ok?: boolean;
+            resetUrl?: string;
+            recipientEmail?: string;
+            expiresAt?: string;
+            emailDispatched?: boolean;
+            emailNote?: string;
+          }>(linkRes);
+          if (linkRes.ok && linkData.resetUrl) {
+            setGeneratedResetLink({
+              resetUrl: linkData.resetUrl,
+              recipientEmail: linkData.recipientEmail || defaultEmail,
+              expiresAt: linkData.expiresAt || '',
+              emailDispatched: Boolean(linkData.emailDispatched),
+              emailNote: linkData.emailNote,
+            });
+          }
+        } catch {
+          // Cho phép thử gửi lại thủ công nếu tự động gửi bị gián đoạn
+        }
+      }
+    } catch (err) {
+      setResetErrorMsg(err instanceof Error ? err.message : 'Lỗi tìm kiếm tài khoản.');
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  const handleCreateResetLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetLookupTarget) return;
+    const cleanRecipient = resetRecipientEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanRecipient)) {
+      setResetErrorMsg('Vui lòng nhập Gmail hợp lệ của người yêu cầu để gửi link.');
+      return;
+    }
+    setResetBusy(true);
+    setResetErrorMsg(null);
+    setCopiedResetLink(false);
+    try {
+      const res = await apiFetch('/api/admin/users/create-reset-link', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          identifier: resetLookupTarget.identifier,
+          authType: resetLookupTarget.authType,
+          recipientEmail: cleanRecipient,
+        }),
+      });
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        resetUrl?: string;
+        recipientEmail?: string;
+        expiresAt?: string;
+        emailDispatched?: boolean;
+        emailNote?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.resetUrl) {
+        throw new Error(data.error || 'Không thể tạo liên kết đặt lại mật khẩu.');
+      }
+      setGeneratedResetLink({
+        resetUrl: data.resetUrl,
+        recipientEmail: data.recipientEmail || cleanRecipient,
+        expiresAt: data.expiresAt || '',
+        emailDispatched: Boolean(data.emailDispatched),
+        emailNote: data.emailNote,
+      });
+    } catch (err) {
+      setResetErrorMsg(err instanceof Error ? err.message : 'Lỗi tạo liên kết đặt lại mật khẩu.');
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  const handleCopyResetLink = async () => {
+    if (!generatedResetLink?.resetUrl) return;
+    try {
+      await navigator.clipboard.writeText(generatedResetLink.resetUrl);
+      setCopiedResetLink(true);
+      setTimeout(() => setCopiedResetLink(false), 2500);
+    } catch {
+      // Ignore clipboard failure if blocked
+    }
+  };
+
+  const handleConfirmResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetLookupTarget) return;
+    if (resetNewPassword.length < 6) {
+      setResetErrorMsg('Mật khẩu mới phải có ít nhất 6 ký tự.');
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setResetErrorMsg('Mật khẩu nhập lại xác nhận không khớp.');
+      return;
+    }
+    setResetBusy(true);
+    setResetErrorMsg(null);
+    try {
+      const res = await apiFetch('/api/admin/users/reset-password', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          identifier: resetLookupTarget.identifier,
+          authType: resetLookupTarget.authType,
+          newPassword: resetNewPassword,
+          confirmPassword: resetConfirmPassword,
+        }),
+      });
+      const data = await readJsonSafe<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể đặt lại mật khẩu.');
+      }
+      const targetId = resetLookupTarget.identifier;
+      setResetModalOpen(false);
+      setResetLookupTarget(null);
+      setFeedbackMsg(`Đã đặt lại mật khẩu thành công cho tài khoản ${targetId}.`);
+      setTimeout(() => setFeedbackMsg(null), 4000);
+    } catch (err) {
+      setResetErrorMsg(err instanceof Error ? err.message : 'Lỗi đặt lại mật khẩu.');
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  const fetchMembers = async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiFetch('/api/admin/users', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await readJsonSafe<MemberRow[] & { error?: string }>(res);
+      if (!res.ok) {
+        throw new Error((data as { error?: string }).error || 'Không thể tải danh sách thành viên.');
+      }
+      setMembers(Array.isArray(data) ? data : []);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Lỗi tải thành viên.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void fetchMembers();
+  }, [authToken]);
+
+  const handleUpdateRole = async (authType: AuthProviderType, identifier: string, role: UserRole) => {
+    setErrorMsg(null);
+    setFeedbackMsg(null);
+    try {
+      const res = await apiFetch('/api/admin/users/role', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ authType, identifier, role }),
+      });
+      const data = await readJsonSafe<{ error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể cập nhật vai trò thành viên.');
+      }
+      setActiveMenuKey(null);
+      setFeedbackMsg(`Đã cập nhật vai trò cho ${identifier}.`);
+      await fetchMembers();
+      setTimeout(() => setFeedbackMsg(null), 3000);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Lỗi cập nhật vai trò.');
+    }
+  };
+
+  const handleExecuteBan = async () => {
+    if (!banConfirmTarget) return;
+    const { member, action } = banConfirmTarget;
+    setBanBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiFetch('/api/admin/users/ban', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          authType: member.authType,
+          identifier: member.identifier,
+          banned: action === 'ban',
+        }),
+      });
+      const data = await readJsonSafe<{ error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể thực hiện thao tác cấm/mở khóa.');
+      }
+      setBanConfirmTarget(null);
+      setFeedbackMsg(
+        action === 'ban'
+          ? `Đã cấm (ban) thành viên ${member.identifier} và chuyển vào mục Ban.`
+          : `Đã gỡ cấm (Unban) thành viên ${member.identifier}.`
+      );
+      await fetchMembers();
+      setTimeout(() => setFeedbackMsg(null), 3000);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Lỗi thực hiện cấm tài khoản.');
+    } finally {
+      setBanBusy(false);
+    }
+  };
+
+  const isCallerOwner =
+    currentUser?.identifier?.toLowerCase() === 'battleultraseasupport@gmail.com' ||
+    currentUser?.identifier?.toLowerCase() === 'battleultraseasupport';
+
+  // Category counts (banned accounts only count in Ban, excluded from Tất cả & Thành viên/other roles)
+  const counts = useMemo(() => {
+    const res = {
+      all: 0,
+      owner: 0,
+      admin: 0,
+      manager: 0,
+      tester: 0,
+      user: 0,
+      ban: 0,
+    };
+    for (const m of members) {
+      if (m.banned) {
+        res.ban++;
+        continue;
+      }
+      res.all++;
+      if (m.isOwner) {
+        res.owner++;
+      } else if (m.role === 'admin') {
+        res.admin++;
+      } else if (m.role === 'manager') {
+        res.manager++;
+      } else if (m.role === 'tester') {
+        res.tester++;
+      } else {
+        res.user++;
+      }
+    }
+    return res;
+  }, [members]);
+
+  // Filtered members list (Thành viên -> Testor -> Quản lý -> Admin -> Owner; Ban shows only banned)
+  const filteredMembers = useMemo(() => {
+    const list = members.filter((m) => {
+      if (selectedCategory === 'ban') {
+        if (!m.banned) return false;
+      } else {
+        if (m.banned) return false;
+        if (selectedCategory === 'owner' && !m.isOwner) return false;
+        if (selectedCategory === 'admin' && (m.isOwner || m.role !== 'admin')) return false;
+        if (selectedCategory === 'manager' && m.role !== 'manager') return false;
+        if (selectedCategory === 'tester' && m.role !== 'tester') return false;
+        if (selectedCategory === 'user' && (m.isOwner || m.role !== 'user')) return false;
+      }
+
+      // Search query
+      if (searchQuery.trim()) {
+        const q = searchQuery.trim().toLowerCase();
+        return m.identifier.toLowerCase().includes(q);
+      }
+      return true;
+    });
+
+    const getRank = (m: MemberRow): number => {
+      if (m.isOwner) return 5;
+      if (m.role === 'admin') return 4;
+      if (m.role === 'manager') return 3;
+      if (m.role === 'tester') return 2;
+      return 1; // user (Thành viên)
+    };
+
+    return list.sort((a, b) => {
+      const rankDiff = getRank(a) - getRank(b);
+      if (rankDiff !== 0) return rankDiff;
+      return a.identifier.localeCompare(b.identifier);
+    });
+  }, [members, selectedCategory, searchQuery]);
+
+  const roleLabels: Record<UserRole, string> = {
+    admin: 'Quản trị viên',
+    manager: 'Quản lý',
+    tester: 'Testor',
+    user: 'Thành viên',
+  };
+
+  const roleColors: Record<UserRole, string> = {
+    admin: 'border-amber-400/60 bg-amber-400/20 text-amber-200',
+    manager: 'border-cyan-400/60 bg-cyan-400/20 text-cyan-200',
+    tester: 'border-purple-400/60 bg-purple-400/20 text-purple-200',
+    user: 'border-slate-600 bg-slate-800 text-slate-300',
+  };
+
+  return (
+    <div className="mx-auto w-full max-w-4xl px-4 pb-20 pt-6 sm:px-6">
+      {/* Header with Back button */}
+      <div className="mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-800 pb-5">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#071222] px-3.5 py-2 text-xs font-semibold text-slate-300 hover:border-cyan-400 hover:text-white cursor-pointer transition-colors"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>Quay lại</span>
+          </button>
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300 shadow-lg">
+              <Users className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="font-display text-xl font-bold text-white">Quản Lý Thành Viên Hệ Thống</h1>
+              <p className="text-xs text-slate-400">
+                {canEditRoles
+                  ? 'Phân loại, bổ nhiệm vai trò (Quyền Owner) và quản lý cấm thành viên'
+                  : canBanMembers
+                  ? 'Phân loại và quản lý quyền cấm thành viên (Chỉ sửa thông báo & code)'
+                  : 'Xem danh sách các thành viên trong hệ thống (Chế độ chỉ xem)'}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {canResetAccounts && (
+          <button
+            type="button"
+            onClick={openResetModal}
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-amber-400/70 bg-amber-400/15 px-4 py-2 text-xs font-bold text-amber-200 hover:bg-amber-400/25 cursor-pointer transition-colors whitespace-nowrap shrink-0 self-start sm:self-center shadow-sm"
+          >
+            <KeyRound className="h-4 w-4 text-amber-300 shrink-0" />
+            <span>Reset Tài Khoản</span>
+          </button>
+        )}
+      </div>
+
+      {feedbackMsg && (
+        <div className="mb-5 rounded-xl border border-emerald-500/50 bg-emerald-950/50 p-3.5 text-xs font-semibold text-emerald-200 flex items-center gap-2">
+          <Check className="h-4 w-4 text-emerald-400 shrink-0" />
+          <span>{feedbackMsg}</span>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="mb-5 rounded-xl border border-red-500/50 bg-red-950/50 p-3.5 text-xs text-red-200 flex items-center gap-2">
+          <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {/* Phân Loại Filter Tabs & Search Bar */}
+      <div className="mb-6 space-y-3">
+        {/* Filter categories */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSelectedCategory('all')}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+              selectedCategory === 'all'
+                ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
+            }`}
+          >
+            <span>Tất cả</span>
+            <span className="rounded-md bg-slate-800 px-1.5 py-0.2 text-[10px] text-slate-300 font-mono">
+              {counts.all}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSelectedCategory('user')}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+              selectedCategory === 'user'
+                ? 'border-slate-400 bg-slate-500/20 text-slate-200'
+                : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
+            }`}
+          >
+            <span>Thành viên</span>
+            <span className="rounded-md bg-slate-800 px-1.5 py-0.2 text-[10px] text-slate-300 font-mono">
+              {counts.user}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSelectedCategory('tester')}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+              selectedCategory === 'tester'
+                ? 'border-purple-400 bg-purple-500/20 text-purple-200'
+                : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
+            }`}
+          >
+            <span>Testor</span>
+            <span className="rounded-md bg-slate-800 px-1.5 py-0.2 text-[10px] text-slate-300 font-mono">
+              {counts.tester}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSelectedCategory('manager')}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+              selectedCategory === 'manager'
+                ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
+            }`}
+          >
+            <span>Quản lý</span>
+            <span className="rounded-md bg-slate-800 px-1.5 py-0.2 text-[10px] text-slate-300 font-mono">
+              {counts.manager}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSelectedCategory('admin')}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+              selectedCategory === 'admin'
+                ? 'border-amber-400/80 bg-amber-500/20 text-amber-200'
+                : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
+            }`}
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-amber-400" />
+            <span>Admin</span>
+            <span className="rounded-md bg-slate-800 px-1.5 py-0.2 text-[10px] text-slate-300 font-mono">
+              {counts.admin}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSelectedCategory('owner')}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+              selectedCategory === 'owner'
+                ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
+            }`}
+          >
+            <Crown className="h-3.5 w-3.5 text-amber-400" />
+            <span>Owner</span>
+            <span className="rounded-md bg-slate-800 px-1.5 py-0.2 text-[10px] text-amber-300 font-mono">
+              {counts.owner}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSelectedCategory('ban')}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+              selectedCategory === 'ban'
+                ? 'border-red-400 bg-red-500/20 text-red-200'
+                : 'border-red-900/60 bg-red-950/30 text-red-400 hover:text-red-200'
+            }`}
+          >
+            <Ban className="h-3.5 w-3.5 text-red-400" />
+            <span>Ban</span>
+            <span className="rounded-md bg-red-950 px-1.5 py-0.2 text-[10px] text-red-300 font-mono font-bold">
+              {counts.ban}
+            </span>
+          </button>
+        </div>
+
+        {/* Search input */}
+        <div className="relative">
+          <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Tìm kiếm theo Gmail hoặc Tên Roblox..."
+            className="w-full rounded-xl border border-slate-700/80 bg-[#0d1e36] py-2.5 pl-10 pr-4 text-xs text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Members List */}
+      <div className="space-y-3">
+        {loading ? (
+          <div className="flex items-center justify-center py-20 text-slate-400 gap-2">
+            <Loader2 className="h-6 w-6 animate-spin text-cyan-400" />
+            <span className="text-sm">Đang tải danh sách thành viên...</span>
+          </div>
+        ) : filteredMembers.length === 0 ? (
+          <div className="rounded-2xl border border-slate-700/60 bg-[#0d1e36] p-10 text-center text-sm text-slate-400">
+            {searchQuery
+              ? `Không tìm thấy thành viên nào khớp với "${searchQuery}".`
+              : selectedCategory === 'ban'
+              ? 'Không có tài khoản nào đang bị cấm trong mục Ban.'
+              : 'Không có thành viên nào trong phân loại này.'}
+          </div>
+        ) : (
+          filteredMembers.map((m) => {
+            const rowKey = `${m.authType}:${m.identifier}`;
+            const isMenuOpen = activeMenuKey === rowKey;
+
+            // Check if current user can ban this specific target
+            const isTargetOwner = Boolean(
+              m.isOwner ||
+              m.identifier.toLowerCase() === 'battleultraseasupport@gmail.com' ||
+              m.identifier.toLowerCase() === 'battleultraseasupport'
+            );
+            const isCallerManager = currentUser?.role === 'manager' && !isCallerOwner;
+            const managerCannotBan = isCallerManager && (m.role === 'admin' || m.role === 'manager' || isTargetOwner);
+            const canBanThisMember = canBanMembers && !isTargetOwner && !managerCannotBan;
+
+            return (
+              <div
+                key={rowKey}
+                className={`relative flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl border p-4 sm:p-5 shadow-lg transition-colors ${
+                  m.banned
+                    ? 'border-red-500/50 bg-red-950/20 hover:border-red-500/70'
+                    : m.isOwner
+                    ? 'border-amber-400/40 bg-[#0f213a] hover:border-amber-400/60'
+                    : 'border-slate-700/80 bg-[#0d1e36] hover:border-slate-600'
+                }`}
+              >
+                {/* Left info */}
+                <div className="flex min-w-0 items-center gap-3.5">
+                  <div
+                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${
+                      m.isOwner
+                        ? 'border-amber-400/50 bg-amber-400/15'
+                        : m.banned
+                        ? 'border-red-500/50 bg-red-500/15'
+                        : 'border-slate-700 bg-[#071222]'
+                    }`}
+                  >
+                    {m.isOwner ? (
+                      <Crown className="h-5 w-5 text-amber-400" />
+                    ) : m.authType === 'gmail' ? (
+                      <Mail className="h-5 w-5 text-amber-400" />
+                    ) : (
+                      <Gamepad2 className="h-5 w-5 text-cyan-400" />
+                    )}
+                  </div>
+
+                  <div className="min-w-0">
+                    <div className="truncate text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                      <span className={m.banned ? 'line-through text-slate-300' : ''}>
+                        {m.identifier}
+                      </span>
+                      {m.isOwner && (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-300 border border-amber-400/40">
+                          <Crown className="h-3 w-3 text-amber-400" />
+                          <span>OWNER</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2 mt-0.5">
+                      <span className="capitalize">{m.authType === 'gmail' ? 'Gmail' : 'Roblox'}</span>
+                      <span>·</span>
+                      <span>Tham gia: {new Date(m.createdAt).toLocaleDateString('vi-VN')}</span>
+                      {m.banned && (
+                        <>
+                          <span>·</span>
+                          <span className="font-semibold text-red-400">Đã bị khóa</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right controls */}
+                <div className="flex items-center gap-2.5 shrink-0 self-end sm:self-center">
+                  {/* Category / Role Badge */}
+                  {m.isOwner ? (
+                    <span className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-amber-400/20 px-3 py-1.5 text-xs font-extrabold text-amber-200">
+                      <Crown className="h-3.5 w-3.5 text-amber-400" />
+                      <span>Chủ sở hữu</span>
+                    </span>
+                  ) : (
+                    <span
+                      className={`rounded-xl border px-3 py-1.5 text-xs font-bold ${
+                        roleColors[m.role] || roleColors.user
+                      }`}
+                    >
+                      {roleLabels[m.role] || 'Thành viên'}
+                    </span>
+                  )}
+
+                  {/* Banned Badge */}
+                  {m.banned && (
+                    <span className="inline-flex items-center gap-1 rounded-xl border border-red-500/80 bg-red-500/20 px-2.5 py-1 text-xs font-bold text-red-300">
+                      <Ban className="h-3.5 w-3.5 text-red-400" />
+                      <span>Ban</span>
+                    </span>
+                  )}
+
+                  {/* Ban / Unban Button (Owner, Admin, Manager) */}
+                  {canBanThisMember && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBanConfirmTarget({
+                          member: m,
+                          action: m.banned ? 'unban' : 'ban',
+                        })
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer shadow-sm ${
+                        m.banned
+                          ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                          : 'border-red-500/60 bg-red-500/15 text-red-300 hover:bg-red-500/25'
+                      }`}
+                      title={m.banned ? 'Unban tài khoản' : 'Cấm tài khoản này'}
+                    >
+                      {m.banned ? (
+                        <>
+                          <UserCheck className="h-3.5 w-3.5" />
+                          <span>Unban</span>
+                        </>
+                      ) : (
+                        <>
+                          <Ban className="h-3.5 w-3.5" />
+                          <span>Ban</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  {/* ... Menu Button (Owner only: Role Appointment, hidden for banned users) */}
+                  {canEditRoles && !m.isOwner && !m.banned && (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setActiveMenuKey((prev) => (prev === rowKey ? null : rowKey))}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-700 bg-[#071222] text-slate-300 hover:border-cyan-400/60 hover:text-cyan-200 cursor-pointer shadow-sm transition-colors"
+                        title="Bổ nhiệm vai trò"
+                      >
+                        <MoreHorizontal className="h-4 w-4" />
+                      </button>
+
+                      {isMenuOpen && (
+                        <div className="absolute right-0 mt-2 w-48 rounded-2xl border border-slate-700 bg-[#0b1628] py-2 shadow-2xl z-20">
+                          <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-800">
+                            Bổ nhiệm vai trò
+                          </div>
+                          {(['user', 'tester', 'manager', 'admin'] as UserRole[]).map((r) => (
+                            <button
+                              key={r}
+                              type="button"
+                              onClick={() => void handleUpdateRole(m.authType, m.identifier, r)}
+                              className={`flex w-full items-center justify-between px-3.5 py-2 text-xs font-semibold text-left transition-colors hover:bg-cyan-500/25 cursor-pointer ${
+                                m.role === r ? 'text-cyan-300 font-bold bg-cyan-500/10' : 'text-slate-200'
+                              }`}
+                            >
+                              <span>{roleLabels[r]}</span>
+                              {m.role === r && <Check className="h-3.5 w-3.5 text-cyan-300" />}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Confirmation Modal for Ban / Unban */}
+      {banConfirmTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0b1628] p-6 shadow-2xl">
+            <div className="flex items-center gap-3">
+              <div
+                className={`flex h-11 w-11 items-center justify-center rounded-xl border ${
+                  banConfirmTarget.action === 'ban'
+                    ? 'border-red-500/60 bg-red-500/20 text-red-300'
+                    : 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
+                }`}
+              >
+                {banConfirmTarget.action === 'ban' ? (
+                  <Ban className="h-6 w-6" />
+                ) : (
+                  <UserCheck className="h-6 w-6" />
+                )}
+              </div>
+              <div>
+                <h3 className="font-display text-base font-bold text-white">
+                  {banConfirmTarget.action === 'ban'
+                    ? 'Xác Nhận Ban Thành Viên'
+                    : 'Xác Nhận Unban Thành Viên'}
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Thao tác sẽ có hiệu lực ngay lập tức trên hệ thống
+                </p>
+              </div>
+            </div>
+
+            <div className="my-5 rounded-xl border border-slate-700/80 bg-[#071222] p-4 text-xs space-y-2">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Tài khoản:</span>
+                <span className="font-mono font-bold text-white">
+                  {banConfirmTarget.member.identifier}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Loại:</span>
+                <span className="capitalize text-slate-300">
+                  {banConfirmTarget.member.authType === 'gmail' ? 'Gmail' : 'Roblox'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Vai trò hiện tại:</span>
+                <span className="font-semibold text-slate-200">
+                  {roleLabels[banConfirmTarget.member.role] || 'Thành viên'}
+                </span>
+              </div>
+              <div className="pt-2 border-t border-slate-800 text-slate-300">
+                {banConfirmTarget.action === 'ban'
+                  ? 'Khi bị cấm, tài khoản này sẽ bị chuyển vào mục Ban, ngắt kết nối và không thể đăng nhập hay đăng ký lại.'
+                  : 'Sau khi Unban, tài khoản này sẽ được khôi phục về danh sách thành viên và có thể đăng nhập bình thường.'}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-3">
+              <DeclineButton
+                label="Hủy"
+                onClick={() => setBanConfirmTarget(null)}
+                className="px-4 py-2 text-xs"
+              />
+              <ConfirmButton
+                label={banConfirmTarget.action === 'ban' ? 'Xác Nhận Ban' : 'Xác Nhận Unban'}
+                state={banBusy ? 'loading' : 'idle'}
+                onClick={handleExecuteBan}
+                className={`px-5 py-2 text-xs ${
+                  banConfirmTarget.action === 'ban'
+                    ? '!bg-gradient-to-r !from-red-500 !to-red-600 !text-white !border-red-400'
+                    : '!bg-gradient-to-r !from-emerald-500 !to-teal-600 !text-white !border-emerald-400'
+                }`}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reset Account Password Modal (Owner & Admin only) */}
+      {canResetAccounts && resetModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-amber-400/40 bg-[#0b1628] p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between gap-3 border-b border-slate-800 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-400/50 bg-amber-400/15 text-amber-300">
+                  <KeyRound className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-base font-bold text-white">
+                    Reset Tài Khoản
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Đặt lại mật khẩu cho tài khoản Gmail hoặc Roblox
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Đóng"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {resetErrorMsg && (
+              <div className="mb-4 rounded-xl border border-red-500/50 bg-red-950/50 px-3.5 py-2.5 text-xs text-red-200">
+                {resetErrorMsg}
+              </div>
+            )}
+
+            {!resetLookupTarget ? (
+              <form onSubmit={handleLookupResetAccount} className="space-y-4">
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-slate-200">
+                    Loại tài khoản
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      { id: 'auto' as const, label: 'Tự nhận diện' },
+                      { id: 'gmail' as const, label: 'Gmail' },
+                      { id: 'roblox' as const, label: 'Roblox' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setResetAuthTypeInput(opt.id)}
+                        className={`rounded-xl border px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                          resetAuthTypeInput === opt.id
+                            ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                            : 'border-slate-700 bg-[#071222] text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="reset-account-identifier"
+                    className="mb-1.5 block text-xs font-semibold text-slate-200"
+                  >
+                    Nhập Gmail hoặc ID / tên tài khoản Roblox
+                  </label>
+                  <input
+                    id="reset-account-identifier"
+                    type="text"
+                    autoFocus
+                    value={resetIdentifierInput}
+                    onChange={(e) => setResetIdentifierInput(e.target.value)}
+                    placeholder="VD: player@gmail.com hoặc ID/tên Roblox"
+                    className="w-full rounded-xl border border-slate-700 bg-[#071222] px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-3 pt-2">
+                  <DeclineButton
+                    label="Hủy"
+                    onClick={() => setResetModalOpen(false)}
+                    className="px-4 py-2 text-xs"
+                  />
+                  <ConfirmButton
+                    type="submit"
+                    label="Xác Nhận"
+                    state={resetBusy ? 'loading' : 'idle'}
+                    className="px-5 py-2 text-xs"
+                  />
+                </div>
+              </form>
+            ) : (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/25 p-3.5 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">Tài khoản xác nhận:</span>
+                    <span className="font-mono font-bold text-white truncate">
+                      {resetLookupTarget.identifier}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">Loại / Vai trò:</span>
+                    <span className="font-semibold text-emerald-300">
+                      {resetLookupTarget.authType === 'gmail' ? 'Gmail' : 'Roblox'} ·{' '}
+                      {resetLookupTarget.isOwner
+                        ? 'Owner'
+                        : roleLabels[resetLookupTarget.role] || 'Thành viên'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-700/70 bg-[#071222] p-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetActionMode('link');
+                      setResetErrorMsg(null);
+                    }}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                      resetActionMode === 'link'
+                        ? 'border border-amber-400/60 bg-amber-400/20 text-amber-200'
+                        : 'border border-transparent text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Link2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>Gửi Thông Báo (2–3 ngày)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetActionMode('direct');
+                      setResetErrorMsg(null);
+                    }}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                      resetActionMode === 'direct'
+                        ? 'border border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
+                        : 'border border-transparent text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <KeyRound className="h-3.5 w-3.5 shrink-0" />
+                    <span>Đặt lại trực tiếp</span>
+                  </button>
+                </div>
+
+                {resetActionMode === 'link' ? (
+                  <form onSubmit={handleCreateResetLink} className="space-y-4">
+                    <div>
+                      <label
+                        htmlFor="reset-recipient-email"
+                        className="mb-1.5 block text-xs font-semibold text-slate-200"
+                      >
+                        Gmail nhận thông báo đặt lại mật khẩu (tự gửi trong 2–3 ngày)
+                      </label>
+                      <input
+                        id="reset-recipient-email"
+                        type="email"
+                        value={resetRecipientEmail}
+                        onChange={(e) => setResetRecipientEmail(e.target.value)}
+                        placeholder="Nhập Gmail của người yêu cầu hỗ trợ..."
+                        className="w-full rounded-xl border border-slate-700 bg-[#071222] px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                      />
+                    </div>
+
+                    {generatedResetLink && (
+                      <div className="rounded-xl border border-amber-400/45 bg-[#071222] p-3.5 text-xs space-y-2.5">
+                        <div className="flex items-start gap-2 font-bold text-emerald-300">
+                          <Check className="h-4 w-4 shrink-0 mt-0.5" />
+                          <span>
+                            {generatedResetLink.emailDispatched
+                              ? `Đã tự động gửi thông báo tới ${generatedResetLink.recipientEmail} (thông báo đến trong 2–3 ngày)`
+                              : `Đã tạo thông báo đặt lại mật khẩu cho ${generatedResetLink.recipientEmail} (gửi đến trong 2–3 ngày)`}
+                          </span>
+                        </div>
+
+                        {generatedResetLink.emailNote && (
+                          <p className="text-[11px] text-amber-200/90 leading-relaxed">
+                            {generatedResetLink.emailNote}
+                          </p>
+                        )}
+
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            readOnly
+                            value={generatedResetLink.resetUrl}
+                            onFocus={(e) => e.currentTarget.select()}
+                            className="w-full rounded-lg border border-slate-700 bg-[#0b1628] px-2.5 py-1.5 font-mono text-[11px] text-cyan-200 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyResetLink()}
+                            className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/60 bg-cyan-500/15 px-2.5 py-1.5 text-[11px] font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer shrink-0"
+                          >
+                            {copiedResetLink ? (
+                              <>
+                                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                                <span>Đã chép</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3.5 w-3.5" />
+                                <span>Sao chép</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+
+                        {generatedResetLink.expiresAt && (
+                          <p className="text-[11px] text-amber-200/90">
+                            Liên kết hết hạn sau 1 ngày (24 giờ):{' '}
+                            <span className="text-white font-semibold">
+                              {new Date(generatedResetLink.expiresAt).toLocaleString('vi-VN')}
+                            </span>
+                          </p>
+                        )}
+
+                        <p className="text-[11px] text-slate-400">
+                          Khi người dùng nhấn vào liên kết trong thông báo, trang{' '}
+                          <span className="text-slate-200 font-semibold">Đặt Lại Mật Khẩu</span>{' '}
+                          sẽ mở ra để nhập mật khẩu mới.
+                        </p>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-3 pt-2">
+                      <button
+                        type="button"
+                        disabled={resetBusy}
+                        onClick={() => {
+                          setResetLookupTarget(null);
+                          setGeneratedResetLink(null);
+                          setResetErrorMsg(null);
+                        }}
+                        className="text-xs font-semibold text-slate-400 hover:text-white cursor-pointer disabled:opacity-50"
+                      >
+                        Tìm tài khoản khác
+                      </button>
+                      <div className="flex items-center gap-2.5">
+                        <DeclineButton
+                          label="Đóng"
+                          onClick={() => setResetModalOpen(false)}
+                          className="px-4 py-2 text-xs"
+                        />
+                        <ConfirmButton
+                          type="submit"
+                          label={generatedResetLink ? 'Gửi Lại Thông Báo' : 'Gửi Thông Báo'}
+                          state={resetBusy ? 'loading' : 'idle'}
+                          className="px-4 py-2 text-xs"
+                        />
+                      </div>
+                    </div>
+                  </form>
+                ) : (
+                  <form onSubmit={handleConfirmResetPassword} className="space-y-4">
+                    <div>
+                      <label
+                        htmlFor="reset-new-password"
+                        className="mb-1.5 block text-xs font-semibold text-slate-200"
+                      >
+                        Đặt lại mật khẩu mới
+                      </label>
+                      <div className="flex items-center overflow-hidden rounded-xl border border-slate-700 bg-[#071222] focus-within:border-amber-400">
+                        <input
+                          id="reset-new-password"
+                          type={showResetPassword ? 'text' : 'password'}
+                          autoFocus
+                          value={resetNewPassword}
+                          onChange={(e) => setResetNewPassword(e.target.value)}
+                          placeholder="Nhập mật khẩu mới (tối thiểu 6 ký tự)..."
+                          className="w-full bg-transparent px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowResetPassword((prev) => !prev)}
+                          aria-label={showResetPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                          className="px-3.5 py-2.5 text-slate-400 hover:text-slate-200 cursor-pointer"
+                        >
+                          {showResetPassword ? (
+                            <EyeOff className="h-4 w-4" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="reset-confirm-password"
+                        className="mb-1.5 block text-xs font-semibold text-slate-200"
+                      >
+                        Nhập lại mật khẩu xác nhận
+                      </label>
+                      <input
+                        id="reset-confirm-password"
+                        type={showResetPassword ? 'text' : 'password'}
+                        value={resetConfirmPassword}
+                        onChange={(e) => setResetConfirmPassword(e.target.value)}
+                        placeholder="Nhập lại mật khẩu mới để xác nhận..."
+                        className="w-full rounded-xl border border-slate-700 bg-[#071222] px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 pt-2">
+                      <button
+                        type="button"
+                        disabled={resetBusy}
+                        onClick={() => {
+                          setResetLookupTarget(null);
+                          setGeneratedResetLink(null);
+                          setResetErrorMsg(null);
+                        }}
+                        className="text-xs font-semibold text-slate-400 hover:text-white cursor-pointer disabled:opacity-50"
+                      >
+                        Tìm tài khoản khác
+                      </button>
+                      <div className="flex items-center gap-2.5">
+                        <DeclineButton
+                          label="Hủy"
+                          onClick={() => setResetModalOpen(false)}
+                          className="px-4 py-2 text-xs"
+                        />
+                        <ConfirmButton
+                          type="submit"
+                          label="Đặt lại mật khẩu"
+                          state={resetBusy ? 'loading' : 'idle'}
+                          className="px-5 py-2 text-xs"
+                        />
+                      </div>
+                    </div>
+                  </form>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

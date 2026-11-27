@@ -4,12 +4,15 @@ import {
   Gift,
   LifeBuoy,
   Loader2,
+  Users,
 } from 'lucide-react';
 import { AccountMenu, type SavedAccountSession } from './components/AccountMenu.tsx';
 import { AnnouncementView } from './components/AnnouncementView.tsx';
 import { AuthView } from './components/AuthView.tsx';
 import { CodesView } from './components/CodesView.tsx';
-import { SupportView } from './components/SupportView.tsx';
+import { MembersView } from './components/MembersView.tsx';
+import { ResetPasswordView } from './components/ResetPasswordView.tsx';
+import { SupportView, type SupportSubmitPayload } from './components/SupportView.tsx';
 import { apiFetch, readJsonSafe } from './lib/http.ts';
 import type {
   AppPage,
@@ -22,8 +25,10 @@ import type {
 
 function readPageFromHash(): AppPage {
   if (typeof window === 'undefined') return 'announcement';
+  if (window.location.hash.startsWith('#/reset-password')) return 'reset-password';
   if (window.location.hash === '#/support') return 'support';
   if (window.location.hash === '#/codes') return 'codes';
+  if (window.location.hash === '#/members') return 'members';
   if (window.location.hash === '#/admin') return 'admin';
   return 'announcement';
 }
@@ -45,7 +50,26 @@ export default function App() {
   const [notifyBusy, setNotifyBusy] = useState(false);
   const [notifyNotice, setNotifyNotice] = useState<string | null>(null);
 
-  const isAdmin = currentUser?.role === 'admin';
+  const isOwner =
+    currentUser?.identifier?.toLowerCase() === 'battleultraseasupport@gmail.com' ||
+    currentUser?.identifier?.toLowerCase() === 'battleultraseasupport' ||
+    currentUser?.identifier?.toLowerCase() === 'hieuchoyyyyy';
+
+  const isAdmin = isOwner || currentUser?.role === 'admin';
+  const isManager = currentUser?.role === 'manager';
+  const isTester = currentUser?.role === 'tester';
+
+  // Quản lý, admin, testor có thể thấy mục quản lý thành viên
+  const canViewMembers = isAdmin || isManager || isTester;
+
+  // Chỉ Chủ sở hữu (Owner) mới có quyền sửa vai trò (Admin và Quản lý không có quyền sửa vai trò)
+  const canEditRoles = isOwner;
+
+  // Owner, Admin và Quản lý có nút ban thành viên
+  const canBanMembers = isAdmin || isManager;
+
+  // Quản lý, admin (và owner) chỉ có thể chỉnh sửa thông báo cập nhật và code mới
+  const canEditContent = isAdmin || isManager;
 
   const fetchState = useCallback(
     async (tokenOverride?: string | null) => {
@@ -143,7 +167,14 @@ export default function App() {
         const data = await readJsonSafe<{
           user?: AuthUser | null;
           token?: string | null;
+          banned?: boolean;
         }>(res);
+        if (data.banned) {
+          setAuthToken(null);
+          setCurrentUser(null);
+          setSavedSessions([]);
+          return;
+        }
         if (data.user && data.token) {
           setAuthToken(data.token);
           setCurrentUser(data.user);
@@ -203,6 +234,8 @@ export default function App() {
       window.location.hash = '#/support';
     } else if (target === 'codes') {
       window.location.hash = '#/codes';
+    } else if (target === 'members') {
+      window.location.hash = '#/members';
     } else {
       window.location.hash = '#/';
     }
@@ -451,14 +484,7 @@ export default function App() {
     );
   };
 
-  const handleSubmitSupport = async (payload: {
-    displayName: string;
-    robloxId: string;
-    senderEmail: string;
-    confirmSenderEmail: string;
-    supportType: string;
-    description: string;
-  }) => {
+  const handleSubmitSupport = async (payload: SupportSubmitPayload) => {
     const res = await apiFetch('/api/support/submit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -485,18 +511,132 @@ export default function App() {
     );
   }
 
-  // Require login / registration gate when unauthenticated or adding another account
-  if (!currentUser || addAccountMode !== null) {
+  if (page === 'reset-password') {
     return (
       <div className="min-h-screen bg-transparent text-slate-100">
+        <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0b1020]/75 backdrop-blur-md">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6 lg:px-8">
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setAddAccountMode(null);
+                  navigateTo('announcement');
+                }}
+                className="inline-flex items-center gap-2 rounded-xl border border-slate-600 bg-[#0d1e36] px-3.5 py-2 text-sm font-bold text-slate-100 transition-colors hover:border-amber-400/60 hover:text-amber-200 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ArrowLeft className="h-4 w-4 shrink-0" />
+                <span>{currentUser ? 'Về Trang Chủ' : 'Quay lại Đăng Nhập'}</span>
+              </button>
+            </div>
+
+            <div className="hidden md:flex items-center justify-center text-sm font-semibold">
+              <span className="text-white underline underline-offset-8 decoration-amber-400 whitespace-nowrap shrink-0">
+                Đặt Lại Mật Khẩu
+              </span>
+            </div>
+
+            <span className="font-display text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
+              BATTLE ULTRA SEA
+            </span>
+          </div>
+        </header>
+
         <main>
-          <AuthView
-            initialMode={
-              addAccountMode ?? (page === 'admin' ? 'claim-owner' : 'login')
-            }
-            onSuccess={handleAuthSuccess}
-            onBack={addAccountMode && currentUser ? () => setAddAccountMode(null) : undefined}
+          <ResetPasswordView
+            onBackToLogin={() => {
+              setAddAccountMode(null);
+              navigateTo('announcement');
+            }}
           />
+        </main>
+
+        <footer className="border-t border-slate-800/70 py-6 text-center text-xs text-slate-400">
+          BATTLE ULTRA SEA · Cổng Thông Báo Cập Nhật &amp; Hỗ Trợ
+        </footer>
+      </div>
+    );
+  }
+
+  // Require login / registration gate when unauthenticated or adding another account
+  // (Allows opening Support outside the login screen for users who cannot log in)
+  if (!currentUser || addAccountMode !== null) {
+    const isGuestSupportPage = !currentUser && page === 'support';
+    const fallbackSupportConfig = portalState?.support ?? {
+      categories: [
+        'Tố cáo tài khoản hack',
+        'Báo lỗi trong game',
+        'Khiếu nại',
+        'Mất đồ',
+        'Không thể đăng nhập',
+        'Khác',
+      ],
+      nextTicketNumber: 0,
+    };
+
+    return (
+      <div className="min-h-screen bg-transparent text-slate-100">
+        <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0b1020]/75 backdrop-blur-md">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6 lg:px-8">
+            <div className="flex items-center gap-2 shrink-0">
+              {isGuestSupportPage ? (
+                <button
+                  type="button"
+                  onClick={() => navigateTo('announcement')}
+                  className="inline-flex items-center gap-2 rounded-xl border border-slate-600 bg-[#0d1e36] px-3.5 py-2 text-sm font-bold text-slate-100 transition-colors hover:border-amber-400/60 hover:text-amber-200 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ArrowLeft className="h-4 w-4 shrink-0" />
+                  <span>Quay lại Đăng Nhập</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddAccountMode(null);
+                    navigateTo('support');
+                  }}
+                  className="inline-flex items-center gap-2 rounded-xl border border-amber-400/70 bg-amber-400/15 px-3.5 py-2 text-sm font-bold text-amber-300 transition-colors hover:bg-amber-400/25 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <LifeBuoy className="h-4 w-4 shrink-0" />
+                  <span>Support</span>
+                </button>
+              )}
+            </div>
+
+            <div className="hidden md:flex items-center justify-center text-sm font-semibold">
+              <span className="text-white underline underline-offset-8 decoration-amber-400 whitespace-nowrap shrink-0">
+                {isGuestSupportPage ? 'Hỗ Trợ Roblox' : 'Đăng Nhập Tài Khoản'}
+              </span>
+            </div>
+
+            <span className="font-display text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
+              BATTLE ULTRA SEA
+            </span>
+          </div>
+        </header>
+
+        <main>
+          {isGuestSupportPage ? (
+            <SupportView
+              isAdmin={false}
+              currentUser={null}
+              authToken=""
+              userEmail={null}
+              userRobloxName={null}
+              supportConfig={fallbackSupportConfig}
+              onUpdateSupportConfig={handleUpdateSupportConfig}
+              onSubmitSupport={handleSubmitSupport}
+              onRefreshState={() => fetchState(null)}
+            />
+          ) : (
+            <AuthView
+              initialMode={
+                addAccountMode ?? (page === 'admin' ? 'claim-owner' : 'login')
+              }
+              onSuccess={handleAuthSuccess}
+              onBack={addAccountMode && currentUser ? () => setAddAccountMode(null) : undefined}
+            />
+          )}
         </main>
         <footer className="border-t border-slate-800/70 py-6 text-center text-xs text-slate-400">
           BATTLE ULTRA SEA · Cổng Thông Báo Cập Nhật &amp; Hỗ Trợ
@@ -542,6 +682,16 @@ export default function App() {
                 <span>Nhận Code Mới</span>
               </button>
             )}
+            {canViewMembers && page !== 'members' && (
+              <button
+                type="button"
+                onClick={() => navigateTo('members')}
+                className="inline-flex items-center gap-2 rounded-xl border border-cyan-400/70 bg-cyan-500/15 px-3.5 py-2 text-sm font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+              >
+                <Users className="h-4 w-4 shrink-0" />
+                <span>Quản Lý Thành Viên</span>
+              </button>
+            )}
           </div>
 
           {/* Zone 2: Single active page title (switches when navigating between pages) */}
@@ -553,6 +703,10 @@ export default function App() {
             ) : page === 'codes' ? (
               <span className="text-white underline underline-offset-8 decoration-red-400 whitespace-nowrap shrink-0">
                 Nhận Code Mới
+              </span>
+            ) : page === 'members' ? (
+              <span className="text-white underline underline-offset-8 decoration-cyan-400 whitespace-nowrap shrink-0">
+                Quản Lý Thành Viên Hệ Thống
               </span>
             ) : (
               <span className="text-white underline underline-offset-8 decoration-amber-400 whitespace-nowrap shrink-0">
@@ -608,6 +762,8 @@ export default function App() {
         ) : page === 'support' ? (
           <SupportView
             isAdmin={isAdmin}
+            currentUser={currentUser}
+            authToken={authToken || ''}
             userEmail={currentUser.authType === 'gmail' ? currentUser.identifier : null}
             userRobloxName={currentUser.authType === 'roblox' ? currentUser.identifier : null}
             supportConfig={portalState.support}
@@ -617,13 +773,22 @@ export default function App() {
           />
         ) : page === 'codes' ? (
           <CodesView
-            isAdmin={isAdmin}
+            isAdmin={canEditContent}
             codes={portalState.codes ?? []}
             onUpdateCodes={handleUpdateCodes}
           />
+        ) : page === 'members' ? (
+          <MembersView
+            authToken={authToken || ''}
+            currentUser={currentUser}
+            canEditRoles={canEditRoles}
+            canBanMembers={canBanMembers}
+            canResetAccounts={isAdmin}
+            onBack={() => navigateTo('announcement')}
+          />
         ) : (
           <AnnouncementView
-            isAdmin={isAdmin}
+            isAdmin={canEditContent}
             announcement={portalState.announcement}
             maintenance={portalState.maintenance}
             notificationsEnabled={notificationsEnabled}

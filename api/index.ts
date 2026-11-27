@@ -85,17 +85,20 @@ const DATA_FILE = path.resolve(DATA_DIR, 'portal-state.json');
 const USERS_FILE = path.resolve(DATA_DIR, 'users.json');
 const NOTIFY_SUBSCRIBERS_FILE = path.resolve(DATA_DIR, 'notification-subscribers.json');
 const TICKETS_LOG_FILE = path.resolve(DATA_DIR, 'submitted-tickets.json');
+const USED_RESET_NONCES_FILE = path.resolve(DATA_DIR, 'used-reset-nonces.json');
 
 const KV_KEY_STATE = 'bus:portal_state';
 const KV_KEY_USERS = 'bus:users';
 const KV_KEY_SUBSCRIBERS = 'bus:notification_subscribers';
 const KV_KEY_TICKETS = 'bus:submitted_tickets';
 const KV_KEY_SIGNING_KEY = 'bus:session_signing_key';
+const KV_KEY_USED_RESET_NONCES = 'bus:used_reset_nonces';
 
 const SESSION_COOKIE_NAME = 'bus_session';
 // 400 days browser max cookie lifetime (renewed on every visit/status check so users stay signed in)
 const SESSION_COOKIE_MAX_AGE_SEC = 400 * 24 * 60 * 60;
 const SESSION_TTL_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+const RESET_LINK_TTL_MS = 24 * 60 * 60 * 1000; // 1 day (24 hours)
 
 const DEFAULT_OWNER_EMAIL = 'battleultraseasupport@gmail.com';
 const OWNER_EMAILS = new Set(
@@ -254,6 +257,7 @@ const DEFAULT_CATEGORIES = [
   'Báo lỗi trong game',
   'Khiếu nại',
   'Mất đồ',
+  'Không thể đăng nhập',
   'Khác',
 ];
 
@@ -321,6 +325,9 @@ interface StoredUser {
   salt: string;
   hash: string;
   role: UserRole;
+  banned?: boolean;
+  bannedAt?: string;
+  bannedBy?: string;
   createdAt: string;
 }
 
@@ -363,9 +370,18 @@ interface PendingPasswordChangeOtp {
   attempts: number;
 }
 
+interface PendingSupportOtp {
+  email: string;
+  loginIssueType: string;
+  otpHash: string;
+  expiresAt: number;
+  attempts: number;
+}
+
 const authAttempts = new Map<string, { count: number; resetAt: number }>();
 const pendingOtps = new Map<string, PendingOtpRegistration>();
 const pendingPasswordOtps = new Map<string, PendingPasswordChangeOtp>();
+const pendingSupportOtps = new Map<string, PendingSupportOtp>();
 const consumedCaptchaNonces = new Map<string, number>();
 const consumedHumanNonces = new Map<string, number>();
 const consumedOtpNonces = new Map<string, number>();
@@ -497,12 +513,21 @@ function parseUsersArray(parsed: unknown): StoredUser[] {
           : '';
     const authType: AuthProviderType = obj.authType === 'roblox' ? 'roblox' : 'gmail';
     if (identifier && typeof obj.salt === 'string' && typeof obj.hash === 'string') {
+      const rawRole = obj.role;
+      const role: UserRole = isOwnerAccount(authType, identifier)
+        ? 'admin'
+        : rawRole === 'admin' || rawRole === 'manager' || rawRole === 'tester' || rawRole === 'user'
+          ? rawRole
+          : 'user';
       results.push({
         identifier: identifier.trim().toLowerCase(),
         authType,
         salt: obj.salt,
         hash: obj.hash,
-        role: isOwnerAccount(authType, identifier) ? 'admin' : 'user',
+        role,
+        banned: Boolean(obj.banned),
+        bannedAt: typeof obj.bannedAt === 'string' ? obj.bannedAt : undefined,
+        bannedBy: typeof obj.bannedBy === 'string' ? obj.bannedBy : undefined,
         createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : new Date().toISOString(),
       });
     }
@@ -604,10 +629,15 @@ function verifyEnvPasscode(input: string, envPasscode: string): boolean {
 
 function issueUserToken(
   authType: AuthProviderType,
-  identifier: string
+  identifier: string,
+  userRole?: UserRole
 ): { token: string; user: AuthUser } {
   const normalized = identifier.trim().toLowerCase();
-  const role: UserRole = isOwnerAccount(authType, normalized) ? 'admin' : 'user';
+  const role: UserRole = isOwnerAccount(authType, normalized)
+    ? 'admin'
+    : userRole && ['admin', 'manager', 'tester', 'user'].includes(userRole)
+      ? userRole
+      : 'user';
   const payload = Buffer.from(
     JSON.stringify({ identifier: normalized, authType, role, exp: Date.now() + SESSION_TTL_MS })
   ).toString('base64url');
@@ -637,6 +667,7 @@ function verifySessionToken(token: string): AuthUser | null {
     const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf-8')) as {
       identifier?: string;
       authType?: string;
+      role?: string;
       exp?: number;
     };
     if (
@@ -648,7 +679,11 @@ function verifySessionToken(token: string): AuthUser | null {
       return null;
     }
     const normalized = parsed.identifier.trim().toLowerCase();
-    const role: UserRole = isOwnerAccount(parsed.authType, normalized) ? 'admin' : 'user';
+    const role: UserRole = isOwnerAccount(parsed.authType, normalized)
+      ? 'admin'
+      : parsed.role === 'admin' || parsed.role === 'manager' || parsed.role === 'tester' || parsed.role === 'user'
+        ? parsed.role
+        : 'user';
     return { identifier: normalized, authType: parsed.authType, role };
   } catch {
     return null;
@@ -750,7 +785,49 @@ function extractAuthUser(req: express.Request): AuthUser | null {
   return verifySessionToken(cookieToken);
 }
 
-function requireAdmin(
+function isUserOwner(user: AuthUser): boolean {
+  return (
+    isOwnerAccount(user.authType, user.identifier) ||
+    user.identifier.toLowerCase() === DEFAULT_OWNER_EMAIL ||
+    user.identifier.toLowerCase() === DEFAULT_OWNER_ROBLOX_USERNAME
+  );
+}
+
+function isUserAdmin(user: AuthUser): boolean {
+  return (
+    user.role === 'admin' ||
+    isOwnerAccount(user.authType, user.identifier) ||
+    user.identifier.toLowerCase() === DEFAULT_OWNER_EMAIL
+  );
+}
+
+function isUserManager(user: AuthUser): boolean {
+  return user.role === 'manager';
+}
+
+function isUserTester(user: AuthUser): boolean {
+  return user.role === 'tester';
+}
+
+async function extractActiveAuthUserAsync(
+  req: express.Request,
+  res: express.Response
+): Promise<AuthUser | null | 'banned'> {
+  const user = extractAuthUser(req);
+  if (!user) return null;
+  const stored = await findUserAsync(user.authType, user.identifier);
+  if (stored?.banned) {
+    clearSessionCookie(req, res);
+    res.status(403).json({ error: 'Tài khoản của bạn đã bị cấm (Ban) và không thể truy cập hệ thống.' });
+    return 'banned';
+  }
+  const effectiveRole: UserRole = isOwnerAccount(user.authType, user.identifier)
+    ? 'admin'
+    : stored?.role || user.role;
+  return { ...user, role: effectiveRole };
+}
+
+function requireOwnerRole(
   req: express.Request,
   res: express.Response,
   next: express.NextFunction
@@ -759,22 +836,153 @@ function requireAdmin(
     res.status(403).json({ error: 'Yêu cầu bị từ chối do thiếu xác thực nguồn gốc.' });
     return;
   }
-  const user = extractAuthUser(req);
-  if (!user) {
-    res.status(401).json({ error: 'Vui lòng đăng nhập tài khoản chủ sở hữu để chỉnh sửa.' });
+  Promise.resolve(extractActiveAuthUserAsync(req, res))
+    .then((user) => {
+      if (user === 'banned') return;
+      if (!user) {
+        res.status(401).json({ error: 'Vui lòng đăng nhập tài khoản Chủ sở hữu (Owner).' });
+        return;
+      }
+      if (!isUserOwner(user)) {
+        res.status(403).json({ error: 'Chỉ Chủ sở hữu (Owner) mới có quyền bổ nhiệm hoặc thay đổi vai trò thành viên.' });
+        return;
+      }
+      next();
+    })
+    .catch(next);
+}
+
+function requireAdminRole(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+): void {
+  if (!hasValidCookieCsrf(req)) {
+    res.status(403).json({ error: 'Yêu cầu bị từ chối do thiếu xác thực nguồn gốc.' });
     return;
   }
-  if (user.role !== 'admin' || !isOwnerAccount(user.authType, user.identifier)) {
-    res.status(403).json({ error: 'Chỉ tài khoản chủ sở hữu mới có quyền chỉnh sửa trang web.' });
+  Promise.resolve(extractActiveAuthUserAsync(req, res))
+    .then((user) => {
+      if (user === 'banned') return;
+      if (!user) {
+        const hadCredentials = Boolean(extractBearerToken(req) || extractCookieToken(req));
+        const missingServerlessSecret =
+          IS_SERVERLESS && !process.env.SESSION_SECRET?.trim() && !getRemoteKvConfig();
+        res.status(401).json({
+          error:
+            hadCredentials && missingServerlessSecret
+              ? 'Phiên đăng nhập vừa bị mất hiệu lực do máy chủ Vercel khởi động lại mà chưa cấu hình SESSION_SECRET hoặc KV_REST_API_URL / KV_REST_API_TOKEN. Hãy thêm biến môi trường trên Vercel rồi đăng nhập lại.'
+              : 'Vui lòng đăng nhập tài khoản Quản trị viên.',
+        });
+        return;
+      }
+      if (!isUserAdmin(user)) {
+        res.status(403).json({ error: 'Chỉ Quản trị viên (Admin) mới có quyền thực hiện thao tác này.' });
+        return;
+      }
+      next();
+    })
+    .catch(next);
+}
+
+function requireContentEditor(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+): void {
+  if (!hasValidCookieCsrf(req)) {
+    res.status(403).json({ error: 'Yêu cầu bị từ chối do thiếu xác thực nguồn gốc.' });
     return;
   }
-  next();
+  Promise.resolve(extractActiveAuthUserAsync(req, res))
+    .then((user) => {
+      if (user === 'banned') return;
+      if (!user) {
+        res.status(401).json({ error: 'Vui lòng đăng nhập để chỉnh sửa.' });
+        return;
+      }
+      if (!isUserAdmin(user) && !isUserManager(user)) {
+        res.status(403).json({ error: 'Chỉ Quản trị viên (Admin) và Quản lý mới có quyền chỉnh sửa thông báo và code.' });
+        return;
+      }
+      next();
+    })
+    .catch(next);
+}
+
+function requireMemberListAccess(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+): void {
+  if (!hasValidCookieCsrf(req)) {
+    res.status(403).json({ error: 'Yêu cầu bị từ chối do thiếu xác thực nguồn gốc.' });
+    return;
+  }
+  Promise.resolve(extractActiveAuthUserAsync(req, res))
+    .then((user) => {
+      if (user === 'banned') return;
+      if (!user) {
+        res.status(401).json({ error: 'Vui lòng đăng nhập để xem danh sách thành viên.' });
+        return;
+      }
+      if (!isUserAdmin(user) && !isUserManager(user) && !isUserTester(user)) {
+        res.status(403).json({ error: 'Chỉ Quản trị viên, Quản lý và Người kiểm tra mới có quyền xem danh sách thành viên.' });
+        return;
+      }
+      next();
+    })
+    .catch(next);
+}
+
+function requireBanPermission(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+): void {
+  if (!hasValidCookieCsrf(req)) {
+    res.status(403).json({ error: 'Yêu cầu bị từ chối do thiếu xác thực nguồn gốc.' });
+    return;
+  }
+  Promise.resolve(extractActiveAuthUserAsync(req, res))
+    .then((user) => {
+      if (user === 'banned') return;
+      if (!user) {
+        res.status(401).json({ error: 'Vui lòng đăng nhập để thực hiện.' });
+        return;
+      }
+      if (!isUserAdmin(user) && !isUserManager(user)) {
+        res.status(403).json({ error: 'Chỉ Owner, Admin và Quản lý mới có quyền cấm thành viên.' });
+        return;
+      }
+      next();
+    })
+    .catch(next);
+}
+
+const requireAdmin = requireAdminRole;
+
+function ensureLoginIssueCategory(categories: string[]): string[] {
+  const cleaned = categories.map((c) => c.trim()).filter(Boolean);
+  if (cleaned.includes('Không thể đăng nhập')) return cleaned;
+  const khacIndex = cleaned.findIndex((c) => c.toLowerCase() === 'khác');
+  if (khacIndex >= 0) {
+    return [
+      ...cleaned.slice(0, khacIndex),
+      'Không thể đăng nhập',
+      ...cleaned.slice(khacIndex),
+    ];
+  }
+  return [...cleaned, 'Không thể đăng nhập'];
 }
 
 function normalizePortalState(parsed: Partial<PortalState> | null | undefined): PortalState {
   if (!parsed || typeof parsed !== 'object') {
     return structuredClone(DEFAULT_STATE);
   }
+  const rawCategories = Array.isArray(parsed.support?.categories)
+    ? parsed.support.categories
+    : DEFAULT_CATEGORIES;
   return {
     announcement: { ...DEFAULT_STATE.announcement, ...(parsed.announcement || {}) },
     maintenance: { ...DEFAULT_STATE.maintenance, ...(parsed.maintenance || {}) },
@@ -786,9 +994,7 @@ function normalizePortalState(parsed: Partial<PortalState> | null | undefined): 
         parsed.support.recipientEmail.trim()
           ? parsed.support.recipientEmail.trim()
           : DEFAULT_STATE.support.recipientEmail,
-      categories: Array.isArray(parsed.support?.categories)
-        ? parsed.support.categories
-        : DEFAULT_CATEGORIES,
+      categories: ensureLoginIssueCategory(rawCategories),
     },
     codes: normalizeCodeRows(parsed.codes),
   };
@@ -1053,6 +1259,143 @@ async function sendPasswordChangeOtpEmail(
   return 'sent';
 }
 
+async function sendSupportOtpEmail(
+  toEmail: string,
+  otp: string,
+  issueLabel: string
+): Promise<'sent' | 'missing_pass' | 'invalid_pass_email'> {
+  const rawPass = process.env.SMTP_PASS?.trim() || '';
+  const smtpPass = rawPass.replace(/\s+/g, '');
+  if (!smtpPass) {
+    return 'missing_pass';
+  }
+  if (smtpPass.includes('@')) {
+    return 'invalid_pass_email';
+  }
+
+  const textBody = [
+    `XÁC NHẬN GỬI PHIẾU HỖ TRỢ - BATTLE ULTRA SEA`,
+    `================================================`,
+    `Loại hỗ trợ: ${issueLabel}`,
+    `Mã OTP 6 số xác nhận của bạn là: ${otp}`,
+    ``,
+    `Mã có hiệu lực trong 10 phút. Tuyệt đối không chia sẻ mã này cho người khác.`,
+    `Nếu bạn không yêu cầu hỗ trợ này, hãy bỏ qua email này.`,
+    `================================================`,
+  ].join('\n');
+
+  await sendMailWithPortFallback({
+    from: `"BATTLE ULTRA SEA" <${OTP_SENDER_EMAIL}>`,
+    sender: OTP_SENDER_EMAIL,
+    to: toEmail,
+    replyTo: OTP_SENDER_EMAIL,
+    subject: `[BATTLE ULTRA SEA] MÃ OTP HỖ TRỢ CỦA BẠN LÀ: ${otp}`,
+    text: textBody,
+  });
+
+  return 'sent';
+}
+
+interface UsedResetNonceEntry {
+  nonce: string;
+  exp: number;
+}
+
+const usedResetNoncesMemory = new Map<string, number>();
+
+async function readUsedResetNoncesAsync(): Promise<UsedResetNonceEntry[]> {
+  const now = Date.now();
+  let items: UsedResetNonceEntry[] = [];
+  if (getRemoteKvConfig()) {
+    const raw = await kvGetRaw(KV_KEY_USED_RESET_NONCES);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) items = parsed;
+      } catch {
+        items = [];
+      }
+    }
+  } else if (fs.existsSync(USED_RESET_NONCES_FILE)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(USED_RESET_NONCES_FILE, 'utf-8'));
+      if (Array.isArray(parsed)) items = parsed;
+    } catch {
+      items = [];
+    }
+  }
+  return items.filter(
+    (entry): entry is UsedResetNonceEntry =>
+      Boolean(entry) &&
+      typeof entry.nonce === 'string' &&
+      typeof entry.exp === 'number' &&
+      entry.exp > now
+  );
+}
+
+async function isResetNonceUsedAsync(nonce: string): Promise<boolean> {
+  if (usedResetNoncesMemory.has(nonce)) return true;
+  const items = await readUsedResetNoncesAsync();
+  return items.some((entry) => entry.nonce === nonce);
+}
+
+async function markResetNonceUsedAsync(nonce: string, exp: number): Promise<void> {
+  usedResetNoncesMemory.set(nonce, exp);
+  const items = (await readUsedResetNoncesAsync()).filter((entry) => entry.nonce !== nonce);
+  items.push({ nonce, exp });
+  if (getRemoteKvConfig()) {
+    await kvSetRaw(KV_KEY_USED_RESET_NONCES, JSON.stringify(items));
+  }
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(USED_RESET_NONCES_FILE, JSON.stringify(items, null, 2), 'utf-8');
+  } catch {
+    // Ignore local write error when remote KV is active
+  }
+}
+
+async function sendPasswordResetLinkEmail(
+  toEmail: string,
+  targetIdentifier: string,
+  targetAuthType: AuthProviderType,
+  resetUrl: string
+): Promise<'sent' | 'missing_pass' | 'invalid_pass_email'> {
+  const rawPass = process.env.SMTP_PASS?.trim() || '';
+  const smtpPass = rawPass.replace(/\s+/g, '');
+  if (!smtpPass) {
+    return 'missing_pass';
+  }
+  if (smtpPass.includes('@')) {
+    return 'invalid_pass_email';
+  }
+
+  const accountLabel = targetAuthType === 'roblox' ? `Roblox (${targetIdentifier})` : `Gmail (${targetIdentifier})`;
+  const textBody = [
+    `THÔNG BÁO ĐẶT LẠI MẬT KHẨU - BATTLE ULTRA SEA`,
+    `================================================`,
+    `Tài khoản được xác nhận khôi phục: ${accountLabel}`,
+    ``,
+    `Hệ thống đã tiếp nhận và tự động gửi thông báo đặt lại mật khẩu đến bạn (trong 2-3 ngày).`,
+    `Vui lòng nhấn vào đường dẫn bên dưới để mở trang Đặt Lại Mật Khẩu:`,
+    resetUrl,
+    ``,
+    `Lưu ý: Đường dẫn này có hiệu lực trong vòng 1 ngày (24 giờ) và chỉ sử dụng được 1 lần để bảo vệ tài khoản của bạn.`,
+    `Nếu bạn không yêu cầu khôi phục mật khẩu, hãy bỏ qua email này.`,
+    `================================================`,
+  ].join('\n');
+
+  await sendMailWithPortFallback({
+    from: `"BATTLE ULTRA SEA" <${OTP_SENDER_EMAIL}>`,
+    sender: OTP_SENDER_EMAIL,
+    to: toEmail,
+    replyTo: OTP_SENDER_EMAIL,
+    subject: `[BATTLE ULTRA SEA] Thông Báo Đặt Lại Mật Khẩu (${targetIdentifier}) - Liên kết hết hạn sau 1 ngày`,
+    text: textBody,
+  });
+
+  return 'sent';
+}
+
 function parseSubscribersArray(parsed: unknown): NotificationSubscriber[] {
   if (!Array.isArray(parsed)) return [];
   return parsed.filter(
@@ -1211,11 +1554,34 @@ export function createApiApp(): express.Express {
         isOwnerAccountConfiguredAsync('gmail'),
         isOwnerAccountConfiguredAsync('roblox'),
       ]);
-      const user = extractAuthUser(req);
+      const rawUser = extractAuthUser(req);
+      let effectiveUser: AuthUser | null = null;
       let token: string | null = null;
-      if (user) {
-        const fresh = issueUserToken(user.authType, user.identifier);
+      if (rawUser) {
+        const stored = await findUserAsync(rawUser.authType, rawUser.identifier);
+        if (stored?.banned) {
+          clearSessionCookie(req, res);
+          res.json({
+            gmailOwnerConfigured,
+            robloxOwnerConfigured,
+            usingEnv,
+            persistentStorageConfigured: Boolean(getRemoteKvConfig()),
+            sessionPersistent: Boolean(
+              process.env.SESSION_SECRET?.trim() || getRemoteKvConfig() || !IS_SERVERLESS
+            ),
+            user: null,
+            token: null,
+            banned: true,
+          });
+          return;
+        }
+        const fresh = issueUserToken(
+          rawUser.authType,
+          rawUser.identifier,
+          stored?.role || rawUser.role
+        );
         token = fresh.token;
+        effectiveUser = fresh.user;
         setSessionCookie(req, res, fresh.token);
       }
       res.json({
@@ -1226,7 +1592,7 @@ export function createApiApp(): express.Express {
         sessionPersistent: Boolean(
           process.env.SESSION_SECRET?.trim() || getRemoteKvConfig() || !IS_SERVERLESS
         ),
-        user,
+        user: effectiveUser,
         token,
       });
     })
@@ -1241,21 +1607,35 @@ export function createApiApp(): express.Express {
     res.json({ ok: true });
   });
 
-  app.post('/api/auth/switch-session', (req, res) => {
-    if (!hasValidCookieCsrf(req)) {
-      res.status(403).json({ error: 'Yêu cầu bị từ chối do thiếu xác thực nguồn gốc.' });
-      return;
-    }
-    const bearer = extractBearerToken(req);
-    const verified = bearer ? verifySessionToken(bearer) : null;
-    if (!verified) {
-      res.status(401).json({ error: 'Phiên tài khoản đã hết hạn. Vui lòng đăng nhập lại.' });
-      return;
-    }
-    const fresh = issueUserToken(verified.authType, verified.identifier);
-    setSessionCookie(req, res, fresh.token);
-    res.json(fresh);
-  });
+  app.post(
+    '/api/auth/switch-session',
+    asyncRoute(async (req, res) => {
+      if (!hasValidCookieCsrf(req)) {
+        res.status(403).json({ error: 'Yêu cầu bị từ chối do thiếu xác thực nguồn gốc.' });
+        return;
+      }
+      const bearer = extractBearerToken(req);
+      const verified = bearer ? verifySessionToken(bearer) : null;
+      if (!verified) {
+        res.status(401).json({ error: 'Phiên tài khoản đã hết hạn. Vui lòng đăng nhập lại.' });
+        return;
+      }
+      const stored = await findUserAsync(verified.authType, verified.identifier);
+      if (stored?.banned) {
+        res.status(403).json({
+          error: 'Tài khoản này đã bị cấm (Ban) và không thể đăng nhập lại.',
+        });
+        return;
+      }
+      const fresh = issueUserToken(
+        verified.authType,
+        verified.identifier,
+        stored?.role || verified.role
+      );
+      setSessionCookie(req, res, fresh.token);
+      res.json(fresh);
+    })
+  );
 
   app.get('/api/auth/captcha/challenge', (_req, res) => {
     res.json(createRotateStep(1));
@@ -1410,7 +1790,14 @@ export function createApiApp(): express.Express {
       }
 
       const users = await readUsersAsync();
-      if (users.some((u) => u.authType === 'gmail' && u.identifier === email)) {
+      const existingGmailUser = users.find((u) => u.authType === 'gmail' && u.identifier === email);
+      if (existingGmailUser) {
+        if (existingGmailUser.banned) {
+          res.status(403).json({
+            error: 'Tài khoản Gmail này đã bị cấm (Ban) và không thể đăng ký hoặc đăng nhập lại.',
+          });
+          return;
+        }
         res.status(409).json({ error: 'Gmail này đã được đăng ký. Vui lòng chuyển sang Đăng nhập.' });
         return;
       }
@@ -1600,8 +1987,15 @@ export function createApiApp(): express.Express {
       }
 
       const users = await readUsersAsync();
-      if (users.some((u) => u.authType === 'gmail' && u.identifier === email)) {
+      const existingGmailUser = users.find((u) => u.authType === 'gmail' && u.identifier === email);
+      if (existingGmailUser) {
         pendingOtps.delete(email);
+        if (existingGmailUser.banned) {
+          res.status(403).json({
+            error: 'Tài khoản Gmail này đã bị cấm (Ban) và không thể đăng ký hoặc đăng nhập lại.',
+          });
+          return;
+        }
         res.status(409).json({ error: 'Gmail này đã được đăng ký trước đó. Vui lòng đăng nhập.' });
         return;
       }
@@ -1693,7 +2087,14 @@ export function createApiApp(): express.Express {
       }
 
       const users = await readUsersAsync();
-      if (users.some((u) => u.authType === 'roblox' && u.identifier === identifier)) {
+      const existingRobloxUser = users.find((u) => u.authType === 'roblox' && u.identifier === identifier);
+      if (existingRobloxUser) {
+        if (existingRobloxUser.banned) {
+          res.status(403).json({
+            error: 'Tài khoản Roblox này đã bị cấm (Ban) và không thể đăng ký hoặc đăng nhập lại.',
+          });
+          return;
+        }
         res.status(409).json({
           error: 'Tài khoản Roblox này đã được đăng ký. Vui lòng chuyển sang Đăng nhập.',
         });
@@ -1784,8 +2185,14 @@ export function createApiApp(): express.Express {
       }
 
       const regularUser = await findUserAsync(authType, identifier);
+      if (regularUser?.banned) {
+        res.status(403).json({
+          error: 'Tài khoản này đã bị cấm (Ban) và không thể đăng nhập lại.',
+        });
+        return;
+      }
       if (regularUser && verifyPasswordScrypt(password, regularUser.salt, regularUser.hash)) {
-        const session = issueUserToken(authType, regularUser.identifier);
+        const session = issueUserToken(authType, regularUser.identifier, regularUser.role);
         setSessionCookie(req, res, session.token);
         res.json(session);
         return;
@@ -1890,6 +2297,10 @@ export function createApiApp(): express.Express {
 
       const users = await readUsersAsync();
       const target = users.find((u) => u.authType === 'roblox' && u.identifier === user.identifier);
+      if (target?.banned) {
+        res.status(403).json({ error: 'Tài khoản này đã bị cấm (Ban).' });
+        return;
+      }
       if (!target || !verifyPasswordScrypt(currentPassword, target.salt, target.hash)) {
         res.status(401).json({ error: 'Mật khẩu hiện tại không đúng.' });
         return;
@@ -1964,6 +2375,10 @@ export function createApiApp(): express.Express {
       }
 
       const existingUser = await findUserAsync('gmail', user.identifier);
+      if (existingUser?.banned) {
+        res.status(403).json({ error: 'Tài khoản này đã bị cấm (Ban).' });
+        return;
+      }
       if (!existingUser || !verifyPasswordScrypt(currentPassword, existingUser.salt, existingUser.hash)) {
         res.status(401).json({ error: 'Mật khẩu hiện tại không đúng.' });
         return;
@@ -2190,10 +2605,10 @@ export function createApiApp(): express.Express {
     asyncRoute(async (req, res) => {
       const state = await ensureStoreAsync();
       const user = extractAuthUser(req);
-      const isAdmin = Boolean(
-        user && user.role === 'admin' && isOwnerAccount(user.authType, user.identifier)
+      const isPrivileged = Boolean(
+        user && (isUserAdmin(user) || isUserManager(user))
       );
-      if (isAdmin) {
+      if (isPrivileged) {
         res.json(state);
         return;
       }
@@ -2209,10 +2624,10 @@ export function createApiApp(): express.Express {
     })
   );
 
-  // Admin-only mutations
+  // Content editor mutations (Admin & Manager)
   app.put(
     '/api/announcement',
-    requireAdmin,
+    requireContentEditor,
     asyncRoute(async (req, res) => {
       const state = await ensureStoreAsync();
       const { title, version, releaseDate, summary, highlights } = req.body ?? {};
@@ -2320,7 +2735,7 @@ export function createApiApp(): express.Express {
 
   app.put(
     '/api/maintenance',
-    requireAdmin,
+    requireContentEditor,
     asyncRoute(async (req, res) => {
       const state = await ensureStoreAsync();
       const { enabled, title, message, startTime, endTime } = req.body ?? {};
@@ -2363,7 +2778,7 @@ export function createApiApp(): express.Express {
 
   app.put(
     '/api/support/config',
-    requireAdmin,
+    requireAdminRole,
     asyncRoute(async (req, res) => {
       const state = await ensureStoreAsync();
       const { recipientEmail, categories } = req.body ?? {};
@@ -2392,7 +2807,7 @@ export function createApiApp(): express.Express {
 
   app.put(
     '/api/codes',
-    requireAdmin,
+    requireContentEditor,
     asyncRoute(async (req, res) => {
       const state = await ensureStoreAsync();
       const { codes } = req.body ?? {};
@@ -2407,8 +2822,142 @@ export function createApiApp(): express.Express {
   );
 
   app.post(
+    '/api/support/request-otp',
+    asyncRoute(async (req, res) => {
+      const ip = req.ip || 'unknown';
+      if (!checkAuthRateLimit(ip)) {
+        res.status(429).json({ error: 'Thử quá nhiều lần. Vui lòng đợi ít phút.' });
+        return;
+      }
+
+      const senderEmail = typeof req.body?.senderEmail === 'string' ? req.body.senderEmail.trim() : '';
+      const confirmSenderEmail =
+        typeof req.body?.confirmSenderEmail === 'string'
+          ? req.body.confirmSenderEmail.trim()
+          : '';
+      const supportType = typeof req.body?.supportType === 'string' ? req.body.supportType.trim() : '';
+      const loginAccountType =
+        req.body?.loginAccountType === 'gmail' || req.body?.loginAccountType === 'roblox'
+          ? req.body.loginAccountType
+          : '';
+      const loginAccountIdentifier =
+        typeof req.body?.loginAccountIdentifier === 'string'
+          ? req.body.loginAccountIdentifier.trim()
+          : '';
+      const loginIssueType =
+        typeof req.body?.loginIssueType === 'string' ? req.body.loginIssueType.trim() : '';
+
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (!emailRegex.test(senderEmail) || senderEmail.length > 160) {
+        res.status(400).json({ error: 'Vui lòng nhập Gmail hợp lệ của bạn.' });
+        return;
+      }
+      if (senderEmail.toLowerCase() !== confirmSenderEmail.toLowerCase()) {
+        res.status(400).json({ error: 'Gmail xác nhận không khớp với Gmail đã nhập.' });
+        return;
+      }
+      if (!supportType) {
+        res.status(400).json({ error: 'Vui lòng chọn Loại hỗ trợ.' });
+        return;
+      }
+      if (supportType === 'Không thể đăng nhập') {
+        if (!loginAccountType) {
+          res.status(400).json({ error: 'Vui lòng chọn Loại tài khoản (Gmail hoặc Roblox).' });
+          return;
+        }
+        if (!loginAccountIdentifier) {
+          res.status(400).json({ error: 'Vui lòng nhập thông tin đăng nhập của tài khoản.' });
+          return;
+        }
+        if (loginIssueType !== 'Quên mật khẩu' && loginIssueType !== 'Tài khoản bị hack') {
+          res.status(400).json({ error: 'Vui lòng chọn Lý do không thể đăng nhập.' });
+          return;
+        }
+      }
+
+      const normalizedEmail = senderEmail.toLowerCase();
+      const parsedResendSupportToken = verifyTimedPayload<{
+        nonce: string;
+        exp: number;
+        purpose?: string;
+        email?: string;
+      }>(req.body?.resendOtpToken);
+      const isVerifiedSupportResend = Boolean(
+        parsedResendSupportToken &&
+          parsedResendSupportToken.purpose === 'support-otp' &&
+          parsedResendSupportToken.email === normalizedEmail &&
+          !consumedOtpNonces.has(parsedResendSupportToken.nonce)
+      );
+
+      if (!isVerifiedSupportResend && !verifyAndConsumeHumanToken(req.body?.humanToken)) {
+        res.status(400).json({ error: 'Vui lòng xác nhận "Tôi không phải người máy" trước khi nhận OTP.' });
+        return;
+      }
+
+      const otp = String(crypto.randomInt(100000, 1000000));
+      const otpIssueLabel =
+        supportType === 'Không thể đăng nhập'
+          ? `Không thể đăng nhập - ${loginIssueType}`
+          : supportType.slice(0, 100);
+
+      try {
+        const sendResult = await sendSupportOtpEmail(normalizedEmail, otp, otpIssueLabel);
+        if (sendResult === 'missing_pass') {
+          res.status(400).json({
+            error:
+              'Chưa cấu hình biến môi trường SMTP_PASS trên máy chủ (nhập Mật khẩu ứng dụng Gmail 16 ký tự vào Settings → Secrets hoặc Environment Variables).',
+          });
+          return;
+        }
+        if (sendResult === 'invalid_pass_email') {
+          res.status(400).json({
+            error:
+              'SMTP_PASS phải là Mật khẩu ứng dụng Gmail 16 ký tự (App Password), không phải địa chỉ Gmail.',
+          });
+          return;
+        }
+      } catch (err) {
+        console.error('Support OTP email error:', err);
+        res.status(400).json({
+          error: formatSmtpErrorMessage(
+            err,
+            'Không thể gửi mã OTP qua SMTP. Hãy kiểm tra biến môi trường SMTP_PASS trên máy chủ.'
+          ),
+        });
+        return;
+      }
+
+      const otpHash = hashOtpCode(normalizedEmail, otp);
+      const expiresAt = Date.now() + OTP_TTL_MS;
+      pendingSupportOtps.set(normalizedEmail, {
+        email: normalizedEmail,
+        loginIssueType: otpIssueLabel,
+        otpHash,
+        expiresAt,
+        attempts: 0,
+      });
+
+      const otpToken = signTimedPayload({
+        nonce: crypto.randomBytes(12).toString('hex'),
+        purpose: 'support-otp',
+        email: normalizedEmail,
+        loginIssueType: otpIssueLabel,
+        otpHash,
+        exp: expiresAt,
+      });
+
+      res.json({
+        ok: true,
+        email: normalizedEmail,
+        otpToken,
+      });
+    })
+  );
+
+  app.post(
     '/api/support/submit',
     asyncRoute(async (req, res) => {
+      cleanupExpiredNonces(consumedOtpNonces);
       const state = await ensureStoreAsync();
       const {
         displayName,
@@ -2416,7 +2965,12 @@ export function createApiApp(): express.Express {
         senderEmail,
         confirmSenderEmail,
         supportType,
+        loginAccountType,
+        loginAccountIdentifier,
+        loginIssueType,
         description,
+        otp,
+        otpToken,
       } = req.body ?? {};
 
       const cleanName = typeof displayName === 'string' ? displayName.trim() : '';
@@ -2425,7 +2979,13 @@ export function createApiApp(): express.Express {
       const cleanConfirmEmail =
         typeof confirmSenderEmail === 'string' ? confirmSenderEmail.trim() : '';
       const cleanType = typeof supportType === 'string' ? supportType.trim() : '';
+      const cleanAccountType =
+        loginAccountType === 'gmail' || loginAccountType === 'roblox' ? loginAccountType : '';
+      const cleanLoginAccountId =
+        typeof loginAccountIdentifier === 'string' ? loginAccountIdentifier.trim() : '';
+      const cleanIssueType = typeof loginIssueType === 'string' ? loginIssueType.trim() : '';
       const cleanDesc = typeof description === 'string' ? description.trim() : '';
+      const cleanOtp = typeof otp === 'string' ? otp.trim() : '';
 
       if (!cleanName) {
         res.status(400).json({ error: 'Vui lòng nhập Tên hiển thị.' });
@@ -2453,6 +3013,100 @@ export function createApiApp(): express.Express {
         return;
       }
 
+      if (!/^\d{6}$/.test(cleanOtp)) {
+        res.status(400).json({ error: 'Vui lòng nhập đủ 6 chữ số mã OTP xác nhận.' });
+        return;
+      }
+
+      const normalizedEmail = cleanEmail.toLowerCase();
+      const pending = pendingSupportOtps.get(normalizedEmail);
+      const parsedSupportToken = verifyTimedPayload<{
+        nonce: string;
+        exp: number;
+        purpose?: string;
+        email?: string;
+        loginIssueType?: string;
+        otpHash?: string;
+      }>(otpToken);
+
+      const validTokenPending =
+        parsedSupportToken &&
+        parsedSupportToken.purpose === 'support-otp' &&
+        parsedSupportToken.email === normalizedEmail &&
+        typeof parsedSupportToken.otpHash === 'string' &&
+        !consumedOtpNonces.has(parsedSupportToken.nonce)
+          ? parsedSupportToken
+          : null;
+
+      if (!pending && !validTokenPending) {
+        res.status(400).json({ error: 'Không tìm thấy yêu cầu OTP cho Gmail này. Vui lòng gửi lại OTP.' });
+        return;
+      }
+      if (pending && Date.now() > pending.expiresAt && !validTokenPending) {
+        pendingSupportOtps.delete(normalizedEmail);
+        res.status(400).json({ error: 'Mã OTP đã hết hạn. Vui lòng yêu cầu mã mới.' });
+        return;
+      }
+      if (pending && pending.attempts >= 5) {
+        pendingSupportOtps.delete(normalizedEmail);
+        if (validTokenPending) {
+          consumedOtpNonces.set(validTokenPending.nonce, validTokenPending.exp);
+        }
+        res.status(429).json({ error: 'Nhập sai mã OTP quá 5 lần. Vui lòng yêu cầu mã mới.' });
+        return;
+      }
+
+      const targetOtpHash = validTokenPending?.otpHash || pending?.otpHash || '';
+      const expectedBuf = Buffer.from(targetOtpHash, 'hex');
+      const actualBuf = Buffer.from(hashOtpCode(normalizedEmail, cleanOtp), 'hex');
+      if (
+        expectedBuf.length !== actualBuf.length ||
+        !crypto.timingSafeEqual(expectedBuf, actualBuf)
+      ) {
+        if (pending) {
+          pending.attempts += 1;
+          res.status(400).json({
+            error: `Mã OTP không chính xác (còn ${Math.max(0, 5 - pending.attempts)} lần thử).`,
+          });
+        } else {
+          res.status(400).json({ error: 'Mã OTP không chính xác.' });
+        }
+        return;
+      }
+
+      pendingSupportOtps.delete(normalizedEmail);
+      if (validTokenPending) {
+        consumedOtpNonces.set(validTokenPending.nonce, validTokenPending.exp);
+      }
+
+      let finalSupportType = cleanType.slice(0, 100);
+      let finalDescription = cleanDesc.slice(0, 3000);
+      if (cleanType === 'Không thể đăng nhập') {
+        if (!cleanAccountType) {
+          res.status(400).json({ error: 'Vui lòng chọn Loại tài khoản (Gmail hoặc Roblox).' });
+          return;
+        }
+        if (!cleanLoginAccountId) {
+          res.status(400).json({ error: 'Vui lòng nhập thông tin đăng nhập của tài khoản.' });
+          return;
+        }
+        if (cleanIssueType !== 'Quên mật khẩu' && cleanIssueType !== 'Tài khoản bị hack') {
+          res.status(400).json({ error: 'Vui lòng chọn Lý do không thể đăng nhập.' });
+          return;
+        }
+        const accountTypeLabel = cleanAccountType === 'gmail' ? 'Gmail' : 'Roblox';
+        finalSupportType = `Không thể đăng nhập - ${cleanIssueType} (${accountTypeLabel})`.slice(0, 100);
+        finalDescription = [
+          `Loại tài khoản cần hỗ trợ: ${accountTypeLabel}`,
+          `Thông tin đăng nhập: ${cleanLoginAccountId.slice(0, 160)}`,
+          `Lý do không thể đăng nhập: ${cleanIssueType}`,
+          ``,
+          cleanDesc,
+        ]
+          .join('\n')
+          .slice(0, 3000);
+      }
+
       const ticketNumber = state.support.nextTicketNumber;
       const ticketCode = formatTicketCode(ticketNumber);
       state.support.nextTicketNumber = ticketNumber + 1;
@@ -2464,8 +3118,8 @@ export function createApiApp(): express.Express {
         idRoblox: `${cleanId.slice(0, 80)} Roblox`,
         senderEmail: cleanEmail.slice(0, 160),
         recipientEmail: state.support.recipientEmail || 'battleultraseasupport@gmail.com',
-        supportType: cleanType.slice(0, 100),
-        description: cleanDesc.slice(0, 3000),
+        supportType: finalSupportType,
+        description: finalDescription,
         submittedAt: new Date().toLocaleString('vi-VN'),
         emailDispatched: false,
       };
@@ -2483,6 +3137,494 @@ export function createApiApp(): express.Express {
         ok: true,
         ticketCode,
         emailDispatched: record.emailDispatched,
+      });
+    })
+  );
+
+  app.get(
+    '/api/admin/users',
+    requireMemberListAccess,
+    asyncRoute(async (_req, res) => {
+      const users = await readUsersAsync();
+      res.json(
+        users.map((u) => {
+          const isOwner =
+            isOwnerAccount(u.authType, u.identifier) ||
+            u.identifier.toLowerCase() === DEFAULT_OWNER_EMAIL;
+          return {
+            identifier: u.identifier,
+            authType: u.authType,
+            role: isOwner ? 'admin' : u.role,
+            isOwner,
+            banned: Boolean(u.banned),
+            bannedAt: u.bannedAt || null,
+            bannedBy: u.bannedBy || null,
+            createdAt: u.createdAt,
+          };
+        })
+      );
+    })
+  );
+
+  app.put(
+    '/api/admin/users/role',
+    requireOwnerRole,
+    asyncRoute(async (req, res) => {
+      const authType: AuthProviderType = req.body?.authType === 'roblox' ? 'roblox' : 'gmail';
+      const identifier = typeof req.body?.identifier === 'string' ? req.body.identifier.trim().toLowerCase() : '';
+      const newRole = req.body?.role;
+      const validRoles: UserRole[] = ['admin', 'manager', 'tester', 'user'];
+
+      if (!identifier || !validRoles.includes(newRole)) {
+        res.status(400).json({ error: 'Thông tin tài khoản hoặc vai trò không hợp lệ.' });
+        return;
+      }
+
+      const users = await readUsersAsync();
+      const target = users.find((u) => u.authType === authType && u.identifier === identifier);
+      if (!target) {
+        res.status(404).json({ error: 'Không tìm thấy thành viên trong hệ thống.' });
+        return;
+      }
+
+      target.role = isOwnerAccount(authType, identifier) ? 'admin' : newRole;
+      await writeUsersAsync(users);
+      res.json({ ok: true, user: { identifier: target.identifier, authType: target.authType, role: target.role } });
+    })
+  );
+
+  app.put(
+    '/api/admin/users/ban',
+    requireBanPermission,
+    asyncRoute(async (req, res) => {
+      const authType: AuthProviderType = req.body?.authType === 'roblox' ? 'roblox' : 'gmail';
+      const identifier =
+        typeof req.body?.identifier === 'string'
+          ? req.body.identifier.trim().toLowerCase()
+          : '';
+      const banned = Boolean(req.body?.banned);
+
+      if (!identifier) {
+        res.status(400).json({ error: 'Tài khoản không hợp lệ.' });
+        return;
+      }
+
+      if (isOwnerAccount(authType, identifier) || identifier === DEFAULT_OWNER_EMAIL) {
+        res.status(400).json({ error: 'Không thể cấm tài khoản Chủ sở hữu (Owner).' });
+        return;
+      }
+
+      const currentUser = extractAuthUser(req)!;
+      const isCallerOwner =
+        isOwnerAccount(currentUser.authType, currentUser.identifier) ||
+        currentUser.identifier === DEFAULT_OWNER_EMAIL;
+
+      const users = await readUsersAsync();
+      const target = users.find((u) => u.authType === authType && u.identifier === identifier);
+      if (!target) {
+        res.status(404).json({ error: 'Không tìm thấy thành viên trong hệ thống.' });
+        return;
+      }
+
+      if (currentUser.role === 'manager' && !isCallerOwner) {
+        if (
+          target.role === 'admin' ||
+          target.role === 'manager' ||
+          isOwnerAccount(target.authType, target.identifier)
+        ) {
+          res.status(403).json({ error: 'Quản lý không có quyền cấm Quản trị viên, Quản lý khác hoặc Owner.' });
+          return;
+        }
+      }
+
+      if (currentUser.role === 'admin' && !isCallerOwner) {
+        if (isOwnerAccount(target.authType, target.identifier)) {
+          res.status(403).json({ error: 'Không thể cấm tài khoản Chủ sở hữu.' });
+          return;
+        }
+      }
+
+      target.banned = banned;
+      target.bannedAt = banned ? new Date().toISOString() : undefined;
+      target.bannedBy = banned ? currentUser.identifier : undefined;
+
+      await writeUsersAsync(users);
+      res.json({
+        ok: true,
+        user: {
+          identifier: target.identifier,
+          authType: target.authType,
+          role: target.role,
+          banned: target.banned,
+          bannedAt: target.bannedAt,
+          bannedBy: target.bannedBy,
+        },
+      });
+    })
+  );
+
+  // Lookup target account for password reset (Owner & Admin only)
+  app.post(
+    '/api/admin/users/lookup',
+    requireAdminRole,
+    asyncRoute(async (req, res) => {
+      const rawId = typeof req.body?.identifier === 'string' ? req.body.identifier.trim().toLowerCase() : '';
+      const requestedType = req.body?.authType;
+      if (!rawId) {
+        res.status(400).json({ error: 'Vui lòng nhập Gmail hoặc tên tài khoản Roblox.' });
+        return;
+      }
+
+      const caller = extractAuthUser(req)!;
+      const callerIsOwner = isUserOwner(caller);
+      const users = await readUsersAsync();
+
+      const preferredType: AuthProviderType =
+        requestedType === 'gmail' || requestedType === 'roblox'
+          ? requestedType
+          : rawId.includes('@')
+            ? 'gmail'
+            : 'roblox';
+
+      const target =
+        users.find((u) => u.authType === preferredType && u.identifier === rawId) ||
+        users.find((u) => u.identifier === rawId);
+
+      if (!target) {
+        res.status(404).json({ error: 'Không tìm thấy tài khoản Gmail hoặc Roblox này trong hệ thống.' });
+        return;
+      }
+
+      const targetIsOwner =
+        isOwnerAccount(target.authType, target.identifier) ||
+        target.identifier === DEFAULT_OWNER_EMAIL;
+      if (targetIsOwner && !callerIsOwner) {
+        res.status(403).json({ error: 'Chỉ Chủ sở hữu (Owner) mới có quyền reset tài khoản Owner.' });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        user: {
+          identifier: target.identifier,
+          authType: target.authType,
+          role: targetIsOwner ? 'admin' : target.role,
+          isOwner: targetIsOwner,
+          banned: Boolean(target.banned),
+        },
+      });
+    })
+  );
+
+  // Reset password for target account (Owner & Admin only)
+  app.put(
+    '/api/admin/users/reset-password',
+    requireAdminRole,
+    asyncRoute(async (req, res) => {
+      const rawId = typeof req.body?.identifier === 'string' ? req.body.identifier.trim().toLowerCase() : '';
+      const requestedType = req.body?.authType;
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      const confirmPassword =
+        typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
+
+      if (!rawId) {
+        res.status(400).json({ error: 'Vui lòng nhập Gmail hoặc tên tài khoản Roblox.' });
+        return;
+      }
+      if (newPassword.length < 6 || newPassword.length > 128) {
+        res.status(400).json({ error: 'Mật khẩu mới phải từ 6 đến 128 ký tự.' });
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        res.status(400).json({ error: 'Mật khẩu nhập lại xác nhận không khớp.' });
+        return;
+      }
+
+      const caller = extractAuthUser(req)!;
+      const callerIsOwner = isUserOwner(caller);
+      const users = await readUsersAsync();
+
+      const preferredType: AuthProviderType =
+        requestedType === 'gmail' || requestedType === 'roblox'
+          ? requestedType
+          : rawId.includes('@')
+            ? 'gmail'
+            : 'roblox';
+
+      const target =
+        users.find((u) => u.authType === preferredType && u.identifier === rawId) ||
+        users.find((u) => u.identifier === rawId);
+
+      if (!target) {
+        res.status(404).json({ error: 'Không tìm thấy tài khoản Gmail hoặc Roblox này trong hệ thống.' });
+        return;
+      }
+
+      const targetIsOwner =
+        isOwnerAccount(target.authType, target.identifier) ||
+        target.identifier === DEFAULT_OWNER_EMAIL;
+      if (targetIsOwner && !callerIsOwner) {
+        res.status(403).json({ error: 'Chỉ Chủ sở hữu (Owner) mới có quyền đặt lại mật khẩu tài khoản Owner.' });
+        return;
+      }
+
+      const { salt, hash } = hashPasswordScrypt(newPassword);
+      target.salt = salt;
+      target.hash = hash;
+      await writeUsersAsync(users);
+
+      res.json({
+        ok: true,
+        identifier: target.identifier,
+        authType: target.authType,
+      });
+    })
+  );
+
+  // Create & email a 3-day password reset link (Owner & Admin only)
+  app.post(
+    '/api/admin/users/create-reset-link',
+    requireAdminRole,
+    asyncRoute(async (req, res) => {
+      const rawId = typeof req.body?.identifier === 'string' ? req.body.identifier.trim().toLowerCase() : '';
+      const requestedType = req.body?.authType;
+      const rawRecipientEmail =
+        typeof req.body?.recipientEmail === 'string' ? req.body.recipientEmail.trim().toLowerCase() : '';
+
+      if (!rawId) {
+        res.status(400).json({ error: 'Vui lòng nhập Gmail hoặc tên/ID Roblox.' });
+        return;
+      }
+
+      const caller = extractAuthUser(req)!;
+      const callerIsOwner = isUserOwner(caller);
+      const users = await readUsersAsync();
+
+      const preferredType: AuthProviderType =
+        requestedType === 'gmail' || requestedType === 'roblox'
+          ? requestedType
+          : rawId.includes('@')
+            ? 'gmail'
+            : 'roblox';
+
+      const target =
+        users.find((u) => u.authType === preferredType && u.identifier === rawId) ||
+        users.find((u) => u.identifier === rawId);
+
+      if (!target) {
+        res.status(404).json({ error: 'Không tìm thấy tài khoản Gmail hoặc Roblox này trong hệ thống.' });
+        return;
+      }
+      if (target.banned) {
+        res.status(403).json({ error: 'Tài khoản này đang bị cấm (Ban) và không thể đặt lại mật khẩu.' });
+        return;
+      }
+
+      const targetIsOwner =
+        isOwnerAccount(target.authType, target.identifier) ||
+        target.identifier === DEFAULT_OWNER_EMAIL;
+      if (targetIsOwner && !callerIsOwner) {
+        res.status(403).json({ error: 'Chỉ Chủ sở hữu (Owner) mới có quyền tạo link reset tài khoản Owner.' });
+        return;
+      }
+
+      const recipientEmail =
+        rawRecipientEmail || (target.authType === 'gmail' ? target.identifier : '');
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (!emailRegex.test(recipientEmail) || recipientEmail.length > 160) {
+        res.status(400).json({
+          error: 'Vui lòng nhập Gmail hợp lệ của người yêu cầu để gửi link đặt lại mật khẩu.',
+        });
+        return;
+      }
+
+      const expiresAt = Date.now() + RESET_LINK_TTL_MS;
+      const resetToken = signTimedPayload({
+        nonce: crypto.randomBytes(16).toString('hex'),
+        purpose: 'pw-reset-link',
+        authType: target.authType,
+        identifier: target.identifier,
+        recipientEmail,
+        exp: expiresAt,
+      });
+
+      const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+      const hostHeader =
+        typeof req.headers['x-forwarded-host'] === 'string'
+          ? req.headers['x-forwarded-host'].split(',')[0].trim()
+          : typeof req.headers.host === 'string'
+            ? req.headers.host.trim()
+            : '';
+      const proto = isHttpsRequest(req) ? 'https' : 'http';
+      const baseUrl =
+        originHeader && isOriginAllowed(originHeader, hostHeader)
+          ? originHeader.replace(/\/+$/, '')
+          : hostHeader
+            ? `${proto}://${hostHeader}`
+            : (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+
+      const resetUrl = `${baseUrl}/#/reset-password?token=${encodeURIComponent(resetToken)}`;
+
+      let emailDispatched = false;
+      let emailNote = '';
+      try {
+        const sendRes = await sendPasswordResetLinkEmail(
+          recipientEmail,
+          target.identifier,
+          target.authType,
+          resetUrl
+        );
+        if (sendRes === 'sent') {
+          emailDispatched = true;
+        } else if (sendRes === 'missing_pass') {
+          emailNote = 'Chưa cấu hình SMTP_PASS trên máy chủ nên hệ thống tạo sẵn link để bạn sao chép gửi trực tiếp.';
+        } else {
+          emailNote = 'SMTP_PASS không hợp lệ nên chưa gửi email tự động; bạn có thể sao chép link bên dưới.';
+        }
+      } catch (err) {
+        console.error('Password reset link email warning:', err);
+        emailNote = formatSmtpErrorMessage(
+          err,
+          'Không gửi được email tự động qua SMTP; bạn có thể sao chép link bên dưới để gửi cho người yêu cầu.'
+        );
+      }
+
+      res.json({
+        ok: true,
+        identifier: target.identifier,
+        authType: target.authType,
+        recipientEmail,
+        expiresAt: new Date(expiresAt).toISOString(),
+        resetUrl,
+        emailDispatched,
+        emailNote: emailNote || undefined,
+      });
+    })
+  );
+
+  // Verify a 3-day password reset link token before showing the reset form
+  app.get(
+    '/api/auth/reset-password/verify',
+    asyncRoute(async (req, res) => {
+      const ip = req.ip || 'unknown';
+      if (!checkAuthRateLimit(ip)) {
+        res.status(429).json({ error: 'Thử quá nhiều lần. Vui lòng đợi ít phút.' });
+        return;
+      }
+
+      const token = typeof req.query?.token === 'string' ? req.query.token.trim() : '';
+      const parsed = verifyTimedPayload<{
+        nonce: string;
+        exp: number;
+        purpose?: string;
+        authType?: AuthProviderType;
+        identifier?: string;
+      }>(token);
+
+      if (
+        !parsed ||
+        parsed.purpose !== 'pw-reset-link' ||
+        (parsed.authType !== 'gmail' && parsed.authType !== 'roblox') ||
+        typeof parsed.identifier !== 'string'
+      ) {
+        res.status(400).json({ error: 'Đường dẫn đặt lại mật khẩu không hợp lệ hoặc đã hết hạn (quá 1 ngày).' });
+        return;
+      }
+
+      if (await isResetNonceUsedAsync(parsed.nonce)) {
+        res.status(400).json({ error: 'Đường dẫn đặt lại mật khẩu này đã được sử dụng trước đó.' });
+        return;
+      }
+
+      const target = await findUserAsync(parsed.authType, parsed.identifier);
+      if (!target) {
+        res.status(404).json({ error: 'Tài khoản không còn tồn tại trong hệ thống.' });
+        return;
+      }
+      if (target.banned) {
+        res.status(403).json({ error: 'Tài khoản này đã bị cấm (Ban) và không thể đặt lại mật khẩu.' });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        identifier: target.identifier,
+        authType: target.authType,
+        expiresAt: new Date(parsed.exp).toISOString(),
+      });
+    })
+  );
+
+  // Confirm new password using the 3-day password reset link token
+  app.post(
+    '/api/auth/reset-password/confirm',
+    asyncRoute(async (req, res) => {
+      const ip = req.ip || 'unknown';
+      if (!checkAuthRateLimit(ip)) {
+        res.status(429).json({ error: 'Thử quá nhiều lần. Vui lòng đợi ít phút.' });
+        return;
+      }
+
+      const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      const confirmPassword =
+        typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
+
+      const parsed = verifyTimedPayload<{
+        nonce: string;
+        exp: number;
+        purpose?: string;
+        authType?: AuthProviderType;
+        identifier?: string;
+      }>(token);
+
+      if (
+        !parsed ||
+        parsed.purpose !== 'pw-reset-link' ||
+        (parsed.authType !== 'gmail' && parsed.authType !== 'roblox') ||
+        typeof parsed.identifier !== 'string'
+      ) {
+        res.status(400).json({ error: 'Đường dẫn đặt lại mật khẩu không hợp lệ hoặc đã hết hạn (quá 1 ngày).' });
+        return;
+      }
+
+      if (await isResetNonceUsedAsync(parsed.nonce)) {
+        res.status(400).json({ error: 'Đường dẫn đặt lại mật khẩu này đã được sử dụng trước đó.' });
+        return;
+      }
+
+      if (newPassword.length < 6 || newPassword.length > 128) {
+        res.status(400).json({ error: 'Mật khẩu mới phải từ 6 đến 128 ký tự.' });
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        res.status(400).json({ error: 'Mật khẩu nhập lại xác nhận không khớp.' });
+        return;
+      }
+
+      const users = await readUsersAsync();
+      const target = users.find(
+        (u) => u.authType === parsed.authType && u.identifier === parsed.identifier
+      );
+      if (!target) {
+        res.status(404).json({ error: 'Tài khoản không còn tồn tại trong hệ thống.' });
+        return;
+      }
+      if (target.banned) {
+        res.status(403).json({ error: 'Tài khoản này đã bị cấm (Ban) và không thể đặt lại mật khẩu.' });
+        return;
+      }
+
+      const { salt, hash } = hashPasswordScrypt(newPassword);
+      target.salt = salt;
+      target.hash = hash;
+      await writeUsersAsync(users);
+      await markResetNonceUsedAsync(parsed.nonce, parsed.exp);
+
+      res.json({
+        ok: true,
+        identifier: target.identifier,
+        authType: target.authType,
       });
     })
   );

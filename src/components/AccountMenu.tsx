@@ -312,8 +312,16 @@ export function AccountMenu({
               <Gamepad2 className="h-4 w-4 text-cyan-400 shrink-0" />
             )}
             <div className="min-w-0 flex-1">
-              <div className="text-[11px] font-medium text-slate-400">
-                {isGmail ? 'Tài khoản Gmail' : 'Tài khoản Roblox'}
+              <div className="text-[11px] font-semibold text-slate-400">
+                {currentUser.role === 'admin'
+                  ? 'Quản trị viên (Admin)'
+                  : currentUser.role === 'manager'
+                  ? 'Quản lý (Manager)'
+                  : currentUser.role === 'tester'
+                  ? 'Người kiểm tra (Tester)'
+                  : isGmail
+                  ? 'Thành viên (Gmail)'
+                  : 'Thành viên (Roblox)'}
               </div>
               <div className="truncate text-sm font-bold text-white">
                 {currentUser.identifier}
@@ -321,6 +329,12 @@ export function AccountMenu({
             </div>
             {currentUser.role === 'admin' && (
               <ShieldCheck className="h-4 w-4 text-amber-400 shrink-0" />
+            )}
+            {currentUser.role === 'manager' && (
+              <ShieldCheck className="h-4 w-4 text-cyan-400 shrink-0" />
+            )}
+            {currentUser.role === 'tester' && (
+              <ShieldCheck className="h-4 w-4 text-purple-400 shrink-0" />
             )}
           </div>
 

@@ -1,26 +1,36 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Anchor,
   CheckCircle2,
+  KeyRound,
   Mail,
   Pencil,
   Plus,
   Trash2,
 } from 'lucide-react';
-import type { SupportConfig } from '../types.ts';
+import { apiFetch, readJsonSafe } from '../lib/http.ts';
+import type { AuthUser, SupportConfig } from '../types.ts';
+import { HumanVerifyModal } from './HumanVerifyBox.tsx';
 import { ConfirmButton, DeclineButton } from './TactileButtons.tsx';
 
-interface SupportSubmitPayload {
+export interface SupportSubmitPayload {
   displayName: string;
   robloxId: string;
   senderEmail: string;
   confirmSenderEmail: string;
   supportType: string;
+  loginAccountType?: 'gmail' | 'roblox';
+  loginAccountIdentifier?: string;
+  loginIssueType?: 'Quên mật khẩu' | 'Tài khoản bị hack';
   description: string;
+  otp?: string;
+  otpToken?: string;
 }
 
 interface SupportViewProps {
   isAdmin: boolean;
+  currentUser?: AuthUser | null;
+  authToken: string;
   userEmail?: string | null;
   userRobloxName?: string | null;
   supportConfig: SupportConfig;
@@ -38,29 +48,52 @@ interface SupportViewProps {
 
 export function SupportView({
   isAdmin,
-  userEmail,
+  currentUser = null,
+  authToken: _authToken,
+  userEmail: _userEmail,
   userRobloxName,
   supportConfig,
   onUpdateSupportConfig,
   onSubmitSupport,
   onRefreshState,
 }: SupportViewProps) {
+  const isOwner =
+    isAdmin ||
+    currentUser?.identifier?.toLowerCase() === 'battleultraseasupport@gmail.com' ||
+    currentUser?.identifier?.toLowerCase() === 'battleultraseasupport' ||
+    currentUser?.identifier?.toLowerCase() === 'hieuchoyyyyy';
+
   const [logoError, setLogoError] = useState(false);
 
   // Support form inputs
   const [displayName, setDisplayName] = useState(userRobloxName || '');
   const [robloxId, setRobloxId] = useState('');
-  const [senderEmail, setSenderEmail] = useState(userEmail || '');
-  const [confirmSenderEmail, setConfirmSenderEmail] = useState(userEmail || '');
+  const [senderEmail, setSenderEmail] = useState('');
+  const [confirmSenderEmail, setConfirmSenderEmail] = useState('');
   const [supportType, setSupportType] = useState('');
+  const [loginAccountType, setLoginAccountType] = useState<'gmail' | 'roblox' | ''>('');
+  const [loginAccountIdentifier, setLoginAccountIdentifier] = useState('');
+  const [loginIssueType, setLoginIssueType] = useState<'Quên mật khẩu' | 'Tài khoản bị hack' | ''>('');
   const [description, setDescription] = useState('');
 
-  useEffect(() => {
-    if (userEmail) {
-      setSenderEmail((prev) => prev || userEmail);
-      setConfirmSenderEmail((prev) => prev || userEmail);
+  // Captcha + OTP steps for all support categories
+  const [humanVerifyOpen, setHumanVerifyOpen] = useState(false);
+  const [otpStep, setOtpStep] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpToken, setOtpToken] = useState('');
+  const [otpSending, setOtpSending] = useState(false);
+  const verifyingOtpRef = useRef(false);
+  const otpInputRef = useRef<HTMLInputElement | null>(null);
+
+  const displayCategories = useMemo(() => {
+    const raw = supportConfig.categories || [];
+    if (raw.includes('Không thể đăng nhập')) return raw;
+    const khacIdx = raw.findIndex((c) => c.trim().toLowerCase() === 'khác');
+    if (khacIdx >= 0) {
+      return [...raw.slice(0, khacIdx), 'Không thể đăng nhập', ...raw.slice(khacIdx)];
     }
-  }, [userEmail]);
+    return [...raw, 'Không thể đăng nhập'];
+  }, [supportConfig.categories]);
 
   useEffect(() => {
     if (userRobloxName) {
@@ -153,6 +186,123 @@ export function SupportView({
     }
   };
 
+  const requestSupportOtp = async (humanToken?: string, resendOtpToken?: string) => {
+    const cleanEmail = senderEmail.trim();
+    const cleanConfirm = confirmSenderEmail.trim();
+    const chosenType = supportType.trim();
+    if (!chosenType) {
+      setErrorMsg('Vui lòng chọn Loại hỗ trợ.');
+      return;
+    }
+    if (chosenType === 'Không thể đăng nhập') {
+      if (!loginAccountType) {
+        setErrorMsg('Vui lòng chọn Loại tài khoản (Gmail hoặc Roblox).');
+        return;
+      }
+      if (!loginAccountIdentifier.trim()) {
+        setErrorMsg('Vui lòng nhập thông tin đăng nhập của tài khoản.');
+        return;
+      }
+      if (!loginIssueType) {
+        setErrorMsg('Vui lòng chọn Lý do không thể đăng nhập.');
+        return;
+      }
+    }
+
+    setOtpSending(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiFetch('/api/support/request-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          senderEmail: cleanEmail,
+          confirmSenderEmail: cleanConfirm,
+          supportType: chosenType,
+          ...(chosenType === 'Không thể đăng nhập'
+            ? {
+                loginAccountType,
+                loginAccountIdentifier: loginAccountIdentifier.trim(),
+                loginIssueType,
+              }
+            : {}),
+          ...(humanToken ? { humanToken } : {}),
+          ...(resendOtpToken ? { resendOtpToken } : {}),
+        }),
+      });
+      const data = await readJsonSafe<{ ok?: boolean; otpToken?: string; error?: string }>(res);
+      if (!res.ok || !data.otpToken) {
+        throw new Error(data.error || 'Không thể gửi mã OTP.');
+      }
+      setOtpToken(data.otpToken);
+      setOtpCode('');
+      setOtpStep(true);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Lỗi gửi mã OTP.');
+    } finally {
+      setOtpSending(false);
+    }
+  };
+
+  const finalizeSubmitTicket = async (verifiedOtp?: string) => {
+    const cleanEmail = senderEmail.trim();
+    const cleanConfirm = confirmSenderEmail.trim();
+    const chosenType = supportType.trim();
+
+    setSubmitState('loading');
+    setErrorMsg(null);
+    try {
+      const result = await onSubmitSupport({
+        displayName: displayName.trim(),
+        robloxId: robloxId.trim(),
+        senderEmail: cleanEmail,
+        confirmSenderEmail: cleanConfirm,
+        supportType: chosenType,
+        description: description.trim(),
+        otp: verifiedOtp,
+        otpToken,
+        ...(chosenType === 'Không thể đăng nhập' && loginAccountType && loginIssueType
+          ? {
+              loginAccountType,
+              loginAccountIdentifier: loginAccountIdentifier.trim(),
+              loginIssueType,
+            }
+          : {}),
+      });
+
+      setOtpStep(false);
+      setOtpCode('');
+      setOtpToken('');
+      setLastIssuedTicket(result.ticketCode);
+      setSubmitState('success');
+
+      // Show green "Thành Công" button briefly, then clear all form inputs and refresh state
+      resetTimerRef.current = window.setTimeout(async () => {
+        resetTimerRef.current = null;
+        setDisplayName('');
+        setRobloxId('');
+        setSenderEmail('');
+        setConfirmSenderEmail('');
+        setSupportType('');
+        setLoginAccountType('');
+        setLoginAccountIdentifier('');
+        setLoginIssueType('');
+        setDescription('');
+        setLastIssuedTicket(null);
+        setSubmitState('idle');
+        await onRefreshState();
+      }, 1800);
+    } catch (err) {
+      setSubmitState('idle');
+      setErrorMsg(err instanceof Error ? err.message : 'Không thể gửi yêu cầu hỗ trợ.');
+      if (otpStep) {
+        window.setTimeout(() => {
+          otpInputRef.current?.focus();
+        }, 0);
+      }
+    }
+  };
+
   const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -180,41 +330,59 @@ export function SupportView({
       setErrorMsg('Vui lòng chọn Loại hỗ trợ.');
       return;
     }
+    if (chosenType === 'Không thể đăng nhập') {
+      if (!loginAccountType) {
+        setErrorMsg('Vui lòng chọn Loại tài khoản (Gmail hoặc Roblox).');
+        return;
+      }
+      const cleanLoginId = loginAccountIdentifier.trim();
+      if (!cleanLoginId) {
+        setErrorMsg(
+          loginAccountType === 'gmail'
+            ? 'Vui lòng nhập Gmail đăng nhập của tài khoản.'
+            : 'Vui lòng nhập tên hoặc ID Roblox đăng nhập của tài khoản.'
+        );
+        return;
+      }
+      if (loginAccountType === 'gmail' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanLoginId)) {
+        setErrorMsg('Thông tin đăng nhập Gmail không đúng định dạng.');
+        return;
+      }
+      if (!loginIssueType) {
+        setErrorMsg('Vui lòng chọn Lý do không thể đăng nhập.');
+        return;
+      }
+    }
     if (!description.trim()) {
       setErrorMsg('Vui lòng nhập Mô tả chi tiết.');
       return;
     }
 
-    setSubmitState('loading');
+    // Luôn mở bước "Tôi không phải người máy" cho mọi loại hỗ trợ, sau đó mới gửi mã OTP
+    setHumanVerifyOpen(true);
+  };
+
+  const submitSupportOtp = async (rawOtp: string) => {
+    const cleanOtp = rawOtp.replace(/\D/g, '');
+    if (cleanOtp.length !== 6) {
+      setErrorMsg('Vui lòng nhập đủ 6 chữ số mã OTP.');
+      return;
+    }
+    if (verifyingOtpRef.current) return;
+    verifyingOtpRef.current = true;
     try {
-      const result = await onSubmitSupport({
-        displayName: displayName.trim(),
-        robloxId: robloxId.trim(),
-        senderEmail: cleanEmail,
-        confirmSenderEmail: cleanConfirm,
-        supportType: chosenType,
-        description: description.trim(),
-      });
+      await finalizeSubmitTicket(cleanOtp);
+    } finally {
+      verifyingOtpRef.current = false;
+    }
+  };
 
-      setLastIssuedTicket(result.ticketCode);
-      setSubmitState('success');
-
-      // Show green "Thành Công" button briefly, then clear all form inputs and refresh state
-      resetTimerRef.current = window.setTimeout(async () => {
-        resetTimerRef.current = null;
-        setDisplayName('');
-        setRobloxId('');
-        setSenderEmail('');
-        setConfirmSenderEmail('');
-        setSupportType('');
-        setDescription('');
-        setLastIssuedTicket(null);
-        setSubmitState('idle');
-        await onRefreshState();
-      }, 1800);
-    } catch (err) {
-      setSubmitState('idle');
-      setErrorMsg(err instanceof Error ? err.message : 'Không thể gửi yêu cầu hỗ trợ.');
+  const handleOtpInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const nextOtp = e.target.value.replace(/\D/g, '').slice(0, 6);
+    setOtpCode(nextOtp);
+    setErrorMsg(null);
+    if (nextOtp.length === 6) {
+      void submitSupportOtp(nextOtp);
     }
   };
 
@@ -241,8 +409,10 @@ export function SupportView({
         </h1>
       </div>
 
+
+
       {/* Recipient Gmail Card (Visible ONLY to Owner) */}
-      {isAdmin && (
+      {isOwner && (
         <section className="mb-6 rounded-2xl border border-slate-700/60 bg-[#0d1e36] p-5 sm:p-6">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-400">
             <Mail className="h-4 w-4 text-cyan-400 shrink-0" />
@@ -311,6 +481,92 @@ export function SupportView({
           </div>
         )}
 
+        {otpStep ? (
+          <div className="space-y-4">
+            <div className="flex items-center gap-2.5">
+              <KeyRound className="h-5 w-5 text-amber-400 shrink-0" />
+              <h2 className="font-display text-lg font-bold text-white">
+                Nhập Mã OTP Xác Nhận Gửi Hỗ Trợ
+              </h2>
+            </div>
+
+            <p className="text-xs leading-relaxed text-slate-300">
+              Mã OTP 6 số đã được gửi tới Gmail{' '}
+              <strong className="font-mono text-white">{senderEmail.trim()}</strong> cho yêu cầu{' '}
+              <strong className="text-amber-300">
+                {supportType === 'Không thể đăng nhập'
+                  ? `Không thể đăng nhập · ${loginAccountType === 'gmail' ? 'Gmail' : 'Roblox'} (${loginAccountIdentifier.trim()}) · ${loginIssueType}`
+                  : supportType}
+              </strong>
+              . Vui lòng nhập mã OTP bên dưới để hoàn tất gửi phiếu hỗ trợ.
+            </p>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submitSupportOtp(otpCode);
+              }}
+              className="space-y-4"
+            >
+              <div>
+                <label
+                  htmlFor="support-otp-code"
+                  className="mb-1.5 block text-xs font-semibold text-slate-200"
+                >
+                  Mã OTP (6 chữ số)
+                </label>
+                <input
+                  ref={otpInputRef}
+                  id="support-otp-code"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  autoFocus
+                  readOnly={submitState === 'loading'}
+                  value={otpCode}
+                  onChange={handleOtpInputChange}
+                  placeholder="000000"
+                  className="w-full rounded-xl border border-amber-400/60 bg-[#071222] px-4 py-3 text-center font-mono text-2xl font-bold tracking-[0.45em] text-amber-300 placeholder-slate-600 focus:border-amber-400 focus:outline-none"
+                />
+                <p className="mt-2 text-center text-[11px] text-slate-400">
+                  {submitState === 'loading'
+                    ? 'Đang xác minh mã OTP và gửi phiếu hỗ trợ...'
+                    : 'Nhập đủ 6 chữ số sẽ tự động xác nhận và gửi phiếu hỗ trợ ngay.'}
+                </p>
+              </div>
+
+              <ConfirmButton
+                type="submit"
+                label="Xác Nhận OTP & Gửi Hỗ Trợ"
+                successLabel="Thành Công"
+                state={submitState}
+                className="w-full py-3.5 text-sm"
+              />
+            </form>
+
+            <div className="flex items-center justify-between gap-3 border-t border-slate-700/60 pt-3">
+              <button
+                type="button"
+                disabled={submitState === 'loading' || otpSending}
+                onClick={() => {
+                  setOtpStep(false);
+                  setErrorMsg(null);
+                }}
+                className="text-xs font-semibold text-slate-400 hover:text-white cursor-pointer disabled:opacity-50"
+              >
+                Quay lại
+              </button>
+              <button
+                type="button"
+                disabled={submitState === 'loading' || otpSending}
+                onClick={() => void requestSupportOtp(undefined, otpToken)}
+                className="text-xs font-semibold text-cyan-300 hover:text-cyan-200 underline underline-offset-4 cursor-pointer disabled:opacity-50"
+              >
+                {otpSending ? 'Đang gửi lại OTP...' : 'Gửi lại mã OTP 6 số'}
+              </button>
+            </div>
+          </div>
+        ) : (
         <form onSubmit={handleSubmitForm} className="space-y-5">
           {/* 1. Tên hiển thị (+ Roblox) */}
           <div>
@@ -403,7 +659,7 @@ export function SupportView({
               >
                 Loại hỗ trợ
               </label>
-              {isAdmin && (
+              {isOwner && (
                 <button
                   type="button"
                   onClick={() => {
@@ -421,18 +677,26 @@ export function SupportView({
             <select
               id="support-category"
               value={supportType}
-              onChange={(e) => setSupportType(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSupportType(next);
+                if (next !== 'Không thể đăng nhập') {
+                  setLoginAccountType('');
+                  setLoginAccountIdentifier('');
+                  setLoginIssueType('');
+                }
+              }}
               className="w-full rounded-xl border border-slate-700 bg-[#071222] px-4 py-3 text-sm text-white focus:border-amber-400 focus:outline-none"
             >
               <option value="">-Loại Hỗ Trợ-</option>
-              {supportConfig.categories.map((cat) => (
+              {displayCategories.map((cat) => (
                 <option key={cat} value={cat}>
                   {cat}
                 </option>
               ))}
             </select>
 
-            {isAdmin && editingCategories && (
+            {isOwner && editingCategories && (
               <div className="mt-3 rounded-xl border border-amber-400/35 bg-[#071222] p-4 space-y-3">
                 <div className="flex items-center gap-2">
                   <input
@@ -496,6 +760,88 @@ export function SupportView({
             )}
           </div>
 
+          {/* Các thanh chọn chi tiết khi chọn "Không thể đăng nhập" */}
+          {supportType === 'Không thể đăng nhập' && (
+            <div className="rounded-xl border border-amber-400/45 bg-[#071222] p-4 sm:p-5 space-y-4">
+              {/* 1. Thanh chọn Loại tài khoản (có thể cuộn) */}
+              <div>
+                <label
+                  htmlFor="support-login-account-type"
+                  className="mb-2 block text-sm font-semibold text-slate-200"
+                >
+                  Loại tài khoản
+                </label>
+                <select
+                  id="support-login-account-type"
+                  value={loginAccountType}
+                  onChange={(e) => {
+                    const nextType = e.target.value as 'gmail' | 'roblox' | '';
+                    setLoginAccountType(nextType);
+                    setLoginAccountIdentifier('');
+                    setErrorMsg(null);
+                  }}
+                  className="w-full overflow-y-auto rounded-xl border border-slate-700 bg-[#0d1e36] px-4 py-3 text-sm text-white focus:border-amber-400 focus:outline-none"
+                >
+                  <option value="">-Chọn loại tài khoản-</option>
+                  <option value="gmail">Gmail</option>
+                  <option value="roblox">Roblox</option>
+                </select>
+              </div>
+
+              {/* 2. Sau khi chọn loại tài khoản -> thanh nhập thông tin đăng nhập */}
+              {loginAccountType && (
+                <div>
+                  <label
+                    htmlFor="support-login-identifier"
+                    className="mb-2 block text-sm font-semibold text-slate-200"
+                  >
+                    Thông tin đăng nhập ({loginAccountType === 'gmail' ? 'Gmail' : 'Roblox'})
+                  </label>
+                  <input
+                    id="support-login-identifier"
+                    type={loginAccountType === 'gmail' ? 'email' : 'text'}
+                    value={loginAccountIdentifier}
+                    onChange={(e) => {
+                      setLoginAccountIdentifier(e.target.value);
+                      setErrorMsg(null);
+                    }}
+                    placeholder={
+                      loginAccountType === 'gmail'
+                        ? 'Nhập địa chỉ Gmail đăng nhập của bạn...'
+                        : 'Nhập tên tài khoản hoặc ID Roblox đăng nhập của bạn...'
+                    }
+                    className="w-full rounded-xl border border-slate-700 bg-[#0d1e36] px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              {/* 3. Thanh chọn Lý do không thể đăng nhập (có thể cuộn) */}
+              <div>
+                <label
+                  htmlFor="support-login-issue-type"
+                  className="mb-2 block text-sm font-semibold text-slate-200"
+                >
+                  Lý do không thể đăng nhập
+                </label>
+                <select
+                  id="support-login-issue-type"
+                  value={loginIssueType}
+                  onChange={(e) => {
+                    setLoginIssueType(
+                      e.target.value as 'Quên mật khẩu' | 'Tài khoản bị hack' | ''
+                    );
+                    setErrorMsg(null);
+                  }}
+                  className="w-full overflow-y-auto rounded-xl border border-slate-700 bg-[#0d1e36] px-4 py-3 text-sm text-white focus:border-amber-400 focus:outline-none"
+                >
+                  <option value="">-Chọn lý do không thể đăng nhập-</option>
+                  <option value="Quên mật khẩu">Quên mật khẩu</option>
+                  <option value="Tài khoản bị hack">Tài khoản bị hack</option>
+                </select>
+              </div>
+            </div>
+          )}
+
           {/* 6. Mô tả chi tiết */}
           <div>
             <label
@@ -520,12 +866,22 @@ export function SupportView({
               type="submit"
               label="Xác Nhận"
               successLabel="Thành Công"
-              state={submitState}
+              state={otpSending ? 'loading' : submitState}
               className="w-full py-4 text-base"
             />
           </div>
         </form>
+        )}
       </section>
+
+      <HumanVerifyModal
+        open={humanVerifyOpen}
+        onClose={() => setHumanVerifyOpen(false)}
+        onVerified={async (humanToken) => {
+          setHumanVerifyOpen(false);
+          await requestSupportOtp(humanToken);
+        }}
+      />
     </div>
   );
 }
