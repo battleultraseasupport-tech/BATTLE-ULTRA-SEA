@@ -358,13 +358,14 @@ export default function App() {
   };
 
   const fetchNotifyPreference = useCallback(async (token: string | null) => {
-    if (!token) {
+    const activeToken = token || readStoredToken();
+    if (!activeToken) {
       setNotificationsEnabled(false);
       return;
     }
     try {
       const res = await apiFetch('/api/announcement/notify-preference', {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${activeToken}` },
       });
       if (!res.ok) return;
       const data = await readJsonSafe<{ enabled?: boolean }>(res);
@@ -454,19 +455,29 @@ export default function App() {
   };
 
   const handleToggleNotifications = async () => {
-    if (!authToken || notifyBusy) return;
+    const initialToken = authToken || readStoredToken();
+    if (!initialToken || notifyBusy) return;
     const nextEnabled = !notificationsEnabled;
     setNotifyBusy(true);
     setNotifyNotice(null);
     try {
-      const res = await apiFetch('/api/announcement/notify-preference', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ enabled: nextEnabled }),
-      });
+      const sendToggle = (tokenValue: string) =>
+        apiFetch('/api/announcement/notify-preference', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tokenValue}`,
+          },
+          body: JSON.stringify({ enabled: nextEnabled }),
+        });
+
+      let res = await sendToggle(initialToken);
+      if (res.status === 401) {
+        const recovered = await recoverAuthToken();
+        if (recovered) {
+          res = await sendToggle(recovered);
+        }
+      }
       const data = await readJsonSafe<{ enabled?: boolean; error?: string }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Không thể cập nhật cài đặt thông báo.');
@@ -505,8 +516,7 @@ export default function App() {
   };
 
   const recoverAuthToken = useCallback(async (): Promise<string | null> => {
-    try {
-      const candidate = authToken || readStoredToken();
+    const tryCandidate = async (candidate: string | null) => {
       const res = await apiFetch('/api/auth/status', {
         headers: candidate ? { Authorization: `Bearer ${candidate}` } : {},
       });
@@ -516,19 +526,56 @@ export default function App() {
         token?: string | null;
       }>(res);
       if (data.user && data.token) {
-        writeStoredToken(data.token);
-        setAuthToken(data.token);
-        setCurrentUser(data.user);
-        return data.token;
+        return { user: data.user, token: data.token };
+      }
+      return null;
+    };
+
+    try {
+      const primaryCandidate = authToken || readStoredToken();
+      let recovered = await tryCandidate(primaryCandidate);
+
+      if (!recovered && currentUser) {
+        const storedMatch = readStoredSessions().find(
+          (s) =>
+            s.user.authType === currentUser.authType &&
+            s.user.identifier === currentUser.identifier &&
+            s.token !== primaryCandidate
+        );
+        if (storedMatch) {
+          recovered = await tryCandidate(storedMatch.token);
+        }
+      }
+
+      if (recovered) {
+        writeStoredToken(recovered.token);
+        setAuthToken(recovered.token);
+        setCurrentUser(recovered.user);
+        setSavedSessions((prev) => {
+          const next = [
+            ...prev.filter(
+              (s) =>
+                !(
+                  s.user.authType === recovered!.user.authType &&
+                  s.user.identifier === recovered!.user.identifier
+                )
+            ),
+            recovered!,
+          ];
+          writeStoredSessions(next);
+          return next;
+        });
+        return recovered.token;
       }
       return null;
     } catch {
       return null;
     }
-  }, [authToken]);
+  }, [authToken, currentUser]);
 
   const fetchWithSessionRetry = useCallback(
     async (url: string, body: unknown): Promise<Response> => {
+      const activeToken = authToken || readStoredToken();
       const send = (token: string | null) =>
         apiFetch(url, {
           method: 'PUT',
@@ -539,7 +586,7 @@ export default function App() {
           body: JSON.stringify(body),
         });
 
-      const firstRes = await send(authToken);
+      const firstRes = await send(activeToken);
       if (firstRes.status !== 401) {
         return firstRes;
       }
@@ -913,6 +960,7 @@ export default function App() {
             canEditRoles={canEditRoles}
             canBanMembers={canBanMembers}
             canResetAccounts={isAdmin}
+            onRecoverToken={recoverAuthToken}
             onBack={() => navigateTo('announcement')}
           />
         ) : (

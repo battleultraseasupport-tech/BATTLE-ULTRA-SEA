@@ -762,14 +762,35 @@ function clearSessionCookie(req: express.Request, res: express.Response): void {
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
-function isSameHostOrigin(req: express.Request): boolean {
-  const origin = req.headers.origin;
-  if (!origin) return false;
-  const hostHeader =
+function getRequestHostCandidates(req: express.Request): string[] {
+  const rawForwarded =
     typeof req.headers['x-forwarded-host'] === 'string'
       ? req.headers['x-forwarded-host']
-      : req.headers.host;
-  return isOriginAllowed(origin, hostHeader);
+      : Array.isArray(req.headers['x-forwarded-host'])
+        ? req.headers['x-forwarded-host'].join(',')
+        : '';
+  const rawHost = typeof req.headers.host === 'string' ? req.headers.host : '';
+  return `${rawForwarded},${rawHost}`
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function isSameHostOrigin(req: express.Request): boolean {
+  const hostHeader = getRequestHostCandidates(req).join(',');
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (origin) {
+    return isOriginAllowed(origin, hostHeader);
+  }
+  const referer = typeof req.headers.referer === 'string' ? req.headers.referer.trim() : '';
+  if (referer) {
+    try {
+      return isOriginAllowed(new URL(referer).origin, hostHeader);
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function hasValidCookieCsrf(req: express.Request): boolean {
@@ -834,6 +855,22 @@ async function extractActiveAuthUserAsync(
   return { ...user, role: effectiveRole };
 }
 
+function sendUnauthorizedError(
+  req: express.Request,
+  res: express.Response,
+  defaultMessage: string
+): void {
+  const hadCredentials = Boolean(extractBearerToken(req) || extractCookieToken(req));
+  const missingServerlessSecret =
+    IS_SERVERLESS && !process.env.SESSION_SECRET?.trim() && !getRemoteKvConfig();
+  res.status(401).json({
+    error:
+      hadCredentials && missingServerlessSecret
+        ? 'Phiên đăng nhập vừa bị mất hiệu lực do máy chủ serverless khởi động lại mà chưa cấu hình SESSION_SECRET hoặc KV_REST_API_URL / KV_REST_API_TOKEN. Hãy thêm biến môi trường rồi đăng nhập lại.'
+        : defaultMessage,
+  });
+}
+
 function requireOwnerRole(
   req: express.Request,
   res: express.Response,
@@ -847,7 +884,7 @@ function requireOwnerRole(
     .then((user) => {
       if (user === 'banned') return;
       if (!user) {
-        res.status(401).json({ error: 'Vui lòng đăng nhập tài khoản Chủ sở hữu (Owner).' });
+        sendUnauthorizedError(req, res, 'Vui lòng đăng nhập tài khoản Chủ sở hữu (Owner).');
         return;
       }
       if (!isUserOwner(user)) {
@@ -872,15 +909,7 @@ function requireAdminRole(
     .then((user) => {
       if (user === 'banned') return;
       if (!user) {
-        const hadCredentials = Boolean(extractBearerToken(req) || extractCookieToken(req));
-        const missingServerlessSecret =
-          IS_SERVERLESS && !process.env.SESSION_SECRET?.trim() && !getRemoteKvConfig();
-        res.status(401).json({
-          error:
-            hadCredentials && missingServerlessSecret
-              ? 'Phiên đăng nhập vừa bị mất hiệu lực do máy chủ Vercel khởi động lại mà chưa cấu hình SESSION_SECRET hoặc KV_REST_API_URL / KV_REST_API_TOKEN. Hãy thêm biến môi trường trên Vercel rồi đăng nhập lại.'
-              : 'Vui lòng đăng nhập tài khoản Quản trị viên.',
-        });
+        sendUnauthorizedError(req, res, 'Vui lòng đăng nhập tài khoản Quản trị viên.');
         return;
       }
       if (!isUserAdmin(user)) {
@@ -905,7 +934,7 @@ function requireContentEditor(
     .then((user) => {
       if (user === 'banned') return;
       if (!user) {
-        res.status(401).json({ error: 'Vui lòng đăng nhập để chỉnh sửa.' });
+        sendUnauthorizedError(req, res, 'Vui lòng đăng nhập để chỉnh sửa.');
         return;
       }
       if (!isUserAdmin(user) && !isUserManager(user)) {
@@ -930,7 +959,7 @@ function requireMemberListAccess(
     .then((user) => {
       if (user === 'banned') return;
       if (!user) {
-        res.status(401).json({ error: 'Vui lòng đăng nhập để xem danh sách thành viên.' });
+        sendUnauthorizedError(req, res, 'Vui lòng đăng nhập để xem danh sách thành viên.');
         return;
       }
       if (!isUserAdmin(user) && !isUserManager(user) && !isUserTester(user)) {
@@ -955,7 +984,7 @@ function requireBanPermission(
     .then((user) => {
       if (user === 'banned') return;
       if (!user) {
-        res.status(401).json({ error: 'Vui lòng đăng nhập để thực hiện.' });
+        sendUnauthorizedError(req, res, 'Vui lòng đăng nhập để thực hiện.');
         return;
       }
       if (!isUserAdmin(user) && !isUserManager(user)) {
@@ -1476,8 +1505,14 @@ async function notifySubscribedGmails(subject: string, textBody: string): Promis
 function isOriginAllowed(origin: string, hostHeader?: string): boolean {
   try {
     const parsed = new URL(origin);
-    if (hostHeader && parsed.host.toLowerCase() === hostHeader.toLowerCase()) {
-      return true;
+    if (hostHeader) {
+      const hostCandidates = hostHeader
+        .split(',')
+        .map((h) => h.trim().toLowerCase())
+        .filter(Boolean);
+      if (hostCandidates.includes(parsed.host.toLowerCase())) {
+        return true;
+      }
     }
     if (
       parsed.hostname === 'localhost' ||
@@ -1523,10 +1558,7 @@ export function createApiApp(): express.Express {
     res.setHeader('Expires', '0');
 
     const origin = req.headers.origin;
-    const hostHeader =
-      typeof req.headers['x-forwarded-host'] === 'string'
-        ? req.headers['x-forwarded-host']
-        : req.headers.host;
+    const hostHeader = getRequestHostCandidates(req).join(',');
     if (origin && isOriginAllowed(origin, hostHeader)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Credentials', 'true');
@@ -2703,7 +2735,7 @@ export function createApiApp(): express.Express {
     asyncRoute(async (req, res) => {
       const user = extractAuthUser(req);
       if (!user) {
-        res.status(401).json({ error: 'Vui lòng đăng nhập để xem cài đặt thông báo.' });
+        sendUnauthorizedError(req, res, 'Vui lòng đăng nhập để xem cài đặt thông báo.');
         return;
       }
       const key = `${user.authType}:${user.identifier}`;
@@ -2722,7 +2754,7 @@ export function createApiApp(): express.Express {
       }
       const user = extractAuthUser(req);
       if (!user) {
-        res.status(401).json({ error: 'Vui lòng đăng nhập để bật hoặc tắt thông báo.' });
+        sendUnauthorizedError(req, res, 'Vui lòng đăng nhập để bật hoặc tắt thông báo.');
         return;
       }
       const enabled = Boolean(req.body?.enabled);
@@ -3194,9 +3226,20 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      target.role = isOwnerAccount(authType, identifier) ? 'admin' : newRole;
+      const isOwner =
+        isOwnerAccount(authType, identifier) ||
+        identifier === DEFAULT_OWNER_EMAIL;
+      target.role = isOwner ? 'admin' : newRole;
       await writeUsersAsync(users);
-      res.json({ ok: true, user: { identifier: target.identifier, authType: target.authType, role: target.role } });
+      res.json({
+        ok: true,
+        user: {
+          identifier: target.identifier,
+          authType: target.authType,
+          role: target.role,
+          isOwner,
+        },
+      });
     })
   );
 

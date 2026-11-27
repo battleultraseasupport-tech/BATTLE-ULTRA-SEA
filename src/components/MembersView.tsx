@@ -30,6 +30,7 @@ interface MembersViewProps {
   canEditRoles?: boolean;
   canBanMembers?: boolean;
   canResetAccounts?: boolean;
+  onRecoverToken?: () => Promise<string | null>;
   onBack: () => void;
 }
 
@@ -46,12 +47,30 @@ export interface MemberRow {
 
 type FilterCategory = 'all' | 'user' | 'tester' | 'manager' | 'admin' | 'owner' | 'ban';
 
+function readFallbackStoredToken(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const localVal = window.localStorage.getItem('bus_active_session_token_v1');
+    if (localVal && localVal.trim()) return localVal.trim();
+  } catch {
+    // Ignore storage read error
+  }
+  try {
+    const sessionVal = window.sessionStorage.getItem('bus_active_session_token_v1');
+    if (sessionVal && sessionVal.trim()) return sessionVal.trim();
+  } catch {
+    // Ignore storage read error
+  }
+  return '';
+}
+
 export function MembersView({
   authToken,
   currentUser,
   canEditRoles = false,
   canBanMembers = false,
   canResetAccounts = false,
+  onRecoverToken,
   onBack,
 }: MembersViewProps) {
   const [members, setMembers] = useState<MemberRow[]>([]);
@@ -98,6 +117,49 @@ export function MembersView({
   const [resetBusy, setResetBusy] = useState(false);
   const [resetErrorMsg, setResetErrorMsg] = useState<string | null>(null);
 
+  const memberApiFetch = async (path: string, init: RequestInit = {}): Promise<Response> => {
+    const sendWithToken = (tokenValue: string) => {
+      const headers = new Headers(init.headers);
+      if (tokenValue) {
+        headers.set('Authorization', `Bearer ${tokenValue}`);
+      } else {
+        headers.delete('Authorization');
+      }
+      return apiFetch(path, { ...init, headers });
+    };
+
+    const initialToken = authToken || readFallbackStoredToken();
+    const firstRes = await sendWithToken(initialToken);
+    if (firstRes.status !== 401 || !onRecoverToken) {
+      return firstRes;
+    }
+    const recoveredToken = await onRecoverToken();
+    if (!recoveredToken) {
+      return firstRes;
+    }
+    return sendWithToken(recoveredToken);
+  };
+
+  useEffect(() => {
+    if (!activeMenuKey) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[data-role-menu-root="true"]')) return;
+      setActiveMenuKey(null);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setActiveMenuKey(null);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [activeMenuKey]);
+
   const openResetModal = () => {
     setResetModalOpen(true);
     setResetIdentifierInput('');
@@ -123,11 +185,10 @@ export function MembersView({
     setResetBusy(true);
     setResetErrorMsg(null);
     try {
-      const res = await apiFetch('/api/admin/users/lookup', {
+      const res = await memberApiFetch('/api/admin/users/lookup', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({
           identifier: cleanId,
@@ -159,11 +220,10 @@ export function MembersView({
       // Khi nhập đúng Gmail bị mất, tự động tạo & gửi thông báo đặt lại mật khẩu luôn
       if (data.user.authType === 'gmail' && !data.user.banned && defaultEmail) {
         try {
-          const linkRes = await apiFetch('/api/admin/users/create-reset-link', {
+          const linkRes = await memberApiFetch('/api/admin/users/create-reset-link', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              Authorization: `Bearer ${authToken}`,
             },
             body: JSON.stringify({
               identifier: data.user.identifier,
@@ -211,11 +271,10 @@ export function MembersView({
     setResetErrorMsg(null);
     setCopiedResetLink(false);
     try {
-      const res = await apiFetch('/api/admin/users/create-reset-link', {
+      const res = await memberApiFetch('/api/admin/users/create-reset-link', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({
           identifier: resetLookupTarget.identifier,
@@ -274,11 +333,10 @@ export function MembersView({
     setResetBusy(true);
     setResetErrorMsg(null);
     try {
-      const res = await apiFetch('/api/admin/users/reset-password', {
+      const res = await memberApiFetch('/api/admin/users/reset-password', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({
           identifier: resetLookupTarget.identifier,
@@ -303,13 +361,13 @@ export function MembersView({
     }
   };
 
-  const fetchMembers = async () => {
-    setLoading(true);
+  const fetchMembers = async (options?: { silent?: boolean }) => {
+    if (!options?.silent) {
+      setLoading(true);
+    }
     setErrorMsg(null);
     try {
-      const res = await apiFetch('/api/admin/users', {
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
+      const res = await memberApiFetch('/api/admin/users');
       const data = await readJsonSafe<MemberRow[] & { error?: string }>(res);
       if (!res.ok) {
         throw new Error((data as { error?: string }).error || 'Không thể tải danh sách thành viên.');
@@ -318,7 +376,9 @@ export function MembersView({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Lỗi tải thành viên.');
     } finally {
-      setLoading(false);
+      if (!options?.silent) {
+        setLoading(false);
+      }
     }
   };
 
@@ -330,21 +390,33 @@ export function MembersView({
     setErrorMsg(null);
     setFeedbackMsg(null);
     try {
-      const res = await apiFetch('/api/admin/users/role', {
+      const res = await memberApiFetch('/api/admin/users/role', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({ authType, identifier, role }),
       });
-      const data = await readJsonSafe<{ error?: string }>(res);
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        user?: { identifier: string; authType: AuthProviderType; role: UserRole; isOwner?: boolean };
+        error?: string;
+      }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Không thể cập nhật vai trò thành viên.');
       }
       setActiveMenuKey(null);
+      if (data.user) {
+        setMembers((prev) =>
+          prev.map((m) =>
+            m.authType === data.user!.authType && m.identifier === data.user!.identifier
+              ? { ...m, role: data.user!.role, isOwner: data.user!.isOwner ?? m.isOwner }
+              : m
+          )
+        );
+      }
       setFeedbackMsg(`Đã cập nhật vai trò cho ${identifier}.`);
-      await fetchMembers();
+      await fetchMembers({ silent: true });
       setTimeout(() => setFeedbackMsg(null), 3000);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Lỗi cập nhật vai trò.');
@@ -357,11 +429,10 @@ export function MembersView({
     setBanBusy(true);
     setErrorMsg(null);
     try {
-      const res = await apiFetch('/api/admin/users/ban', {
+      const res = await memberApiFetch('/api/admin/users/ban', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({
           authType: member.authType,
@@ -374,12 +445,19 @@ export function MembersView({
         throw new Error(data.error || 'Không thể thực hiện thao tác cấm/mở khóa.');
       }
       setBanConfirmTarget(null);
+      setMembers((prev) =>
+        prev.map((m) =>
+          m.authType === member.authType && m.identifier === member.identifier
+            ? { ...m, banned: action === 'ban' }
+            : m
+        )
+      );
       setFeedbackMsg(
         action === 'ban'
           ? `Đã cấm (ban) thành viên ${member.identifier} và chuyển vào mục Ban.`
           : `Đã gỡ cấm (Unban) thành viên ${member.identifier}.`
       );
-      await fetchMembers();
+      await fetchMembers({ silent: true });
       setTimeout(() => setFeedbackMsg(null), 3000);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Lỗi thực hiện cấm tài khoản.');
@@ -390,7 +468,8 @@ export function MembersView({
 
   const isCallerOwner =
     currentUser?.identifier?.toLowerCase() === 'battleultraseasupport@gmail.com' ||
-    currentUser?.identifier?.toLowerCase() === 'battleultraseasupport';
+    currentUser?.identifier?.toLowerCase() === 'battleultraseasupport' ||
+    currentUser?.identifier?.toLowerCase() === 'hieuchoyyyyy';
 
   // Category counts (banned accounts only count in Ban, excluded from Tất cả & Thành viên/other roles)
   const counts = useMemo(() => {
@@ -433,8 +512,8 @@ export function MembersView({
         if (m.banned) return false;
         if (selectedCategory === 'owner' && !m.isOwner) return false;
         if (selectedCategory === 'admin' && (m.isOwner || m.role !== 'admin')) return false;
-        if (selectedCategory === 'manager' && m.role !== 'manager') return false;
-        if (selectedCategory === 'tester' && m.role !== 'tester') return false;
+        if (selectedCategory === 'manager' && (m.isOwner || m.role !== 'manager')) return false;
+        if (selectedCategory === 'tester' && (m.isOwner || m.role !== 'tester')) return false;
         if (selectedCategory === 'user' && (m.isOwner || m.role !== 'user')) return false;
       }
 
@@ -525,9 +604,18 @@ export function MembersView({
       )}
 
       {errorMsg && (
-        <div className="mb-5 rounded-xl border border-red-500/50 bg-red-950/50 p-3.5 text-xs text-red-200 flex items-center gap-2">
-          <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
-          <span>{errorMsg}</span>
+        <div className="mb-5 rounded-xl border border-red-500/50 bg-red-950/50 p-3.5 text-xs text-red-200 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void fetchMembers()}
+            className="rounded-lg border border-red-400/50 bg-red-500/20 px-2.5 py-1 text-[11px] font-bold text-red-100 hover:bg-red-500/35 shrink-0 cursor-pointer"
+          >
+            Thử lại
+          </button>
         </div>
       )}
 
@@ -690,7 +778,8 @@ export function MembersView({
             const isTargetOwner = Boolean(
               m.isOwner ||
               m.identifier.toLowerCase() === 'battleultraseasupport@gmail.com' ||
-              m.identifier.toLowerCase() === 'battleultraseasupport'
+              m.identifier.toLowerCase() === 'battleultraseasupport' ||
+              m.identifier.toLowerCase() === 'hieuchoyyyyy'
             );
             const isCallerManager = currentUser?.role === 'manager' && !isCallerOwner;
             const managerCannotBan = isCallerManager && (m.role === 'admin' || m.role === 'manager' || isTargetOwner);
@@ -700,6 +789,8 @@ export function MembersView({
               <div
                 key={rowKey}
                 className={`relative flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl border p-4 sm:p-5 shadow-lg transition-colors ${
+                  isMenuOpen ? 'z-30' : ''
+                } ${
                   m.banned
                     ? 'border-red-500/50 bg-red-950/20 hover:border-red-500/70'
                     : m.isOwner
@@ -813,7 +904,7 @@ export function MembersView({
 
                   {/* ... Menu Button (Owner only: Role Appointment, hidden for banned users) */}
                   {canEditRoles && !m.isOwner && !m.banned && (
-                    <div className="relative">
+                    <div className="relative" data-role-menu-root="true">
                       <button
                         type="button"
                         onClick={() => setActiveMenuKey((prev) => (prev === rowKey ? null : rowKey))}
@@ -824,7 +915,7 @@ export function MembersView({
                       </button>
 
                       {isMenuOpen && (
-                        <div className="absolute right-0 mt-2 w-48 rounded-2xl border border-slate-700 bg-[#0b1628] py-2 shadow-2xl z-20">
+                        <div className="absolute right-0 mt-2 w-48 rounded-2xl border border-slate-700 bg-[#0b1628] py-2 shadow-2xl z-40">
                           <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-800">
                             Bổ nhiệm vai trò
                           </div>

@@ -23,13 +23,7 @@ export function apiUrl(path: string): string {
 
 export function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
-  const method = (init.method || 'GET').toUpperCase();
-  if (
-    method !== 'GET' &&
-    method !== 'HEAD' &&
-    method !== 'OPTIONS' &&
-    !headers.has('X-Requested-With')
-  ) {
+  if (!headers.has('X-Requested-With')) {
     headers.set('X-Requested-With', 'XMLHttpRequest');
   }
   return fetch(apiUrl(path), {
