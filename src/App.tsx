@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Bell,
   Gift,
+  Heart,
   LifeBuoy,
   Loader2,
   Users,
@@ -11,6 +12,7 @@ import { AccountMenu, type SavedAccountSession } from './components/AccountMenu.
 import { AnnouncementView } from './components/AnnouncementView.tsx';
 import { AuthView } from './components/AuthView.tsx';
 import { CodesView } from './components/CodesView.tsx';
+import { DonateView } from './components/DonateView.tsx';
 import { MembersView } from './components/MembersView.tsx';
 import { ResetPasswordView } from './components/ResetPasswordView.tsx';
 import { SupportView, type SupportSubmitPayload } from './components/SupportView.tsx';
@@ -109,6 +111,7 @@ function readPageFromHash(): AppPage {
   if (typeof window === 'undefined') return 'announcement';
   if (window.location.hash.startsWith('#/reset-password')) return 'reset-password';
   if (window.location.hash === '#/support') return 'support';
+  if (window.location.hash === '#/donate') return 'donate';
   if (window.location.hash === '#/codes') return 'codes';
   if (window.location.hash === '#/members') return 'members';
   if (window.location.hash === '#/admin') return 'admin';
@@ -348,6 +351,8 @@ export default function App() {
     setPage(target);
     if (target === 'support') {
       window.location.hash = '#/support';
+    } else if (target === 'donate') {
+      window.location.hash = '#/donate';
     } else if (target === 'codes') {
       window.location.hash = '#/codes';
     } else if (target === 'members') {
@@ -739,6 +744,7 @@ export default function App() {
   // (Allows opening Support outside the login screen for users who cannot log in)
   if (!currentUser || addAccountMode !== null) {
     const isGuestSupportPage = !currentUser && page === 'support';
+    const isGuestDonatePage = !currentUser && page === 'donate';
     const fallbackSupportConfig = portalState?.support ?? {
       categories: [
         'Tố cáo tài khoản hack',
@@ -756,7 +762,7 @@ export default function App() {
         <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0b1020]/85 backdrop-blur-md">
           <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3.5 py-2.5 sm:px-6 sm:py-3.5 lg:px-8">
             <div className="flex items-center gap-2 shrink-0">
-              {isGuestSupportPage ? (
+              {isGuestSupportPage || isGuestDonatePage ? (
                 <button
                   type="button"
                   onClick={() => navigateTo('announcement')}
@@ -766,23 +772,40 @@ export default function App() {
                   <span>Quay lại</span>
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAddAccountMode(null);
-                    navigateTo('support');
-                  }}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-400/70 bg-amber-400/15 px-3 py-2 text-xs sm:text-sm font-bold text-amber-300 transition-colors hover:bg-amber-400/25 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <LifeBuoy className="h-4 w-4 shrink-0" />
-                  <span>Support</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddAccountMode(null);
+                      navigateTo('support');
+                    }}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-400/70 bg-amber-400/15 px-3 py-2 text-xs sm:text-sm font-bold text-amber-300 transition-colors hover:bg-amber-400/25 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <LifeBuoy className="h-4 w-4 shrink-0" />
+                    <span>Support</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddAccountMode(null);
+                      navigateTo('donate');
+                    }}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-pink-400/70 bg-pink-500/15 px-3 py-2 text-xs sm:text-sm font-bold text-pink-200 transition-colors hover:bg-pink-500/25 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Heart className="h-4 w-4 shrink-0 text-pink-400 fill-pink-500/30" />
+                    <span>Donate</span>
+                  </button>
+                </div>
               )}
             </div>
 
             <div className="hidden md:flex items-center justify-center text-sm font-semibold">
               <span className="text-white underline underline-offset-8 decoration-amber-400 whitespace-nowrap shrink-0">
-                {isGuestSupportPage ? 'Hỗ Trợ Roblox' : 'Đăng Nhập Tài Khoản'}
+                {isGuestSupportPage
+                  ? 'Hỗ Trợ Roblox'
+                  : isGuestDonatePage
+                  ? 'Trang Donate'
+                  : 'Đăng Nhập Tài Khoản'}
               </span>
             </div>
 
@@ -805,6 +828,8 @@ export default function App() {
               onSubmitSupport={handleSubmitSupport}
               onRefreshState={() => fetchState(null)}
             />
+          ) : isGuestDonatePage ? (
+            <DonateView currentUser={null} onBack={() => navigateTo('announcement')} />
           ) : (
             <AuthView
               initialMode={
@@ -865,6 +890,16 @@ export default function App() {
                 <span>Thông Báo</span>
               </button>
             )}
+            {page !== 'donate' && (
+              <button
+                type="button"
+                onClick={() => navigateTo('donate')}
+                className="inline-flex items-center gap-2 rounded-xl border border-pink-400/70 bg-pink-500/15 px-3.5 py-2 text-sm font-bold text-pink-200 transition-colors hover:bg-pink-500/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink-400"
+              >
+                <Heart className="h-4 w-4 shrink-0 text-pink-400 fill-pink-500/30" />
+                <span>Donate</span>
+              </button>
+            )}
             {page !== 'support' && (
               <button
                 type="button"
@@ -902,6 +937,10 @@ export default function App() {
             {page === 'support' ? (
               <span className="text-white underline underline-offset-8 decoration-amber-400 whitespace-nowrap shrink-0">
                 Hỗ Trợ Roblox
+              </span>
+            ) : page === 'donate' ? (
+              <span className="text-white underline underline-offset-8 decoration-pink-400 whitespace-nowrap shrink-0">
+                Trang Donate &amp; Ủng Hộ
               </span>
             ) : page === 'codes' ? (
               <span className="text-white underline underline-offset-8 decoration-red-400 whitespace-nowrap shrink-0">
@@ -973,6 +1012,11 @@ export default function App() {
             onUpdateSupportConfig={handleUpdateSupportConfig}
             onSubmitSupport={handleSubmitSupport}
             onRefreshState={() => fetchState()}
+          />
+        ) : page === 'donate' ? (
+          <DonateView
+            currentUser={currentUser}
+            onBack={() => navigateTo('announcement')}
           />
         ) : page === 'codes' ? (
           <CodesView

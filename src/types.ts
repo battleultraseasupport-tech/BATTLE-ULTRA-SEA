@@ -47,6 +47,7 @@ export type AppPage =
   | 'announcement'
   | 'codes'
   | 'support'
+  | 'donate'
   | 'auth'
   | 'admin'
   | 'members'
