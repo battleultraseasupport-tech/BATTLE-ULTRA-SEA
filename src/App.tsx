@@ -1059,11 +1059,11 @@ export default function App() {
         aria-label="Điều hướng chính trên điện thoại"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-white/15 bg-[#0b1020]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
       >
-        <div className={`grid h-14 ${canViewMembers ? 'grid-cols-4' : 'grid-cols-3'}`}>
+        <div className={`grid h-14 ${canViewMembers ? 'grid-cols-5' : 'grid-cols-4'}`}>
           <button
             type="button"
             onClick={() => navigateTo('announcement')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
               page === 'announcement' ? 'text-amber-300' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
@@ -1074,7 +1074,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => navigateTo('support')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
               page === 'support' ? 'text-amber-300' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
@@ -1084,8 +1084,19 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => navigateTo('donate')}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
+              page === 'donate' ? 'text-pink-300' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Heart className="h-5 w-5 shrink-0 text-pink-400 fill-pink-500/30" />
+            <span className="whitespace-nowrap">Donate</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => navigateTo('codes')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
               page === 'codes' ? 'text-red-300' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
@@ -1097,7 +1108,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => navigateTo('members')}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
                 page === 'members' ? 'text-cyan-300' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
