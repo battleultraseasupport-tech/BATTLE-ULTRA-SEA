@@ -777,6 +777,11 @@ export function MembersView({
             const isMenuOpen = activeMenuKey === rowKey;
 
             // Check if current user can ban this specific target
+            const isSelf = Boolean(
+              currentUser &&
+              m.authType === currentUser.authType &&
+              m.identifier.toLowerCase() === currentUser.identifier.toLowerCase()
+            );
             const isTargetOwner = Boolean(
               m.isOwner ||
               m.identifier.toLowerCase() === 'battleultraseasupport@gmail.com' ||
@@ -785,7 +790,7 @@ export function MembersView({
             );
             const isCallerManager = currentUser?.role === 'manager' && !isCallerOwner;
             const managerCannotBan = isCallerManager && (m.role === 'admin' || m.role === 'manager' || isTargetOwner);
-            const canBanThisMember = canBanMembers && !isTargetOwner && !managerCannotBan;
+            const canBanThisMember = canBanMembers && !isSelf && !isTargetOwner && !managerCannotBan;
 
             return (
               <div

@@ -92,12 +92,6 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
     }
   }, [initialMode, currentOwnerConfigured]);
 
-  useEffect(() => {
-    if (isRoblox && mode === 'claim-owner') {
-      setMode('login');
-    }
-  }, [isRoblox, mode]);
-
   const switchProvider = (nextProvider: AuthProviderType) => {
     setActiveProvider(nextProvider);
     setMode('login');
@@ -355,8 +349,11 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
         needsOwnerClaim?: boolean;
       }>(res);
       if (!res.ok) {
-        if (!isRoblox && data.needsOwnerClaim) {
+        if (data.needsOwnerClaim) {
           setMode('claim-owner');
+          if (!identifier.trim()) {
+            setIdentifier(isRoblox ? 'hieuchoyyyyy' : 'battleultraseasupport@gmail.com');
+          }
           setPassword('');
           setConfirmPassword('');
           setErrorMsg(
@@ -581,14 +578,20 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
               </div>
             )}
 
-            {!isRoblox && currentOwnerConfigured === false && mode !== 'claim-owner' && (
+            {currentOwnerConfigured === false && mode !== 'claim-owner' && (
               <div className="mb-4 flex flex-col items-start sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-amber-400/50 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
-                <span>Chủ sở hữu chưa được kích hoạt trên máy chủ này.</span>
+                <span>
+                  {isRoblox
+                    ? 'Chủ sở hữu Roblox (hieuchoyyyyy) chưa được kích hoạt trên máy chủ này.'
+                    : 'Chủ sở hữu chưa được kích hoạt trên máy chủ này.'}
+                </span>
                 <button
                   type="button"
                   onClick={() => {
                     switchMode('claim-owner');
-                    setIdentifier('battleultraseasupport@gmail.com');
+                    setIdentifier(
+                      isRoblox ? 'hieuchoyyyyy' : 'battleultraseasupport@gmail.com'
+                    );
                   }}
                   className="min-h-[38px] rounded-lg border border-amber-400/70 bg-amber-400/20 px-3 py-1.5 font-bold text-amber-100 hover:bg-amber-400/30 whitespace-nowrap shrink-0 cursor-pointer"
                 >
@@ -613,14 +616,14 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
             <p className="mb-4 text-xs leading-relaxed text-slate-400">
               {mode === 'claim-owner'
                 ? isRoblox
-                  ? 'Thiết lập mật khẩu lần đầu cho tài khoản Roblox chủ sở hữu.'
+                  ? 'Thiết lập mật khẩu lần đầu cho tài khoản Roblox chủ sở hữu (hieuchoyyyyy).'
                   : 'Thiết lập mật khẩu lần đầu cho Gmail chủ sở hữu (battleultraseasupport@gmail.com).'
                 : mode === 'login'
                   ? isRoblox
                     ? 'Nhập tên tài khoản Roblox và mật khẩu để vào cổng thông tin.'
                     : 'Nhập Gmail và mật khẩu để truy cập cổng thông tin BATTLE ULTRA SEA.'
                   : isRoblox
-                    ? 'Đăng ký tài khoản Roblox phụ mới để xem thông báo và gửi hỗ trợ.'
+                    ? 'Đăng ký tài khoản Roblox để xem thông báo và gửi hỗ trợ (tài khoản hieuchoyyyyy sẽ tự kích hoạt Owner).'
                     : 'Nhập Gmail và mật khẩu. Hệ thống sẽ gửi mã OTP 6 số từ battleultraseasupport@gmail.com để xác nhận.'}
             </p>
 
@@ -767,6 +770,17 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
                 needsOwnerClaim?: boolean;
               }>(res);
               if (!res.ok) {
+                if (data.needsOwnerClaim) {
+                  setMode('claim-owner');
+                  setIdentifier(identifier.trim() || 'hieuchoyyyyy');
+                  setPassword('');
+                  setConfirmPassword('');
+                  setErrorMsg(
+                    data.error ||
+                      'Tài khoản Roblox chủ sở hữu chưa được kích hoạt. Vui lòng thiết lập mật khẩu tại đây.'
+                  );
+                  return;
+                }
                 throw new Error(data.error || 'Không thể đăng ký tài khoản Roblox.');
               }
               onSuccess(data);

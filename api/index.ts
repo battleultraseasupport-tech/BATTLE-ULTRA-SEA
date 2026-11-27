@@ -514,7 +514,8 @@ function parseUsersArray(parsed: unknown): StoredUser[] {
     const authType: AuthProviderType = obj.authType === 'roblox' ? 'roblox' : 'gmail';
     if (identifier && typeof obj.salt === 'string' && typeof obj.hash === 'string') {
       const rawRole = obj.role;
-      const role: UserRole = isOwnerAccount(authType, identifier)
+      const ownerAccount = isOwnerAccount(authType, identifier);
+      const role: UserRole = ownerAccount
         ? 'admin'
         : rawRole === 'admin' || rawRole === 'manager' || rawRole === 'tester' || rawRole === 'user'
           ? rawRole
@@ -525,9 +526,9 @@ function parseUsersArray(parsed: unknown): StoredUser[] {
         salt: obj.salt,
         hash: obj.hash,
         role,
-        banned: Boolean(obj.banned),
-        bannedAt: typeof obj.bannedAt === 'string' ? obj.bannedAt : undefined,
-        bannedBy: typeof obj.bannedBy === 'string' ? obj.bannedBy : undefined,
+        banned: ownerAccount ? false : Boolean(obj.banned),
+        bannedAt: ownerAccount ? undefined : typeof obj.bannedAt === 'string' ? obj.bannedAt : undefined,
+        bannedBy: ownerAccount ? undefined : typeof obj.bannedBy === 'string' ? obj.bannedBy : undefined,
         createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : new Date().toISOString(),
       });
     }
@@ -844,12 +845,13 @@ async function extractActiveAuthUserAsync(
   const user = extractAuthUser(req);
   if (!user) return null;
   const stored = await findUserAsync(user.authType, user.identifier);
-  if (stored?.banned) {
+  const ownerAccount = isUserOwner(user);
+  if (stored?.banned && !ownerAccount) {
     clearSessionCookie(req, res);
     res.status(403).json({ error: 'Tài khoản của bạn đã bị cấm (Ban) và không thể truy cập hệ thống.' });
     return 'banned';
   }
-  const effectiveRole: UserRole = isOwnerAccount(user.authType, user.identifier)
+  const effectiveRole: UserRole = ownerAccount
     ? 'admin'
     : stored?.role || user.role;
   return { ...user, role: effectiveRole };
@@ -2105,13 +2107,13 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      if (isOwnerAccount('roblox', identifier)) {
-        const configured = await isOwnerAccountConfiguredAsync('roblox', identifier);
-        res.status(403).json({
-          error: configured
-            ? 'Tài khoản Roblox chủ sở hữu đã được kích hoạt. Vui lòng chuyển sang Đăng nhập.'
-            : 'Tài khoản Roblox chủ sở hữu chưa được kích hoạt trên máy chủ này. Vui lòng dùng mục Kích hoạt chủ sở hữu.',
-          needsOwnerClaim: !configured,
+      const isRobloxOwner = isOwnerAccount('roblox', identifier);
+      const ownerConfigured = isRobloxOwner
+        ? await isOwnerAccountConfiguredAsync('roblox', identifier)
+        : false;
+      if (isRobloxOwner && ownerConfigured) {
+        res.status(409).json({
+          error: 'Tài khoản Roblox chủ sở hữu đã được kích hoạt. Vui lòng chuyển sang Đăng nhập.',
         });
         return;
       }
@@ -2128,7 +2130,7 @@ export function createApiApp(): express.Express {
       const users = await readUsersAsync();
       const existingRobloxUser = users.find((u) => u.authType === 'roblox' && u.identifier === identifier);
       if (existingRobloxUser) {
-        if (existingRobloxUser.banned) {
+        if (existingRobloxUser.banned && !isRobloxOwner) {
           res.status(403).json({
             error: 'Tài khoản Roblox này đã bị cấm (Ban) và không thể đăng ký hoặc đăng nhập lại.',
           });
@@ -2151,12 +2153,12 @@ export function createApiApp(): express.Express {
         authType: 'roblox',
         salt,
         hash,
-        role: 'user',
+        role: isRobloxOwner ? 'admin' : 'user',
         createdAt: new Date().toISOString(),
       });
       await writeUsersAsync(users);
 
-      const session = issueUserToken('roblox', identifier);
+      const session = issueUserToken('roblox', identifier, isRobloxOwner ? 'admin' : 'user');
       setSessionCookie(req, res, session.token);
       res.json(session);
     })
@@ -3189,7 +3191,8 @@ export function createApiApp(): express.Express {
         users.map((u) => {
           const isOwner =
             isOwnerAccount(u.authType, u.identifier) ||
-            u.identifier.toLowerCase() === DEFAULT_OWNER_EMAIL;
+            u.identifier.toLowerCase() === DEFAULT_OWNER_EMAIL ||
+            u.identifier.toLowerCase() === DEFAULT_OWNER_ROBLOX_USERNAME;
           return {
             identifier: u.identifier,
             authType: u.authType,
@@ -3228,7 +3231,8 @@ export function createApiApp(): express.Express {
 
       const isOwner =
         isOwnerAccount(authType, identifier) ||
-        identifier === DEFAULT_OWNER_EMAIL;
+        identifier === DEFAULT_OWNER_EMAIL ||
+        identifier === DEFAULT_OWNER_ROBLOX_USERNAME;
       target.role = isOwner ? 'admin' : newRole;
       await writeUsersAsync(users);
       res.json({
@@ -3259,15 +3263,28 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      if (isOwnerAccount(authType, identifier) || identifier === DEFAULT_OWNER_EMAIL) {
+      if (
+        isOwnerAccount(authType, identifier) ||
+        identifier === DEFAULT_OWNER_EMAIL ||
+        identifier === DEFAULT_OWNER_ROBLOX_USERNAME
+      ) {
         res.status(400).json({ error: 'Không thể cấm tài khoản Chủ sở hữu (Owner).' });
         return;
       }
 
       const currentUser = extractAuthUser(req)!;
+      if (
+        currentUser.authType === authType &&
+        currentUser.identifier.toLowerCase() === identifier
+      ) {
+        res.status(403).json({ error: 'Không thể tự cấm (Ban) tài khoản của chính mình.' });
+        return;
+      }
+
       const isCallerOwner =
         isOwnerAccount(currentUser.authType, currentUser.identifier) ||
-        currentUser.identifier === DEFAULT_OWNER_EMAIL;
+        currentUser.identifier === DEFAULT_OWNER_EMAIL ||
+        currentUser.identifier === DEFAULT_OWNER_ROBLOX_USERNAME;
 
       const users = await readUsersAsync();
       const target = users.find((u) => u.authType === authType && u.identifier === identifier);

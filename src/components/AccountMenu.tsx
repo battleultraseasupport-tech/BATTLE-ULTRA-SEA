@@ -285,6 +285,11 @@ export function AccountMenu({
     }
   };
 
+  const isOwnerUser =
+    currentUser.identifier.toLowerCase() === 'battleultraseasupport@gmail.com' ||
+    currentUser.identifier.toLowerCase() === 'battleultraseasupport' ||
+    currentUser.identifier.toLowerCase() === 'hieuchoyyyyy';
+
   return (
     <div ref={containerRef} className="relative">
       {/* 3-line Menu Icon Button (no text on trigger) */}
@@ -313,7 +318,9 @@ export function AccountMenu({
             )}
             <div className="min-w-0 flex-1">
               <div className="text-[11px] font-semibold text-slate-400">
-                {currentUser.role === 'admin'
+                {isOwnerUser
+                  ? 'Chủ sở hữu (Owner)'
+                  : currentUser.role === 'admin'
                   ? 'Quản trị viên (Admin)'
                   : currentUser.role === 'manager'
                   ? 'Quản lý (Manager)'
