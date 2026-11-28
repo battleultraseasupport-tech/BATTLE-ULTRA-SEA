@@ -3692,26 +3692,37 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      const passwordBuf = Buffer.from(candidatePassword, 'utf8');
-      const saltBuf = Buffer.from(target.salt, 'utf8');
-      const derived = crypto.scryptSync(passwordBuf, saltBuf, 64, {
-        N: 16384,
-        r: 8,
-        p: 1,
-      });
-      const expected = Buffer.from(target.hash, 'hex');
-      if (derived.length !== expected.length) {
-        res.status(422).json({
-          error: 'Độ dài hash scrypt tính toán không khớp cấu hình 64 byte của hệ thống.',
-        });
-        return;
-      }
+      const trimmedCandidate = candidatePassword.trim();
+      const isDirectHexHash = /^[0-9a-f]{128}$/i.test(trimmedCandidate);
 
-      const matched = crypto.timingSafeEqual(derived, expected);
+      let candidateHash = '';
+      let matched = false;
+      if (isDirectHexHash) {
+        candidateHash = trimmedCandidate.toLowerCase();
+        const candidateBuf = Buffer.from(candidateHash, 'hex');
+        const expectedBuf = Buffer.from(target.hash, 'hex');
+        if (candidateBuf.length === expectedBuf.length) {
+          matched = crypto.timingSafeEqual(candidateBuf, expectedBuf);
+        }
+      } else {
+        const passwordBuf = Buffer.from(candidatePassword, 'utf8');
+        const saltBuf = Buffer.from(target.salt, 'utf8');
+        const derived = crypto.scryptSync(passwordBuf, saltBuf, 64, {
+          N: 16384,
+          r: 8,
+          p: 1,
+        });
+        candidateHash = derived.toString('hex');
+        const expected = Buffer.from(target.hash, 'hex');
+        if (derived.length === expected.length) {
+          matched = crypto.timingSafeEqual(derived, expected);
+        }
+      }
 
       res.json({
         ok: true,
         matched,
+        candidateHash,
       });
     })
   );
