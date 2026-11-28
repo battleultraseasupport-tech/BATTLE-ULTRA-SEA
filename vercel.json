@@ -4,7 +4,7 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.ts": {
-      "includeFiles": "data/**"
+      "includeFiles": "{data/**,public/assets/aistudio/file_00000000cea4820bac20e8512f3c088e_dd84808b.png}"
     }
   },
   "rewrites": [

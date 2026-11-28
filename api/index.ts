@@ -12,6 +12,7 @@ import type {
   GiftCodeRow,
   PortalState,
   UserRole,
+  WebReview,
 } from '../src/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -66,6 +67,7 @@ function bootstrapWritableDataDir(): void {
       'users.json',
       'notification-subscribers.json',
       'submitted-tickets.json',
+      'reviews.json',
     ];
     for (const fileName of seedFiles) {
       const srcFile = path.resolve(SEED_DATA_DIR, fileName);
@@ -86,6 +88,7 @@ const USERS_FILE = path.resolve(DATA_DIR, 'users.json');
 const NOTIFY_SUBSCRIBERS_FILE = path.resolve(DATA_DIR, 'notification-subscribers.json');
 const TICKETS_LOG_FILE = path.resolve(DATA_DIR, 'submitted-tickets.json');
 const USED_RESET_NONCES_FILE = path.resolve(DATA_DIR, 'used-reset-nonces.json');
+const REVIEWS_FILE = path.resolve(DATA_DIR, 'reviews.json');
 
 const KV_KEY_STATE = 'bus:portal_state';
 const KV_KEY_USERS = 'bus:users';
@@ -93,6 +96,7 @@ const KV_KEY_SUBSCRIBERS = 'bus:notification_subscribers';
 const KV_KEY_TICKETS = 'bus:submitted_tickets';
 const KV_KEY_SIGNING_KEY = 'bus:session_signing_key';
 const KV_KEY_USED_RESET_NONCES = 'bus:used_reset_nonces';
+const KV_KEY_REVIEWS = 'bus:web_reviews';
 
 const SESSION_COOKIE_NAME = 'bus_session';
 // 400 days browser max cookie lifetime (renewed on every visit/status check so users stay signed in)
@@ -1227,6 +1231,103 @@ async function trySendEmailViaSmtp(record: SubmittedTicketRecord): Promise<boole
   });
 }
 
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function resolveSupportLogoAttachmentPath(): string | null {
+  const fileNames = [
+    'file_00000000cea4820bac20e8512f3c088e_dd84808b.png',
+    'BATTLE_ULTRA_SEA_dd84808b.png',
+  ];
+  const baseDirs = [
+    path.resolve(process.cwd(), 'public', 'assets', 'aistudio'),
+    path.resolve(__dirname, '..', 'public', 'assets', 'aistudio'),
+    path.resolve(process.cwd(), 'dist', 'assets', 'aistudio'),
+    path.resolve(__dirname, '..', 'dist', 'assets', 'aistudio'),
+  ];
+  for (const dir of baseDirs) {
+    for (const fileName of fileNames) {
+      const candidate = path.resolve(dir, fileName);
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+async function trySendUserSupportConfirmationEmail(
+  record: SubmittedTicketRecord,
+  publicOrigin?: string
+): Promise<boolean> {
+  const smtpUser = process.env.SMTP_USER?.trim() || DEFAULT_SMTP_USER;
+  const rawPass = process.env.SMTP_PASS?.trim() || '';
+  const smtpPass = rawPass.replace(/\s+/g, '');
+  if (!smtpPass || smtpPass.includes('@')) {
+    return false;
+  }
+
+  const logoPath = resolveSupportLogoAttachmentPath();
+  const cleanOrigin = (publicOrigin || '').trim().replace(/\/+$/, '');
+  const imgSrc = logoPath
+    ? 'cid:battle-ultra-sea-logo'
+    : cleanOrigin
+      ? `${cleanOrigin}/assets/aistudio/file_00000000cea4820bac20e8512f3c088e_dd84808b.png`
+      : '';
+
+  const textBody = [
+    `Mã phiếu hỗ trợ: ${record.ticketCode}`,
+    ``,
+    `Hi bạn`,
+    ``,
+    `Chúng tôi đã nhận được mail của bạn và chúng tôi cố hoàn thành support dự kiến 2-3 ngày vui lòng bạn đợi trong thời gian này xin chân trọng cảm ơn`,
+  ].join('\n');
+
+  const htmlBody = `
+<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;padding:24px 20px;background-color:#ffffff;color:#0f172a;border:1px solid #e2e8f0;border-radius:12px;">
+  <p style="margin:0 0 12px 0;font-size:13px;font-weight:700;color:#475569;">
+    Mã phiếu hỗ trợ: <span style="font-family:monospace;color:#0f172a;">${escapeHtmlAttr(record.ticketCode)}</span>
+  </p>
+  <p style="margin:0 0 16px 0;font-size:16px;font-weight:700;color:#0f172a;">
+    Hi bạn
+  </p>
+  ${
+    imgSrc
+      ? `<div style="text-align:center;margin:16px 0 20px 0;"><img src="${escapeHtmlAttr(imgSrc)}" alt="BATTLE ULTRA SEA" style="display:block;max-width:240px;width:100%;height:auto;margin:0 auto;" /></div>`
+      : ''
+  }
+  <p style="margin:0;font-size:15px;line-height:1.6;color:#1e293b;">
+    Chúng tôi đã nhận được mail của bạn và chúng tôi cố hoàn thành support dự kiến 2-3 ngày vui lòng bạn đợi trong thời gian này xin chân trọng cảm ơn
+  </p>
+</div>`.trim();
+
+  return sendMailWithPortFallback({
+    from: `"${record.ticketCode}" <${smtpUser}>`,
+    sender: smtpUser,
+    to: record.senderEmail,
+    replyTo: record.recipientEmail || smtpUser,
+    subject: `${record.ticketCode} - Xác nhận tiếp nhận hỗ trợ BATTLE ULTRA SEA`,
+    text: textBody,
+    html: htmlBody,
+    attachments: logoPath
+      ? [
+          {
+            filename: 'battle-ultra-sea-logo.png',
+            path: logoPath,
+            cid: 'battle-ultra-sea-logo',
+            contentDisposition: 'inline',
+          },
+        ]
+      : undefined,
+  });
+}
+
 async function sendRegistrationOtpEmail(
   toEmail: string,
   otp: string
@@ -1475,6 +1576,54 @@ async function writeNotificationSubscribersAsync(
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.writeFileSync(NOTIFY_SUBSCRIBERS_FILE, JSON.stringify(items, null, 2), 'utf-8');
+  } catch {
+    // Ignore local write error when remote KV is active
+  }
+}
+
+const ALLOWED_REVIEW_RATINGS = new Set([0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5]);
+
+function parseReviewsArray(parsed: unknown): WebReview[] {
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(
+    (item): item is WebReview =>
+      Boolean(item) &&
+      typeof item.id === 'string' &&
+      typeof item.rating === 'number' &&
+      ALLOWED_REVIEW_RATINGS.has(item.rating) &&
+      typeof item.comment === 'string' &&
+      typeof item.authorIdentifier === 'string' &&
+      (item.authorAuthType === 'gmail' || item.authorAuthType === 'roblox') &&
+      typeof item.createdAt === 'string'
+  );
+}
+
+async function readReviewsAsync(): Promise<WebReview[]> {
+  if (getRemoteKvConfig()) {
+    const raw = await kvGetRaw(KV_KEY_REVIEWS);
+    if (raw) {
+      try {
+        return parseReviewsArray(JSON.parse(raw));
+      } catch {
+        return [];
+      }
+    }
+  }
+  if (!fs.existsSync(REVIEWS_FILE)) return [];
+  try {
+    return parseReviewsArray(JSON.parse(fs.readFileSync(REVIEWS_FILE, 'utf-8')));
+  } catch {
+    return [];
+  }
+}
+
+async function writeReviewsAsync(items: WebReview[]): Promise<void> {
+  if (getRemoteKvConfig()) {
+    await kvSetRaw(KV_KEY_REVIEWS, JSON.stringify(items));
+  }
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(REVIEWS_FILE, JSON.stringify(items, null, 2), 'utf-8');
   } catch {
     // Ignore local write error when remote KV is active
   }
@@ -3172,6 +3321,28 @@ export function createApiApp(): express.Express {
         record.emailDispatched = false;
       }
 
+      const originHeader =
+        typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+      const hostHeader =
+        typeof req.headers['x-forwarded-host'] === 'string'
+          ? req.headers['x-forwarded-host'].split(',')[0].trim()
+          : typeof req.headers.host === 'string'
+            ? req.headers.host.trim()
+            : '';
+      const proto = isHttpsRequest(req) ? 'https' : 'http';
+      const publicOrigin =
+        originHeader && isOriginAllowed(originHeader, hostHeader)
+          ? originHeader.replace(/\/+$/, '')
+          : hostHeader
+            ? `${proto}://${hostHeader}`
+            : (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+
+      try {
+        await trySendUserSupportConfirmationEmail(record, publicOrigin);
+      } catch (err) {
+        console.error('User support confirmation email warning:', err);
+      }
+
       await appendTicketLogAsync(record);
 
       res.json({
@@ -3693,6 +3864,126 @@ export function createApiApp(): express.Express {
         identifier: target.identifier,
         authType: target.authType,
       });
+    })
+  );
+
+  // Public read of website reviews (visible outside login screen and inside portal)
+  app.get(
+    '/api/reviews',
+    asyncRoute(async (_req, res) => {
+      const reviews = await readReviewsAsync();
+      const sorted = [...reviews].sort(
+        (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+      );
+      res.json({ reviews: sorted });
+    })
+  );
+
+  // Authenticated submit of a half-star review linked to the verified Gmail/Roblox session
+  app.post(
+    '/api/reviews',
+    asyncRoute(async (req, res) => {
+      if (!hasValidCookieCsrf(req)) {
+        res.status(403).json({ error: 'Yêu cầu bị từ chối do thiếu xác thực nguồn gốc.' });
+        return;
+      }
+
+      const ip = req.ip || 'unknown';
+      if (!checkAuthRateLimit(ip)) {
+        res.status(429).json({ error: 'Thao tác quá nhanh. Vui lòng đợi ít phút.' });
+        return;
+      }
+
+      const user = await extractActiveAuthUserAsync(req, res);
+      if (user === 'banned') return;
+      if (!user) {
+        sendUnauthorizedError(
+          req,
+          res,
+          'Vui lòng đăng nhập bằng Gmail hoặc Roblox để gửi đánh giá.'
+        );
+        return;
+      }
+
+      const rawRating = Number(req.body?.rating);
+      const normalizedRating = Math.round(rawRating * 2) / 2;
+      if (!Number.isFinite(rawRating) || !ALLOWED_REVIEW_RATINGS.has(normalizedRating)) {
+        res.status(400).json({ error: 'Vui lòng chọn số sao hợp lệ từ 0,5 đến 5 sao.' });
+        return;
+      }
+
+      const comment =
+        typeof req.body?.comment === 'string' ? req.body.comment.trim() : '';
+      if (!comment) {
+        res.status(400).json({ error: 'Vui lòng viết nội dung đánh giá trước khi gửi.' });
+        return;
+      }
+      if (comment.length > 1000) {
+        res.status(400).json({ error: 'Nội dung đánh giá tối đa 1000 ký tự.' });
+        return;
+      }
+
+      const review: WebReview = {
+        id: `rev_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`,
+        rating: normalizedRating,
+        comment,
+        authorIdentifier: user.identifier,
+        authorAuthType: user.authType,
+        authorRole: user.role,
+        isOwner: isUserOwner(user),
+        createdAt: new Date().toISOString(),
+      };
+
+      const existing = await readReviewsAsync();
+      const updated = [review, ...existing].slice(0, 1000);
+      await writeReviewsAsync(updated);
+
+      res.status(201).json({ ok: true, review });
+    })
+  );
+
+  // Delete review (only the author or an Admin/Owner)
+  app.delete(
+    '/api/reviews/:id',
+    asyncRoute(async (req, res) => {
+      if (!hasValidCookieCsrf(req)) {
+        res.status(403).json({ error: 'Yêu cầu bị từ chối do thiếu xác thực nguồn gốc.' });
+        return;
+      }
+
+      const user = await extractActiveAuthUserAsync(req, res);
+      if (user === 'banned') return;
+      if (!user) {
+        sendUnauthorizedError(req, res, 'Vui lòng đăng nhập để xóa đánh giá.');
+        return;
+      }
+
+      const reviewId = typeof req.params?.id === 'string' ? req.params.id.trim() : '';
+      if (!reviewId) {
+        res.status(400).json({ error: 'Thiếu mã đánh giá cần xóa.' });
+        return;
+      }
+
+      const reviews = await readReviewsAsync();
+      const target = reviews.find((item) => item.id === reviewId);
+      if (!target) {
+        res.status(404).json({ error: 'Không tìm thấy đánh giá này.' });
+        return;
+      }
+
+      const isAuthor =
+        target.authorAuthType === user.authType &&
+        target.authorIdentifier.toLowerCase() === user.identifier.toLowerCase();
+
+      if (!isAuthor && !isUserAdmin(user)) {
+        res.status(403).json({ error: 'Bạn chỉ có thể xóa đánh giá của chính mình.' });
+        return;
+      }
+
+      const remaining = reviews.filter((item) => item.id !== reviewId);
+      await writeReviewsAsync(remaining);
+
+      res.json({ ok: true, deletedId: reviewId });
     })
   );
 

@@ -6,6 +6,7 @@ import {
   Heart,
   LifeBuoy,
   Loader2,
+  Star,
   Users,
 } from 'lucide-react';
 import { AccountMenu, type SavedAccountSession } from './components/AccountMenu.tsx';
@@ -15,6 +16,7 @@ import { CodesView } from './components/CodesView.tsx';
 import { DonateView } from './components/DonateView.tsx';
 import { MembersView } from './components/MembersView.tsx';
 import { ResetPasswordView } from './components/ResetPasswordView.tsx';
+import { ReviewsView } from './components/ReviewsView.tsx';
 import { SupportView, type SupportSubmitPayload } from './components/SupportView.tsx';
 import { apiFetch, readJsonSafe } from './lib/http.ts';
 import type {
@@ -112,9 +114,11 @@ function readPageFromHash(): AppPage {
   if (window.location.hash.startsWith('#/reset-password')) return 'reset-password';
   if (window.location.hash === '#/support') return 'support';
   if (window.location.hash === '#/donate') return 'donate';
+  if (window.location.hash === '#/reviews') return 'reviews';
   if (window.location.hash === '#/codes') return 'codes';
   if (window.location.hash === '#/members') return 'members';
   if (window.location.hash === '#/admin') return 'admin';
+  if (window.location.hash === '#/auth') return 'auth';
   return 'announcement';
 }
 
@@ -132,6 +136,7 @@ export default function App() {
     readStoredSessions()
   );
   const [addAccountMode, setAddAccountMode] = useState<'login' | 'register' | null>(null);
+  const [pendingAuthReturnPage, setPendingAuthReturnPage] = useState<AppPage | null>(null);
 
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
   const [notifyBusy, setNotifyBusy] = useState(false);
@@ -353,10 +358,14 @@ export default function App() {
       window.location.hash = '#/support';
     } else if (target === 'donate') {
       window.location.hash = '#/donate';
+    } else if (target === 'reviews') {
+      window.location.hash = '#/reviews';
     } else if (target === 'codes') {
       window.location.hash = '#/codes';
     } else if (target === 'members') {
       window.location.hash = '#/members';
+    } else if (target === 'auth') {
+      window.location.hash = '#/auth';
     } else {
       window.location.hash = '#/';
     }
@@ -401,9 +410,22 @@ export default function App() {
       return next;
     });
     setAddAccountMode(null);
+    const returnTarget = pendingAuthReturnPage;
+    setPendingAuthReturnPage(null);
     setNotifyNotice(null);
     await Promise.all([fetchState(session.token), fetchNotifyPreference(session.token)]);
-    navigateTo(page === 'support' ? 'support' : page === 'codes' ? 'codes' : 'announcement');
+    navigateTo(
+      returnTarget ??
+        (page === 'support'
+          ? 'support'
+          : page === 'donate'
+          ? 'donate'
+          : page === 'reviews'
+          ? 'reviews'
+          : page === 'codes'
+          ? 'codes'
+          : 'announcement')
+    );
   };
 
   const handleSwitchSession = async (session: SavedAccountSession) => {
@@ -741,10 +763,11 @@ export default function App() {
   }
 
   // Require login / registration gate when unauthenticated or adding another account
-  // (Allows opening Support outside the login screen for users who cannot log in)
+  // (Allows opening Support, Donate, and Reviews outside the login screen)
   if (!currentUser || addAccountMode !== null) {
     const isGuestSupportPage = !currentUser && page === 'support';
     const isGuestDonatePage = !currentUser && page === 'donate';
+    const isGuestReviewsPage = !currentUser && page === 'reviews';
     const fallbackSupportConfig = portalState?.support ?? {
       categories: [
         'Tố cáo tài khoản hack',
@@ -760,9 +783,9 @@ export default function App() {
     return (
       <div className="min-h-screen bg-transparent text-slate-100">
         <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0b1020]/85 backdrop-blur-md">
-          <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3.5 py-2.5 sm:px-6 sm:py-3.5 lg:px-8">
-            <div className="flex items-center gap-2 shrink-0">
-              {isGuestSupportPage || isGuestDonatePage ? (
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-3 py-2.5 sm:px-6 sm:py-3.5 lg:px-8">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {isGuestSupportPage || isGuestDonatePage || isGuestReviewsPage ? (
                 <button
                   type="button"
                   onClick={() => navigateTo('announcement')}
@@ -772,14 +795,14 @@ export default function App() {
                   <span>Quay lại</span>
                 </button>
               ) : (
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5 sm:gap-2">
                   <button
                     type="button"
                     onClick={() => {
                       setAddAccountMode(null);
                       navigateTo('support');
                     }}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-400/70 bg-amber-400/15 px-3 py-2 text-xs sm:text-sm font-bold text-amber-300 transition-colors hover:bg-amber-400/25 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-400/70 bg-amber-400/15 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm font-bold text-amber-300 transition-colors hover:bg-amber-400/25 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <LifeBuoy className="h-4 w-4 shrink-0" />
                     <span>Support</span>
@@ -790,10 +813,21 @@ export default function App() {
                       setAddAccountMode(null);
                       navigateTo('donate');
                     }}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-pink-400/70 bg-pink-500/15 px-3 py-2 text-xs sm:text-sm font-bold text-pink-200 transition-colors hover:bg-pink-500/25 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-pink-400/70 bg-pink-500/15 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm font-bold text-pink-200 transition-colors hover:bg-pink-500/25 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Heart className="h-4 w-4 shrink-0 text-pink-400 fill-pink-500/30" />
                     <span>Donate</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddAccountMode(null);
+                      navigateTo('reviews');
+                    }}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-400/70 bg-emerald-500/15 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm font-bold text-emerald-200 transition-colors hover:bg-emerald-500/25 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Star className="h-4 w-4 shrink-0 text-amber-300 fill-amber-400/30" />
+                    <span>Đánh Giá</span>
                   </button>
                 </div>
               )}
@@ -805,11 +839,13 @@ export default function App() {
                   ? 'Hỗ Trợ Roblox'
                   : isGuestDonatePage
                   ? 'Trang Donate'
+                  : isGuestReviewsPage
+                  ? 'Đánh Giá Website'
                   : 'Đăng Nhập Tài Khoản'}
               </span>
             </div>
 
-            <span className="font-display text-sm sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
+            <span className="font-display text-xs sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
               BATTLE ULTRA SEA
             </span>
           </div>
@@ -830,6 +866,18 @@ export default function App() {
             />
           ) : isGuestDonatePage ? (
             <DonateView currentUser={null} onBack={() => navigateTo('announcement')} />
+          ) : isGuestReviewsPage ? (
+            <ReviewsView
+              currentUser={null}
+              authToken=""
+              isAdmin={false}
+              onRequireAuth={() => {
+                setPendingAuthReturnPage('reviews');
+                setAddAccountMode(null);
+                navigateTo('auth');
+              }}
+              onBack={() => navigateTo('announcement')}
+            />
           ) : (
             <AuthView
               initialMode={
@@ -870,6 +918,10 @@ export default function App() {
             <span className="truncate text-xs font-semibold text-amber-300">
               {page === 'support'
                 ? 'Support'
+                : page === 'donate'
+                ? 'Donate'
+                : page === 'reviews'
+                ? 'Đánh Giá'
                 : page === 'codes'
                 ? 'Code Mới'
                 : page === 'members'
@@ -879,12 +931,12 @@ export default function App() {
           </div>
 
           {/* Desktop Zone 1 (Top-Left Corner): Navigation buttons */}
-          <div className="hidden md:flex items-center gap-2 shrink-0">
+          <div className="hidden md:flex items-center gap-1.5 lg:gap-2 shrink-0">
             {page !== 'announcement' && (
               <button
                 type="button"
                 onClick={() => navigateTo('announcement')}
-                className="inline-flex items-center gap-2 rounded-xl border border-slate-600 bg-[#0d1e36] px-3.5 py-2 text-sm font-bold text-slate-100 transition-colors hover:border-cyan-400/60 hover:text-cyan-200 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-600 bg-[#0d1e36] px-2.5 lg:px-3.5 py-2 text-xs lg:text-sm font-bold text-slate-100 transition-colors hover:border-cyan-400/60 hover:text-cyan-200 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
               >
                 <ArrowLeft className="h-4 w-4 shrink-0" />
                 <span>Thông Báo</span>
@@ -894,7 +946,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateTo('donate')}
-                className="inline-flex items-center gap-2 rounded-xl border border-pink-400/70 bg-pink-500/15 px-3.5 py-2 text-sm font-bold text-pink-200 transition-colors hover:bg-pink-500/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink-400"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-pink-400/70 bg-pink-500/15 px-2.5 lg:px-3.5 py-2 text-xs lg:text-sm font-bold text-pink-200 transition-colors hover:bg-pink-500/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink-400"
               >
                 <Heart className="h-4 w-4 shrink-0 text-pink-400 fill-pink-500/30" />
                 <span>Donate</span>
@@ -904,30 +956,40 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigateTo('support')}
-                className="inline-flex items-center gap-2 rounded-xl border border-amber-400/70 bg-amber-400/15 px-3.5 py-2 text-sm font-bold text-amber-300 transition-colors hover:bg-amber-400/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/70 bg-amber-400/15 px-2.5 lg:px-3.5 py-2 text-xs lg:text-sm font-bold text-amber-300 transition-colors hover:bg-amber-400/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
               >
                 <LifeBuoy className="h-4 w-4 shrink-0" />
                 <span>Support</span>
+              </button>
+            )}
+            {page !== 'reviews' && (
+              <button
+                type="button"
+                onClick={() => navigateTo('reviews')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/70 bg-emerald-500/15 px-2.5 lg:px-3.5 py-2 text-xs lg:text-sm font-bold text-emerald-200 transition-colors hover:bg-emerald-500/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+              >
+                <Star className="h-4 w-4 shrink-0 text-amber-300 fill-amber-400/30" />
+                <span>Đánh Giá</span>
               </button>
             )}
             {page !== 'codes' && (
               <button
                 type="button"
                 onClick={() => navigateTo('codes')}
-                className="inline-flex items-center gap-2 rounded-xl border border-red-400/70 bg-red-500/15 px-3.5 py-2 text-sm font-bold text-red-200 transition-colors hover:bg-red-500/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-red-400/70 bg-red-500/15 px-2.5 lg:px-3.5 py-2 text-xs lg:text-sm font-bold text-red-200 transition-colors hover:bg-red-500/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
               >
                 <Gift className="h-4 w-4 shrink-0" />
-                <span>Nhận Code Mới</span>
+                <span>Code Mới</span>
               </button>
             )}
             {canViewMembers && page !== 'members' && (
               <button
                 type="button"
                 onClick={() => navigateTo('members')}
-                className="inline-flex items-center gap-2 rounded-xl border border-cyan-400/70 bg-cyan-500/15 px-3.5 py-2 text-sm font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-400/70 bg-cyan-500/15 px-2.5 lg:px-3.5 py-2 text-xs lg:text-sm font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
               >
                 <Users className="h-4 w-4 shrink-0" />
-                <span>Quản Lý Thành Viên</span>
+                <span>Thành Viên</span>
               </button>
             )}
           </div>
@@ -941,6 +1003,10 @@ export default function App() {
             ) : page === 'donate' ? (
               <span className="text-white underline underline-offset-8 decoration-pink-400 whitespace-nowrap shrink-0">
                 Trang Donate &amp; Ủng Hộ
+              </span>
+            ) : page === 'reviews' ? (
+              <span className="text-white underline underline-offset-8 decoration-emerald-400 whitespace-nowrap shrink-0">
+                Đánh Giá Website
               </span>
             ) : page === 'codes' ? (
               <span className="text-white underline underline-offset-8 decoration-red-400 whitespace-nowrap shrink-0">
@@ -1018,6 +1084,15 @@ export default function App() {
             currentUser={currentUser}
             onBack={() => navigateTo('announcement')}
           />
+        ) : page === 'reviews' ? (
+          <ReviewsView
+            currentUser={currentUser}
+            authToken={authToken || ''}
+            isAdmin={isAdmin}
+            onRecoverToken={recoverAuthToken}
+            onRequireAuth={() => setAddAccountMode('login')}
+            onBack={() => navigateTo('announcement')}
+          />
         ) : page === 'codes' ? (
           <CodesView
             isAdmin={canEditContent}
@@ -1059,11 +1134,11 @@ export default function App() {
         aria-label="Điều hướng chính trên điện thoại"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-white/15 bg-[#0b1020]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
       >
-        <div className={`grid h-14 ${canViewMembers ? 'grid-cols-5' : 'grid-cols-4'}`}>
+        <div className="flex h-14 overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => navigateTo('announcement')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
+            className={`flex-1 min-w-[58px] px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
               page === 'announcement' ? 'text-amber-300' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
@@ -1074,7 +1149,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => navigateTo('support')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
+            className={`flex-1 min-w-[58px] px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
               page === 'support' ? 'text-amber-300' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
@@ -1085,7 +1160,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => navigateTo('donate')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
+            className={`flex-1 min-w-[58px] px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
               page === 'donate' ? 'text-pink-300' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
@@ -1095,8 +1170,19 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => navigateTo('reviews')}
+            className={`flex-1 min-w-[58px] px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
+              page === 'reviews' ? 'text-emerald-300' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Star className="h-5 w-5 shrink-0 text-amber-300 fill-amber-400/30" />
+            <span className="whitespace-nowrap">Đánh Giá</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => navigateTo('codes')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
+            className={`flex-1 min-w-[58px] px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
               page === 'codes' ? 'text-red-300' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
@@ -1108,7 +1194,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => navigateTo('members')}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
+              className={`flex-1 min-w-[58px] px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
                 page === 'members' ? 'text-cyan-300' : 'text-slate-400 hover:text-slate-200'
               }`}
             >

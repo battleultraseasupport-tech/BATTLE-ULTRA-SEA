@@ -1,13 +1,5 @@
 [
   {
-    "identifier": "tthiha0143@gmail.com",
-    "authType": "gmail",
-    "salt": "b4c0fdf611539effe5f3d969562514c8",
-    "hash": "dceff3c9fb8eb44ea61eca8b4b4cd95159584f510ba799e785799d46b1302c7ce74ee752bd3a24d147aa3d4b8ae3b6bfdb5f5a27cf3588e7d6ada9a974064332",
-    "role": "user",
-    "createdAt": "2026-11-25T11:26:32.018Z"
-  },
-  {
     "identifier": "battleultraseasupport@gmail.com",
     "authType": "gmail",
     "salt": "1c45b1db8e71d0fef0aeb5ecd2f6da8d",

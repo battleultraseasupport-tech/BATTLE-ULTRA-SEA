@@ -48,10 +48,22 @@ export type AppPage =
   | 'codes'
   | 'support'
   | 'donate'
+  | 'reviews'
   | 'auth'
   | 'admin'
   | 'members'
   | 'reset-password';
+
+export interface WebReview {
+  id: string;
+  rating: number;
+  comment: string;
+  authorIdentifier: string;
+  authorAuthType: AuthProviderType;
+  authorRole: UserRole;
+  isOwner?: boolean;
+  createdAt: string;
+}
 
 export function formatTicketCode(ticketNumber: number): string {
   const safeNum = Math.max(0, Math.floor(ticketNumber));
