@@ -132,6 +132,12 @@ export function MembersView({
   } | null>(null);
   const [checkBusy, setCheckBusy] = useState(false);
   const [checkErrorMsg, setCheckErrorMsg] = useState<string | null>(null);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [comparePassword, setComparePassword] = useState('');
+  const [compareShowPassword, setCompareShowPassword] = useState(false);
+  const [compareBusy, setCompareBusy] = useState(false);
+  const [compareResult, setCompareResult] = useState<'matched' | 'mismatch' | null>(null);
+  const [compareErrorMsg, setCompareErrorMsg] = useState<string | null>(null);
 
   const memberApiFetch = async (path: string, init: RequestInit = {}): Promise<Response> => {
     const sendWithToken = (tokenValue: string) => {
@@ -197,6 +203,11 @@ export function MembersView({
     setCheckAuthTypeInput('gmail');
     setCheckResult(null);
     setCheckErrorMsg(null);
+    setCompareOpen(false);
+    setComparePassword('');
+    setCompareShowPassword(false);
+    setCompareResult(null);
+    setCompareErrorMsg(null);
   };
 
   const handleCheckLoginInfo = async (e: React.FormEvent) => {
@@ -213,6 +224,10 @@ export function MembersView({
     setCheckBusy(true);
     setCheckErrorMsg(null);
     setCheckResult(null);
+    setCompareOpen(false);
+    setComparePassword('');
+    setCompareResult(null);
+    setCompareErrorMsg(null);
     try {
       const res = await memberApiFetch('/api/admin/users/lookup', {
         method: 'POST',
@@ -247,6 +262,46 @@ export function MembersView({
       );
     } finally {
       setCheckBusy(false);
+    }
+  };
+
+  const handleComparePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!checkResult || !isCallerOwner) return;
+    if (!comparePassword) {
+      setCompareErrorMsg('Vui lòng nhập mật khẩu cần đối chiếu.');
+      return;
+    }
+    setCompareBusy(true);
+    setCompareErrorMsg(null);
+    setCompareResult(null);
+    try {
+      const res = await memberApiFetch('/api/admin/users/verify-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          identifier: checkResult.identifier,
+          authType: checkResult.authType,
+          candidatePassword: comparePassword,
+        }),
+      });
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        matched?: boolean;
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể đối chiếu mật khẩu.');
+      }
+      setCompareResult(data.matched ? 'matched' : 'mismatch');
+    } catch (err) {
+      setCompareErrorMsg(
+        err instanceof Error ? err.message : 'Lỗi khi đối chiếu mật khẩu.'
+      );
+    } finally {
+      setCompareBusy(false);
     }
   };
 
@@ -1611,13 +1666,99 @@ export function MembersView({
                   </div>
                 )}
 
-                <div className="rounded-lg border border-slate-800 bg-[#0b1628] p-3 text-slate-300 leading-relaxed">
-                  <div className="font-semibold text-slate-200 mb-0.5">
-                    Mật khẩu đăng nhập:
+                <div className="rounded-lg border border-slate-800 bg-[#0b1628] p-3 text-slate-300 leading-relaxed space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-200">
+                      Mật khẩu dạng băm:
+                    </span>
+                    <span className="font-mono text-[11px] text-cyan-300">
+                      scrypt · Đã mã hóa 1 chiều
+                    </span>
                   </div>
-                  <div>
-                    Được bảo vệ bằng mã hóa một chiều (<code className="text-cyan-300">scrypt</code>), hệ thống không lưu và không hiển thị mật khẩu gốc.
+                  <div className="text-[11px] text-slate-400">
+                    Hệ thống không lưu và không giải mã mật khẩu gốc để bảo vệ tài khoản.
                   </div>
+
+                  {isCallerOwner && (
+                    <div className="pt-2 border-t border-slate-800/80 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-amber-300">
+                          Quyền riêng Chủ sở hữu (Owner)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCompareOpen((prev) => !prev);
+                            setCompareResult(null);
+                            setCompareErrorMsg(null);
+                          }}
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-cyan-400/60 bg-cyan-500/15 px-3 py-1 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          <span>{compareOpen ? 'Ẩn Đối Chiếu' : 'Đối Chiếu'}</span>
+                        </button>
+                      </div>
+
+                      {compareOpen && (
+                        <form onSubmit={handleComparePassword} className="space-y-2.5">
+                          <div className="relative">
+                            <input
+                              type={compareShowPassword ? 'text' : 'password'}
+                              value={comparePassword}
+                              onChange={(e) => {
+                                setComparePassword(e.target.value);
+                                setCompareResult(null);
+                                setCompareErrorMsg(null);
+                              }}
+                              placeholder="Nhập mật khẩu cần đối chiếu với mã băm..."
+                              className="w-full rounded-lg border border-slate-700 bg-[#071222] pl-3 pr-10 py-2 text-xs text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setCompareShowPassword((prev) => !prev)}
+                              aria-label={compareShowPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                            >
+                              {compareShowPassword ? (
+                                <EyeOff className="h-4 w-4" />
+                              ) : (
+                                <Eye className="h-4 w-4" />
+                              )}
+                            </button>
+                          </div>
+
+                          {compareErrorMsg && (
+                            <div className="rounded-lg border border-red-500/50 bg-red-950/50 px-3 py-1.5 text-[11px] text-red-200">
+                              {compareErrorMsg}
+                            </div>
+                          )}
+
+                          {compareResult === 'matched' && (
+                            <div className="rounded-lg border border-emerald-500/50 bg-emerald-950/40 px-3 py-2 text-[11px] font-semibold text-emerald-300 flex items-center gap-1.5">
+                              <Check className="h-3.5 w-3.5 shrink-0" />
+                              <span>Khớp chính xác với mã băm của tài khoản này.</span>
+                            </div>
+                          )}
+
+                          {compareResult === 'mismatch' && (
+                            <div className="rounded-lg border border-rose-500/50 bg-rose-950/40 px-3 py-2 text-[11px] font-semibold text-rose-300 flex items-center gap-1.5">
+                              <X className="h-3.5 w-3.5 shrink-0" />
+                              <span>Không khớp với mã băm đang lưu trên hệ thống.</span>
+                            </div>
+                          )}
+
+                          <div className="flex justify-end">
+                            <ConfirmButton
+                              type="submit"
+                              label="Đối chiếu ngay"
+                              state={compareBusy ? 'loading' : 'idle'}
+                              className="px-4 py-1.5 text-xs"
+                            />
+                          </div>
+                        </form>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="pt-1 flex justify-end">

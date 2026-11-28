@@ -3556,6 +3556,59 @@ export function createApiApp(): express.Express {
     })
   );
 
+  // Compare a candidate password against stored scrypt hash on server (Owner ONLY)
+  app.post(
+    '/api/admin/users/verify-password',
+    requireOwnerRole,
+    asyncRoute(async (req, res) => {
+      const ip = req.ip || 'unknown';
+      if (!checkAuthRateLimit(ip)) {
+        res.status(429).json({ error: 'Thử đối chiếu quá nhiều lần. Vui lòng đợi ít phút.' });
+        return;
+      }
+
+      const rawId =
+        typeof req.body?.identifier === 'string'
+          ? req.body.identifier.trim().toLowerCase()
+          : '';
+      const requestedType = req.body?.authType;
+      const candidatePassword =
+        typeof req.body?.candidatePassword === 'string' ? req.body.candidatePassword : '';
+
+      if (!rawId) {
+        res.status(400).json({ error: 'Vui lòng nhập Gmail hoặc tên tài khoản Roblox.' });
+        return;
+      }
+      if (!candidatePassword || candidatePassword.length > 128) {
+        res.status(400).json({ error: 'Vui lòng nhập mật khẩu cần đối chiếu (tối đa 128 ký tự).' });
+        return;
+      }
+
+      const preferredType: AuthProviderType =
+        requestedType === 'gmail' || requestedType === 'roblox'
+          ? requestedType
+          : rawId.includes('@')
+            ? 'gmail'
+            : 'roblox';
+
+      const users = await readUsersAsync();
+      const target =
+        users.find((u) => u.authType === preferredType && u.identifier === rawId) ||
+        users.find((u) => u.identifier === rawId);
+
+      if (!target) {
+        res.status(404).json({ error: 'Không tìm thấy tài khoản trong hệ thống.' });
+        return;
+      }
+
+      const matched = verifyPasswordScrypt(candidatePassword, target.salt, target.hash);
+      res.json({
+        ok: true,
+        matched,
+      });
+    })
+  );
+
   // Reset password for target account (Owner & Admin only)
   app.put(
     '/api/admin/users/reset-password',
