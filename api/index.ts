@@ -122,6 +122,7 @@ const OWNER_ROBLOX_USERNAMES = new Set(
 const DEFAULT_SMTP_USER = 'battleultraseasupport@gmail.com';
 const OTP_SENDER_EMAIL = (process.env.SMTP_FROM || DEFAULT_SMTP_USER).trim();
 const DEFAULT_SUPPORT_ADDITIONAL_EMAILS = ['pkiet4515@gmail.com'];
+const DEFAULT_DISCORD_URL = 'https://discord.gg/PgnM7nUz';
 const SUPPORT_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function parseSupportEmailList(value: string | string[] | undefined | null): string[] {
@@ -355,6 +356,7 @@ const DEFAULT_STATE: PortalState = {
     nextTicketNumber: 0,
   },
   codes: createEmptyCodeRows(),
+  discordUrl: DEFAULT_DISCORD_URL,
 };
 
 interface StoredUser {
@@ -1086,6 +1088,10 @@ function normalizePortalState(parsed: Partial<PortalState> | null | undefined): 
       categories: ensureLoginIssueCategory(rawCategories),
     },
     codes: normalizeCodeRows(parsed.codes),
+    discordUrl:
+      typeof parsed.discordUrl === 'string' && parsed.discordUrl.trim()
+        ? parsed.discordUrl.trim().slice(0, 300)
+        : DEFAULT_DISCORD_URL,
   };
 }
 
@@ -3065,6 +3071,7 @@ export function createApiApp(): express.Express {
           nextTicketNumber: state.support.nextTicketNumber,
         },
         codes: state.codes,
+        discordUrl: state.discordUrl || DEFAULT_DISCORD_URL,
       });
     })
   );
@@ -3283,6 +3290,33 @@ export function createApiApp(): express.Express {
       state.codes = normalizeCodeRows(codes);
       await saveStoreAsync(state);
       res.json({ codes: state.codes });
+    })
+  );
+
+  app.put(
+    '/api/discord-link',
+    requireContentEditor,
+    asyncRoute(async (req, res) => {
+      const state = await ensureStoreAsync();
+      const { discordUrl } = req.body ?? {};
+      if (typeof discordUrl !== 'string' || !discordUrl.trim()) {
+        res.status(400).json({ error: 'Đường dẫn Discord không được để trống.' });
+        return;
+      }
+      const trimmed = discordUrl.trim().slice(0, 300);
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          res.status(400).json({ error: 'Đường dẫn Discord phải bắt đầu bằng http:// hoặc https://' });
+          return;
+        }
+      } catch {
+        res.status(400).json({ error: 'Đường dẫn Discord không hợp lệ.' });
+        return;
+      }
+      state.discordUrl = trimmed;
+      await saveStoreAsync(state);
+      res.json({ ok: true, discordUrl: state.discordUrl });
     })
   );
 

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
 import type { AuthProviderType, AuthUser } from '../types.ts';
+import { DiscordButton } from './DiscordButton.tsx';
 import { HumanVerifyModal } from './HumanVerifyBox.tsx';
 import { ConfirmButton } from './TactileButtons.tsx';
 
@@ -21,9 +22,19 @@ interface AuthViewProps {
   initialMode?: 'login' | 'register' | 'claim-owner';
   onSuccess: (session: { token: string; user: AuthUser }) => void;
   onBack?: () => void;
+  discordUrl?: string;
+  canManageDiscord?: boolean;
+  onUpdateDiscordUrl?: (newUrl: string) => Promise<void>;
 }
 
-export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewProps) {
+export function AuthView({
+  initialMode = 'login',
+  onSuccess,
+  onBack,
+  discordUrl,
+  canManageDiscord = false,
+  onUpdateDiscordUrl,
+}: AuthViewProps) {
   const [activeProvider, setActiveProvider] = useState<AuthProviderType>('gmail');
   const [mode, setMode] = useState<'login' | 'register' | 'claim-owner'>(initialMode);
   const [gmailOwnerConfigured, setGmailOwnerConfigured] = useState<boolean | null>(null);
@@ -398,6 +409,15 @@ export function AuthView({ initialMode = 'login', onSuccess, onBack }: AuthViewP
             </span>
           </div>
         )}
+
+        {/* Nút Discord ở trang đăng nhập */}
+        <div className="mt-3.5 flex justify-center">
+          <DiscordButton
+            discordUrl={discordUrl}
+            canManage={canManageDiscord}
+            onUpdateDiscordUrl={onUpdateDiscordUrl}
+          />
+        </div>
       </div>
 
       {onBack && (

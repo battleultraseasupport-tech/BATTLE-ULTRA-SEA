@@ -14,6 +14,7 @@ import { type SavedAccountSession } from './components/AccountMenu.tsx';
 import { AnnouncementView } from './components/AnnouncementView.tsx';
 import { AuthView } from './components/AuthView.tsx';
 import { CodesView } from './components/CodesView.tsx';
+import { DiscordButton } from './components/DiscordButton.tsx';
 import { DonateView } from './components/DonateView.tsx';
 import { MembersView } from './components/MembersView.tsx';
 import { ProfileView } from './components/ProfileView.tsx';
@@ -737,6 +738,16 @@ export default function App() {
     );
   };
 
+  const handleUpdateDiscordUrl = async (newUrl: string) => {
+    const res = await fetchWithSessionRetry('/api/discord-link', { discordUrl: newUrl });
+    const data = await readJsonSafe<{ discordUrl?: string; error?: string }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'Không thể lưu đường dẫn Discord.');
+    }
+    const updatedUrl = data.discordUrl || newUrl;
+    setPortalState((prev) => (prev ? { ...prev, discordUrl: updatedUrl } : prev));
+  };
+
   const handleSubmitSupport = async (payload: SupportSubmitPayload) => {
     const res = await apiFetch('/api/support/submit', {
       method: 'POST',
@@ -789,9 +800,16 @@ export default function App() {
               </span>
             </div>
 
-            <span className="font-display text-sm sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
-              BATTLE ULTRA SEA
-            </span>
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              <DiscordButton
+                discordUrl={portalState?.discordUrl}
+                canManage={Boolean(currentUser && canEditContent)}
+                onUpdateDiscordUrl={handleUpdateDiscordUrl}
+              />
+              <span className="font-display text-sm sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
+                BATTLE ULTRA SEA
+              </span>
+            </div>
           </div>
         </header>
 
@@ -894,9 +912,16 @@ export default function App() {
               </span>
             </div>
 
-            <span className="font-display text-xs sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
-              BATTLE ULTRA SEA
-            </span>
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              <DiscordButton
+                discordUrl={portalState?.discordUrl}
+                canManage={Boolean(currentUser && canEditContent)}
+                onUpdateDiscordUrl={handleUpdateDiscordUrl}
+              />
+              <span className="font-display text-xs sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
+                BATTLE ULTRA SEA
+              </span>
+            </div>
           </div>
         </header>
 
@@ -934,6 +959,9 @@ export default function App() {
               }
               onSuccess={handleAuthSuccess}
               onBack={addAccountMode && currentUser ? () => setAddAccountMode(null) : undefined}
+              discordUrl={portalState?.discordUrl}
+              canManageDiscord={Boolean(currentUser && canEditContent)}
+              onUpdateDiscordUrl={handleUpdateDiscordUrl}
             />
           )}
         </main>
@@ -1078,8 +1106,14 @@ export default function App() {
             )}
           </div>
 
-          {/* Zone 3: 3-line Menu Button & Desktop Brand wordmark */}
-          <div className="flex items-center gap-3 shrink-0">
+          {/* Zone 3: Discord Button & Desktop Brand wordmark & 3-line Menu Button */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <DiscordButton
+              discordUrl={portalState?.discordUrl}
+              canManage={canEditContent}
+              onUpdateDiscordUrl={handleUpdateDiscordUrl}
+            />
+
             <a
               href="#/"
               onClick={(e) => {

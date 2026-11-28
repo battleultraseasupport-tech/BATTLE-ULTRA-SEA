@@ -33,6 +33,7 @@ export interface PortalState {
   maintenance: MaintenanceConfig;
   support: SupportConfig;
   codes: GiftCodeRow[];
+  discordUrl?: string;
 }
 
 export type UserRole = 'admin' | 'manager' | 'tester' | 'user';
