@@ -620,6 +620,9 @@ function hashPasswordScrypt(password: string): { salt: string; hash: string } {
 }
 
 function verifyPasswordScrypt(password: string, salt: string, hash: string): boolean {
+  if (!password || !salt || !/^[0-9a-f]{128}$/i.test(hash)) {
+    return false;
+  }
   const derived = crypto.scryptSync(password, salt, 64);
   const expected = Buffer.from(hash, 'hex');
   if (derived.length !== expected.length) return false;
@@ -3551,19 +3554,21 @@ export function createApiApp(): express.Express {
           banned: Boolean(target.banned),
           bannedAt: target.bannedAt || null,
           createdAt: target.createdAt,
+          ...(callerIsOwner ? { passwordHash: target.hash } : {}),
         },
       });
     })
   );
 
   // Compare a candidate password against stored scrypt hash on server (Owner ONLY)
+  const verifyCompareAttempts = new Map<string, { count: number; resetAt: number }>();
   app.post(
     '/api/admin/users/verify-password',
     requireOwnerRole,
     asyncRoute(async (req, res) => {
       const ip = req.ip || 'unknown';
       if (!checkAuthRateLimit(ip)) {
-        res.status(429).json({ error: 'Thử đối chiếu quá nhiều lần. Vui lòng đợi ít phút.' });
+        res.status(429).json({ error: 'Thử quá nhiều lần. Vui lòng đợi ít phút.' });
         return;
       }
 
@@ -3580,7 +3585,7 @@ export function createApiApp(): express.Express {
         return;
       }
       if (!candidatePassword || candidatePassword.length > 128) {
-        res.status(400).json({ error: 'Vui lòng nhập mật khẩu cần đối chiếu (tối đa 128 ký tự).' });
+        res.status(400).json({ error: 'Vui lòng nhập mật khẩu cần xác minh (tối đa 128 ký tự).' });
         return;
       }
 
@@ -3591,17 +3596,119 @@ export function createApiApp(): express.Express {
             ? 'gmail'
             : 'roblox';
 
+      const caller = extractAuthUser(req)!;
+      const attemptKey = `${caller.identifier}:${preferredType}:${rawId}`;
+      const now = Date.now();
+      const attemptEntry = verifyCompareAttempts.get(attemptKey);
+      if (attemptEntry && now <= attemptEntry.resetAt && attemptEntry.count >= 5) {
+        res.status(429).json({
+          error: 'Đã vượt quá giới hạn 5 lần thử cho tài khoản này. Vui lòng đợi 5 phút rồi thử lại.',
+        });
+        return;
+      }
+      if (!attemptEntry || now > attemptEntry.resetAt) {
+        verifyCompareAttempts.set(attemptKey, { count: 1, resetAt: now + 5 * 60 * 1000 });
+      } else {
+        attemptEntry.count += 1;
+      }
+
       const users = await readUsersAsync();
-      const target =
+      let target =
         users.find((u) => u.authType === preferredType && u.identifier === rawId) ||
         users.find((u) => u.identifier === rawId);
+
+      if (!target) {
+        // Check raw stored records in case a malformed entry lacks salt or hash
+        let rawList: unknown[] = [];
+        try {
+          if (getRemoteKvConfig()) {
+            const rawKv = await kvGetRaw(KV_KEY_USERS);
+            if (rawKv) rawList = JSON.parse(rawKv);
+          } else {
+            const targetFile = fs.existsSync(USERS_FILE)
+              ? USERS_FILE
+              : path.resolve(SEED_DATA_DIR, 'users.json');
+            if (fs.existsSync(targetFile)) {
+              rawList = JSON.parse(fs.readFileSync(targetFile, 'utf-8'));
+            }
+          }
+        } catch {
+          rawList = [];
+        }
+        if (Array.isArray(rawList)) {
+          const rawMatch = rawList.find((item) => {
+            if (!item || typeof item !== 'object') return false;
+            const rec = item as Record<string, unknown>;
+            const idVal =
+              typeof rec.identifier === 'string'
+                ? rec.identifier.trim().toLowerCase()
+                : typeof rec.email === 'string'
+                  ? rec.email.trim().toLowerCase()
+                  : '';
+            const typeVal = rec.authType === 'roblox' ? 'roblox' : 'gmail';
+            return idVal === rawId && (typeVal === preferredType || !requestedType);
+          }) as Record<string, unknown> | undefined;
+
+          if (rawMatch) {
+            target = {
+              identifier: rawId,
+              authType: rawMatch.authType === 'roblox' ? 'roblox' : 'gmail',
+              salt: typeof rawMatch.salt === 'string' ? rawMatch.salt : '',
+              hash: typeof rawMatch.hash === 'string' ? rawMatch.hash : '',
+              role: 'user',
+              createdAt: '',
+            };
+          }
+        }
+      }
 
       if (!target) {
         res.status(404).json({ error: 'Không tìm thấy tài khoản trong hệ thống.' });
         return;
       }
 
-      const matched = verifyPasswordScrypt(candidatePassword, target.salt, target.hash);
+      if (typeof target.salt !== 'string' || target.salt.trim().length === 0) {
+        res.status(422).json({
+          error: 'Tài khoản thiếu dữ liệu salt nên không thể xác minh mật khẩu.',
+        });
+        return;
+      }
+      if (!/^[0-9a-f]{32}$/i.test(target.salt)) {
+        res.status(422).json({
+          error: 'Dữ liệu salt của tài khoản không hợp lệ (yêu cầu đúng 16 byte hex).',
+        });
+        return;
+      }
+      if (typeof target.hash !== 'string' || target.hash.trim().length === 0) {
+        res.status(422).json({
+          error: 'Tài khoản thiếu dữ liệu hash nên không thể xác minh mật khẩu.',
+        });
+        return;
+      }
+      if (!/^[0-9a-f]{128}$/i.test(target.hash)) {
+        res.status(422).json({
+          error: 'Dữ liệu hash scrypt của tài khoản không hợp lệ (yêu cầu đúng 64 byte hex).',
+        });
+        return;
+      }
+
+      const passwordBuf = Buffer.from(candidatePassword, 'utf8');
+      const saltBuf = Buffer.from(target.salt, 'utf8');
+      const derived = crypto.scryptSync(passwordBuf, saltBuf, 64, {
+        N: 16384,
+        r: 8,
+        p: 1,
+      });
+      const expected = Buffer.from(target.hash, 'hex');
+      if (derived.length !== expected.length) {
+        res.status(422).json({
+          error: 'Độ dài hash scrypt tính toán không khớp cấu hình 64 byte của hệ thống.',
+        });
+        return;
+      }
+
+      const matched = crypto.timingSafeEqual(derived, expected);
+
       res.json({
         ok: true,
         matched,
@@ -4055,7 +4162,7 @@ export function createApiApp(): express.Express {
       next: express.NextFunction
     ) => {
       if (req.path.startsWith('/api/')) {
-        console.error('API error:', err);
+        console.error('API error:', err instanceof Error ? err.message : 'Unexpected error');
         res.status(400).json({ error: 'Yêu cầu không hợp lệ hoặc dữ liệu gửi lên bị lỗi.' });
         return;
       }
