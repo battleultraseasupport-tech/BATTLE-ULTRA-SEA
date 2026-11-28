@@ -1181,6 +1181,19 @@ function formatTicketCode(num: number): string {
   return `TICKET-${String(Math.max(0, Math.floor(num))).padStart(7, '0')}`;
 }
 
+function formatVietnamDateTime(date: Date = new Date()): string {
+  return `${date.toLocaleString('vi-VN', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  })} (GMT+7)`;
+}
+
 async function sendMailWithPortFallback(
   mailOptions: SendMailOptions
 ): Promise<boolean> {
@@ -3386,7 +3399,7 @@ export function createApiApp(): express.Express {
         recipientEmails: supportRecipients,
         supportType: finalSupportType,
         description: finalDescription,
-        submittedAt: new Date().toLocaleString('vi-VN'),
+        submittedAt: formatVietnamDateTime(),
         emailDispatched: false,
       };
 
