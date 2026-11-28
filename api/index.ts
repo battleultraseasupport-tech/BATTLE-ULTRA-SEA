@@ -3549,6 +3549,8 @@ export function createApiApp(): express.Express {
           role: targetIsOwner ? 'admin' : target.role,
           isOwner: targetIsOwner,
           banned: Boolean(target.banned),
+          bannedAt: target.bannedAt || null,
+          createdAt: target.createdAt,
         },
       });
     })

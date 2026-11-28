@@ -117,6 +117,22 @@ export function MembersView({
   const [resetBusy, setResetBusy] = useState(false);
   const [resetErrorMsg, setResetErrorMsg] = useState<string | null>(null);
 
+  // Check Login Info (Owner & Admin only) modal state
+  const [checkModalOpen, setCheckModalOpen] = useState(false);
+  const [checkIdentifierInput, setCheckIdentifierInput] = useState('');
+  const [checkAuthTypeInput, setCheckAuthTypeInput] = useState<AuthProviderType>('gmail');
+  const [checkResult, setCheckResult] = useState<{
+    identifier: string;
+    authType: AuthProviderType;
+    role: UserRole;
+    isOwner?: boolean;
+    banned?: boolean;
+    bannedAt?: string | null;
+    createdAt?: string;
+  } | null>(null);
+  const [checkBusy, setCheckBusy] = useState(false);
+  const [checkErrorMsg, setCheckErrorMsg] = useState<string | null>(null);
+
   const memberApiFetch = async (path: string, init: RequestInit = {}): Promise<Response> => {
     const sendWithToken = (tokenValue: string) => {
       const headers = new Headers(init.headers);
@@ -173,6 +189,65 @@ export function MembersView({
     setGeneratedResetLink(null);
     setCopiedResetLink(false);
     setResetErrorMsg(null);
+  };
+
+  const openCheckModal = () => {
+    setCheckModalOpen(true);
+    setCheckIdentifierInput('');
+    setCheckAuthTypeInput('gmail');
+    setCheckResult(null);
+    setCheckErrorMsg(null);
+  };
+
+  const handleCheckLoginInfo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanId = checkIdentifierInput.trim().toLowerCase();
+    if (!cleanId) {
+      setCheckErrorMsg(
+        checkAuthTypeInput === 'gmail'
+          ? 'Vui lòng nhập Gmail cần kiểm tra.'
+          : 'Vui lòng nhập tên đăng nhập Roblox cần kiểm tra.'
+      );
+      return;
+    }
+    setCheckBusy(true);
+    setCheckErrorMsg(null);
+    setCheckResult(null);
+    try {
+      const res = await memberApiFetch('/api/admin/users/lookup', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          identifier: cleanId,
+          authType: checkAuthTypeInput,
+        }),
+      });
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        user?: {
+          identifier: string;
+          authType: AuthProviderType;
+          role: UserRole;
+          isOwner?: boolean;
+          banned?: boolean;
+          bannedAt?: string | null;
+          createdAt?: string;
+        };
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.user) {
+        throw new Error(data.error || 'Không tìm thấy tài khoản trong hệ thống.');
+      }
+      setCheckResult(data.user);
+    } catch (err) {
+      setCheckErrorMsg(
+        err instanceof Error ? err.message : 'Lỗi kiểm tra thông tin đăng nhập.'
+      );
+    } finally {
+      setCheckBusy(false);
+    }
   };
 
   const handleLookupResetAccount = async (e: React.FormEvent) => {
@@ -587,14 +662,24 @@ export function MembersView({
         </div>
 
         {canResetAccounts && (
-          <button
-            type="button"
-            onClick={openResetModal}
-            className="inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center gap-2 rounded-xl border border-amber-400/70 bg-amber-400/15 px-4 py-2.5 text-xs font-bold text-amber-200 hover:bg-amber-400/25 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-sm"
-          >
-            <KeyRound className="h-4 w-4 text-amber-300 shrink-0" />
-            <span>Reset Tài Khoản</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={openResetModal}
+              className="inline-flex min-h-[44px] flex-1 sm:flex-initial items-center justify-center gap-2 rounded-xl border border-amber-400/70 bg-amber-400/15 px-4 py-2.5 text-xs font-bold text-amber-200 hover:bg-amber-400/25 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-sm"
+            >
+              <KeyRound className="h-4 w-4 text-amber-300 shrink-0" />
+              <span>Reset Tài Khoản</span>
+            </button>
+            <button
+              type="button"
+              onClick={openCheckModal}
+              className="inline-flex min-h-[44px] flex-1 sm:flex-initial items-center justify-center gap-2 rounded-xl border border-cyan-400/70 bg-cyan-500/15 px-4 py-2.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-sm"
+            >
+              <Search className="h-4 w-4 text-cyan-300 shrink-0" />
+              <span>Check Thông Tin Đăng Nhập</span>
+            </button>
+          </div>
         )}
       </div>
 
@@ -1362,6 +1447,205 @@ export function MembersView({
                     </div>
                   </form>
                 )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      {/* Check Login Info Modal (Owner & Admin only) */}
+      {canResetAccounts && checkModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3.5 sm:p-4 backdrop-blur-sm">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-cyan-400/40 bg-[#0b1628] p-4 sm:p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between gap-3 border-b border-slate-800 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-400/50 bg-cyan-500/15 text-cyan-300">
+                  <Search className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-base font-bold text-white">
+                    Check Thông Tin Đăng Nhập
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Tra cứu tài khoản Gmail hoặc Roblox trong hệ thống
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Đóng"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {checkErrorMsg && (
+              <div className="mb-4 rounded-xl border border-red-500/50 bg-red-950/50 px-3.5 py-2.5 text-xs text-red-200">
+                {checkErrorMsg}
+              </div>
+            )}
+
+            <form onSubmit={handleCheckLoginInfo} className="space-y-4">
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-200">
+                  Chọn loại tài khoản
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCheckAuthTypeInput('gmail');
+                      setCheckResult(null);
+                      setCheckErrorMsg(null);
+                    }}
+                    className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                      checkAuthTypeInput === 'gmail'
+                        ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                        : 'border-slate-700 bg-[#071222] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Mail className="h-4 w-4" />
+                    <span>Gmail</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCheckAuthTypeInput('roblox');
+                      setCheckResult(null);
+                      setCheckErrorMsg(null);
+                    }}
+                    className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                      checkAuthTypeInput === 'roblox'
+                        ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                        : 'border-slate-700 bg-[#071222] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Gamepad2 className="h-4 w-4" />
+                    <span>Roblox</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="check-login-identifier"
+                  className="mb-1.5 block text-xs font-semibold text-slate-200"
+                >
+                  {checkAuthTypeInput === 'gmail'
+                    ? 'Nhập địa chỉ Gmail đăng nhập'
+                    : 'Nhập tên đăng nhập Roblox'}
+                </label>
+                <input
+                  id="check-login-identifier"
+                  type="text"
+                  autoFocus
+                  value={checkIdentifierInput}
+                  onChange={(e) => setCheckIdentifierInput(e.target.value)}
+                  placeholder={
+                    checkAuthTypeInput === 'gmail'
+                      ? 'VD: player@gmail.com'
+                      : 'VD: ten_tai_khoan_roblox'
+                  }
+                  className="w-full rounded-xl border border-slate-700 bg-[#071222] px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-3">
+                <DeclineButton
+                  label="Đóng"
+                  onClick={() => setCheckModalOpen(false)}
+                  className="px-4 py-2 text-xs"
+                />
+                <ConfirmButton
+                  type="submit"
+                  label="Kiểm Tra"
+                  state={checkBusy ? 'loading' : 'idle'}
+                  className="px-5 py-2 text-xs"
+                />
+              </div>
+            </form>
+
+            {checkResult && (
+              <div className="mt-5 space-y-3 rounded-xl border border-cyan-500/40 bg-[#071222] p-4 text-xs">
+                <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                  <span className="font-bold text-cyan-300">Thông Tin Tài Khoản</span>
+                  <span
+                    className={`font-semibold ${
+                      checkResult.banned ? 'text-rose-300' : 'text-emerald-300'
+                    }`}
+                  >
+                    {checkResult.banned ? 'Đã bị cấm (Ban)' : 'Đang hoạt động'}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Tên đăng nhập:</span>
+                  <span className="font-mono font-bold text-white break-all text-right">
+                    {checkResult.identifier}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Loại đăng nhập:</span>
+                  <span className="font-semibold text-slate-200">
+                    {checkResult.authType === 'gmail' ? 'Gmail' : 'Roblox'}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Vai trò:</span>
+                  <span className="font-semibold text-amber-300">
+                    {checkResult.isOwner
+                      ? 'Chủ sở hữu (Owner)'
+                      : roleLabels[checkResult.role] || 'Thành viên'}
+                  </span>
+                </div>
+
+                {checkResult.createdAt && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-400">Ngày tạo:</span>
+                    <span className="text-slate-200 tabular-nums">
+                      {new Date(checkResult.createdAt).toLocaleString('vi-VN')}
+                    </span>
+                  </div>
+                )}
+
+                <div className="rounded-lg border border-slate-800 bg-[#0b1628] p-3 text-slate-300 leading-relaxed">
+                  <div className="font-semibold text-slate-200 mb-0.5">
+                    Mật khẩu đăng nhập:
+                  </div>
+                  <div>
+                    Được bảo vệ bằng mã hóa một chiều (<code className="text-cyan-300">scrypt</code>), hệ thống không lưu và không hiển thị mật khẩu gốc.
+                  </div>
+                </div>
+
+                <div className="pt-1 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = checkResult;
+                      setCheckModalOpen(false);
+                      openResetModal();
+                      setResetAuthTypeInput(target.authType);
+                      setResetIdentifierInput(target.identifier);
+                      setResetLookupTarget({
+                        identifier: target.identifier,
+                        authType: target.authType,
+                        role: target.role,
+                        isOwner: target.isOwner,
+                        banned: target.banned,
+                      });
+                      setResetRecipientEmail(
+                        target.authType === 'gmail' ? target.identifier : ''
+                      );
+                    }}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-400/15 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-400/25 cursor-pointer"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    <span>Đặt lại mật khẩu mới</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
