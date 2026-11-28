@@ -44,6 +44,12 @@ export interface AuthUser {
   role: UserRole;
 }
 
+export interface UserProfile {
+  displayName: string;
+  avatarUrl: string;
+  linhThach: number;
+}
+
 export type AppPage =
   | 'announcement'
   | 'codes'
@@ -53,6 +59,7 @@ export type AppPage =
   | 'auth'
   | 'admin'
   | 'members'
+  | 'profile'
   | 'reset-password';
 
 export interface WebReview {

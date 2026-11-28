@@ -11,6 +11,7 @@ import type {
   AuthUser,
   GiftCodeRow,
   PortalState,
+  UserProfile,
   UserRole,
   WebReview,
 } from '../src/types.ts';
@@ -89,6 +90,7 @@ const NOTIFY_SUBSCRIBERS_FILE = path.resolve(DATA_DIR, 'notification-subscribers
 const TICKETS_LOG_FILE = path.resolve(DATA_DIR, 'submitted-tickets.json');
 const USED_RESET_NONCES_FILE = path.resolve(DATA_DIR, 'used-reset-nonces.json');
 const REVIEWS_FILE = path.resolve(DATA_DIR, 'reviews.json');
+const USER_PROFILES_FILE = path.resolve(DATA_DIR, 'user-profiles.json');
 
 const KV_KEY_STATE = 'bus:portal_state';
 const KV_KEY_USERS = 'bus:users';
@@ -97,6 +99,7 @@ const KV_KEY_TICKETS = 'bus:submitted_tickets';
 const KV_KEY_SIGNING_KEY = 'bus:session_signing_key';
 const KV_KEY_USED_RESET_NONCES = 'bus:used_reset_nonces';
 const KV_KEY_REVIEWS = 'bus:web_reviews';
+const KV_KEY_PROFILES = 'bus:user_profiles';
 
 const SESSION_COOKIE_NAME = 'bus_session';
 // 400 days browser max cookie lifetime (renewed on every visit/status check so users stay signed in)
@@ -1694,6 +1697,111 @@ async function writeReviewsAsync(items: WebReview[]): Promise<void> {
   }
 }
 
+interface StoredUserProfileRecord extends UserProfile {
+  key: string;
+  updatedAt: string;
+}
+
+const MAX_AVATAR_DATA_URL_LENGTH = 280_000;
+const SAFE_AVATAR_DATA_URL_REGEX =
+  /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
+function sanitizeProfileDisplayName(raw: string): string {
+  return raw.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 40);
+}
+
+function isValidAvatarDataUrl(value: string): boolean {
+  if (value === '') return true;
+  if (value.length > MAX_AVATAR_DATA_URL_LENGTH) return false;
+  return SAFE_AVATAR_DATA_URL_REGEX.test(value);
+}
+
+function parseUserProfilesMap(parsed: unknown): Record<string, StoredUserProfileRecord> {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const result: Record<string, StoredUserProfileRecord> = {};
+  for (const [k, rawVal] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) continue;
+    const obj = rawVal as Record<string, unknown>;
+    const displayName =
+      typeof obj.displayName === 'string' ? sanitizeProfileDisplayName(obj.displayName) : '';
+    const avatarUrl =
+      typeof obj.avatarUrl === 'string' && isValidAvatarDataUrl(obj.avatarUrl)
+        ? obj.avatarUrl
+        : '';
+    const linhThach =
+      typeof obj.linhThach === 'number' && Number.isFinite(obj.linhThach) && obj.linhThach >= 0
+        ? Math.floor(obj.linhThach)
+        : 0;
+    result[k] = {
+      key: k,
+      displayName,
+      avatarUrl,
+      linhThach,
+      updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : new Date().toISOString(),
+    };
+  }
+  return result;
+}
+
+async function readUserProfilesMapAsync(): Promise<Record<string, StoredUserProfileRecord>> {
+  if (getRemoteKvConfig()) {
+    const raw = await kvGetRaw(KV_KEY_PROFILES);
+    if (raw) {
+      try {
+        return parseUserProfilesMap(JSON.parse(raw));
+      } catch {
+        return {};
+      }
+    }
+  }
+  if (!fs.existsSync(USER_PROFILES_FILE)) return {};
+  try {
+    return parseUserProfilesMap(JSON.parse(fs.readFileSync(USER_PROFILES_FILE, 'utf-8')));
+  } catch {
+    return {};
+  }
+}
+
+async function writeUserProfilesMapAsync(
+  map: Record<string, StoredUserProfileRecord>
+): Promise<void> {
+  if (getRemoteKvConfig()) {
+    const ok = await kvSetRaw(KV_KEY_PROFILES, JSON.stringify(map));
+    if (!ok) {
+      throw new Error('Không thể lưu hồ sơ người dùng lên cơ sở dữ liệu KV.');
+    }
+  }
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(USER_PROFILES_FILE, JSON.stringify(map, null, 2), 'utf-8');
+  } catch (err) {
+    if (!getRemoteKvConfig()) {
+      throw err;
+    }
+  }
+}
+
+async function getUserProfileAsync(
+  authType: AuthProviderType,
+  identifier: string
+): Promise<UserProfile> {
+  const key = `${authType}:${identifier.trim().toLowerCase()}`;
+  const map = await readUserProfilesMapAsync();
+  const found = map[key];
+  if (!found) {
+    return {
+      displayName: '',
+      avatarUrl: '',
+      linhThach: 0,
+    };
+  }
+  return {
+    displayName: found.displayName,
+    avatarUrl: found.avatarUrl,
+    linhThach: found.linhThach,
+  };
+}
+
 async function notifySubscribedGmails(subject: string, textBody: string): Promise<void> {
   const subs = await readNotificationSubscribersAsync();
   const emails = subs
@@ -2851,6 +2959,88 @@ export function createApiApp(): express.Express {
       }
 
       res.json({ ok: true });
+    })
+  );
+
+  app.get(
+    '/api/auth/profile',
+    asyncRoute(async (req, res) => {
+      const user = extractAuthUser(req);
+      if (!user) {
+        sendUnauthorizedError(req, res, 'Vui lòng đăng nhập để xem hồ sơ tài khoản.');
+        return;
+      }
+      const profile = await getUserProfileAsync(user.authType, user.identifier);
+      res.json({ ok: true, profile });
+    })
+  );
+
+  app.put(
+    '/api/auth/profile',
+    asyncRoute(async (req, res) => {
+      if (!hasValidCookieCsrf(req)) {
+        res.status(403).json({ error: 'Yêu cầu bị từ chối do thiếu xác thực nguồn gốc.' });
+        return;
+      }
+      const user = extractAuthUser(req);
+      if (!user) {
+        sendUnauthorizedError(req, res, 'Vui lòng đăng nhập để cập nhật hồ sơ.');
+        return;
+      }
+
+      const key = `${user.authType}:${user.identifier}`;
+      const map = await readUserProfilesMapAsync();
+      const existing = map[key] || {
+        key,
+        displayName: '',
+        avatarUrl: '',
+        linhThach: 0,
+        updatedAt: new Date().toISOString(),
+      };
+
+      let nextDisplayName = existing.displayName;
+      if (req.body && Object.prototype.hasOwnProperty.call(req.body, 'displayName')) {
+        if (typeof req.body.displayName !== 'string') {
+          res.status(400).json({ error: 'Tên tùy chỉnh không hợp lệ.' });
+          return;
+        }
+        nextDisplayName = sanitizeProfileDisplayName(req.body.displayName);
+      }
+
+      let nextAvatarUrl = existing.avatarUrl;
+      if (req.body && Object.prototype.hasOwnProperty.call(req.body, 'avatarUrl')) {
+        if (typeof req.body.avatarUrl !== 'string') {
+          res.status(400).json({ error: 'Ảnh đại diện không hợp lệ.' });
+          return;
+        }
+        const trimmedAvatar = req.body.avatarUrl.trim();
+        if (!isValidAvatarDataUrl(trimmedAvatar)) {
+          res.status(400).json({
+            error: 'Định dạng ảnh đại diện không hợp lệ hoặc vượt quá dung lượng cho phép.',
+          });
+          return;
+        }
+        nextAvatarUrl = trimmedAvatar;
+      }
+
+      const updated: StoredUserProfileRecord = {
+        key,
+        displayName: nextDisplayName,
+        avatarUrl: nextAvatarUrl,
+        linhThach: existing.linhThach,
+        updatedAt: new Date().toISOString(),
+      };
+      map[key] = updated;
+      await writeUserProfilesMapAsync(map);
+
+      res.json({
+        ok: true,
+        profile: {
+          displayName: updated.displayName,
+          avatarUrl: updated.avatarUrl,
+          linhThach: updated.linhThach,
+        },
+      });
     })
   );
 

@@ -6,15 +6,17 @@ import {
   Heart,
   LifeBuoy,
   Loader2,
+  Menu,
   Star,
   Users,
 } from 'lucide-react';
-import { AccountMenu, type SavedAccountSession } from './components/AccountMenu.tsx';
+import { type SavedAccountSession } from './components/AccountMenu.tsx';
 import { AnnouncementView } from './components/AnnouncementView.tsx';
 import { AuthView } from './components/AuthView.tsx';
 import { CodesView } from './components/CodesView.tsx';
 import { DonateView } from './components/DonateView.tsx';
 import { MembersView } from './components/MembersView.tsx';
+import { ProfileView } from './components/ProfileView.tsx';
 import { ResetPasswordView } from './components/ResetPasswordView.tsx';
 import { ReviewsView } from './components/ReviewsView.tsx';
 import { SupportView, type SupportSubmitPayload } from './components/SupportView.tsx';
@@ -26,6 +28,7 @@ import type {
   MaintenanceConfig,
   PortalState,
   UpdateAnnouncement,
+  UserProfile,
 } from './types.ts';
 
 const ACTIVE_TOKEN_STORAGE_KEY = 'bus_active_session_token_v1';
@@ -112,6 +115,7 @@ function writeStoredSessions(sessions: SavedAccountSession[]): void {
 function readPageFromHash(): AppPage {
   if (typeof window === 'undefined') return 'announcement';
   if (window.location.hash.startsWith('#/reset-password')) return 'reset-password';
+  if (window.location.hash === '#/profile') return 'profile';
   if (window.location.hash === '#/support') return 'support';
   if (window.location.hash === '#/donate') return 'donate';
   if (window.location.hash === '#/reviews') return 'reviews';
@@ -141,6 +145,38 @@ export default function App() {
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
   const [notifyBusy, setNotifyBusy] = useState(false);
   const [notifyNotice, setNotifyNotice] = useState<string | null>(null);
+
+  const [userProfile, setUserProfile] = useState<UserProfile>({
+    displayName: '',
+    avatarUrl: '',
+    linhThach: 0,
+  });
+  const [profileLoading, setProfileLoading] = useState(false);
+
+  const fetchUserProfile = useCallback(
+    async (tokenOverride?: string | null) => {
+      const activeToken = tokenOverride !== undefined ? tokenOverride : authToken;
+      if (!activeToken) {
+        setUserProfile({ displayName: '', avatarUrl: '', linhThach: 0 });
+        return;
+      }
+      setProfileLoading(true);
+      try {
+        const res = await apiFetch('/api/auth/profile', {
+          headers: { Authorization: `Bearer ${activeToken}` },
+        });
+        const data = await readJsonSafe<{ ok?: boolean; profile?: UserProfile }>(res);
+        if (res.ok && data?.profile) {
+          setUserProfile(data.profile);
+        }
+      } catch {
+        // Ignore transient profile fetch failure
+      } finally {
+        setProfileLoading(false);
+      }
+    },
+    [authToken]
+  );
 
   const isOwner =
     currentUser?.identifier?.toLowerCase() === 'battleultraseasupport@gmail.com' ||
@@ -244,6 +280,7 @@ export default function App() {
           await Promise.all([
             fetchState(data.token),
             fetchNotifyPreference(data.token),
+            fetchUserProfile(data.token),
           ]);
           return;
         } else if (active && data && !data.user && candidateToken) {
@@ -354,7 +391,9 @@ export default function App() {
 
   const navigateTo = (target: AppPage) => {
     setPage(target);
-    if (target === 'support') {
+    if (target === 'profile') {
+      window.location.hash = '#/profile';
+    } else if (target === 'support') {
       window.location.hash = '#/support';
     } else if (target === 'donate') {
       window.location.hash = '#/donate';
@@ -413,7 +452,11 @@ export default function App() {
     const returnTarget = pendingAuthReturnPage;
     setPendingAuthReturnPage(null);
     setNotifyNotice(null);
-    await Promise.all([fetchState(session.token), fetchNotifyPreference(session.token)]);
+    await Promise.all([
+      fetchState(session.token),
+      fetchNotifyPreference(session.token),
+      fetchUserProfile(session.token),
+    ]);
     navigateTo(
       returnTarget ??
         (page === 'support'
@@ -424,6 +467,8 @@ export default function App() {
           ? 'reviews'
           : page === 'codes'
           ? 'codes'
+          : page === 'profile'
+          ? 'profile'
           : 'announcement')
     );
   };
@@ -462,6 +507,7 @@ export default function App() {
     await Promise.all([
       fetchState(activeSession.token),
       fetchNotifyPreference(activeSession.token),
+      fetchUserProfile(activeSession.token),
     ]);
   };
 
@@ -475,11 +521,13 @@ export default function App() {
     writeStoredSessions([]);
     setAuthToken(null);
     setCurrentUser(null);
+    setUserProfile({ displayName: '', avatarUrl: '', linhThach: 0 });
     setSavedSessions([]);
     setAddAccountMode(null);
     setNotificationsEnabled(false);
     setNotifyNotice(null);
     await fetchState(null);
+    navigateTo('announcement');
   };
 
   const handleToggleNotifications = async () => {
@@ -927,6 +975,8 @@ export default function App() {
                 ? 'Code Mới'
                 : page === 'members'
                 ? 'Thành Viên'
+                : page === 'profile'
+                ? 'Hồ Sơ'
                 : 'Thông Báo'}
             </span>
           </div>
@@ -997,7 +1047,11 @@ export default function App() {
 
           {/* Desktop Zone 2: Single active page title */}
           <div className="hidden md:flex items-center justify-center text-sm font-semibold">
-            {page === 'support' ? (
+            {page === 'profile' ? (
+              <span className="text-white underline underline-offset-8 decoration-amber-400 whitespace-nowrap shrink-0">
+                Hồ Sơ Cá Nhân
+              </span>
+            ) : page === 'support' ? (
               <span className="text-white underline underline-offset-8 decoration-amber-400 whitespace-nowrap shrink-0">
                 Hỗ Trợ Roblox
               </span>
@@ -1024,7 +1078,7 @@ export default function App() {
             )}
           </div>
 
-          {/* Zone 3: Account Menu & Desktop Brand wordmark */}
+          {/* Zone 3: 3-line Menu Button & Desktop Brand wordmark */}
           <div className="flex items-center gap-3 shrink-0">
             <a
               href="#/"
@@ -1038,14 +1092,18 @@ export default function App() {
             </a>
 
             {authToken && (
-              <AccountMenu
-                currentUser={currentUser}
-                authToken={authToken}
-                savedSessions={savedSessions}
-                onSwitchSession={handleSwitchSession}
-                onOpenAuthGate={(mode) => setAddAccountMode(mode)}
-                onLogout={handleLogout}
-              />
+              <button
+                type="button"
+                onClick={() => navigateTo(page === 'profile' ? 'announcement' : 'profile')}
+                aria-label="Mở menu hồ sơ tài khoản"
+                className={`inline-flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-xl border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                  page === 'profile'
+                    ? 'border-amber-400/80 bg-amber-400/20 text-amber-300 shadow-md'
+                    : 'border-slate-600 bg-[#0d1e36] text-slate-100 hover:border-amber-400/60 hover:text-amber-200'
+                }`}
+              >
+                <Menu className="h-5 w-5" />
+              </button>
             )}
           </div>
         </div>
@@ -1068,6 +1126,19 @@ export default function App() {
               Thử lại
             </button>
           </div>
+        ) : page === 'profile' && currentUser ? (
+          <ProfileView
+            currentUser={currentUser}
+            authToken={authToken || ''}
+            profile={userProfile}
+            profileLoading={profileLoading}
+            savedSessions={savedSessions}
+            onProfileUpdated={(updated) => setUserProfile(updated)}
+            onSwitchSession={handleSwitchSession}
+            onOpenAuthGate={(mode) => setAddAccountMode(mode)}
+            onLogout={handleLogout}
+            onBack={() => navigateTo('announcement')}
+          />
         ) : page === 'support' ? (
           <SupportView
             isAdmin={isAdmin}
