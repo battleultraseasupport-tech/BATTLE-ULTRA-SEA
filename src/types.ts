@@ -17,6 +17,7 @@ export interface MaintenanceConfig {
 
 export interface SupportConfig {
   recipientEmail?: string;
+  additionalRecipientEmails?: string[];
   categories: string[];
   nextTicketNumber: number;
 }

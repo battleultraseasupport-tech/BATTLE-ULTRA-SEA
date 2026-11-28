@@ -21,6 +21,9 @@
   },
   "support": {
     "recipientEmail": "battleultraseasupport@gmail.com",
+    "additionalRecipientEmails": [
+      "pkiet4515@gmail.com"
+    ],
     "categories": [
       "Tố cáo tài khoản hack",
       "Báo lỗi trong game",

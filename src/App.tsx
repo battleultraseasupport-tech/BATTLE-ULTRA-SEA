@@ -667,6 +667,7 @@ export default function App() {
 
   const handleUpdateSupportConfig = async (next: {
     recipientEmail?: string;
+    additionalRecipientEmails?: string[];
     categories?: string[];
   }) => {
     const res = await fetchWithSessionRetry('/api/support/config', next);

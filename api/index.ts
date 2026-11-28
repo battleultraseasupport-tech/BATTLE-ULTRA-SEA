@@ -118,6 +118,36 @@ const OWNER_ROBLOX_USERNAMES = new Set(
 );
 const DEFAULT_SMTP_USER = 'battleultraseasupport@gmail.com';
 const OTP_SENDER_EMAIL = (process.env.SMTP_FROM || DEFAULT_SMTP_USER).trim();
+const DEFAULT_SUPPORT_ADDITIONAL_EMAILS = ['pkiet4515@gmail.com'];
+const SUPPORT_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function parseSupportEmailList(value: string | string[] | undefined | null): string[] {
+  const items = Array.isArray(value)
+    ? value
+    : typeof value === 'string'
+      ? value.split(/[,;\n]+/)
+      : [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const rawItem of items) {
+    if (typeof rawItem !== 'string') continue;
+    const trimmed = rawItem.trim().toLowerCase().slice(0, 160);
+    if (!trimmed || !SUPPORT_EMAIL_REGEX.test(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+function resolveSupportNotificationRecipients(support: {
+  recipientEmail?: string;
+  additionalRecipientEmails?: string[];
+}): string[] {
+  const primaryList = parseSupportEmailList(support.recipientEmail || DEFAULT_OWNER_EMAIL);
+  const primary = primaryList.length > 0 ? primaryList : [DEFAULT_OWNER_EMAIL];
+  const additional = parseSupportEmailList(support.additionalRecipientEmails);
+  return parseSupportEmailList([...primary, ...additional]);
+}
 const OTP_TTL_MS = 10 * 60 * 1000;
 
 function loadLocalSigningKey(): Buffer | null {
@@ -317,6 +347,7 @@ const DEFAULT_STATE: PortalState = {
   },
   support: {
     recipientEmail: 'battleultraseasupport@gmail.com',
+    additionalRecipientEmails: [...DEFAULT_SUPPORT_ADDITIONAL_EMAILS],
     categories: DEFAULT_CATEGORIES,
     nextTicketNumber: 0,
   },
@@ -341,6 +372,7 @@ interface SubmittedTicketRecord {
   idRoblox: string;
   senderEmail: string;
   recipientEmail: string;
+  recipientEmails?: string[];
   supportType: string;
   description: string;
   submittedAt: string;
@@ -1028,17 +1060,26 @@ function normalizePortalState(parsed: Partial<PortalState> | null | undefined): 
   const rawCategories = Array.isArray(parsed.support?.categories)
     ? parsed.support.categories
     : DEFAULT_CATEGORIES;
+  const normalizedPrimaryEmail =
+    typeof parsed.support?.recipientEmail === 'string' &&
+    parsed.support.recipientEmail.trim()
+      ? parsed.support.recipientEmail.trim()
+      : DEFAULT_STATE.support.recipientEmail;
+  const primarySet = new Set(parseSupportEmailList(normalizedPrimaryEmail));
+  const rawAdditionalEmails = Array.isArray(parsed.support?.additionalRecipientEmails)
+    ? parsed.support.additionalRecipientEmails
+    : DEFAULT_SUPPORT_ADDITIONAL_EMAILS;
+  const normalizedAdditionalEmails = parseSupportEmailList(rawAdditionalEmails).filter(
+    (email) => !primarySet.has(email)
+  );
   return {
     announcement: { ...DEFAULT_STATE.announcement, ...(parsed.announcement || {}) },
     maintenance: { ...DEFAULT_STATE.maintenance, ...(parsed.maintenance || {}) },
     support: {
       ...DEFAULT_STATE.support,
       ...(parsed.support || {}),
-      recipientEmail:
-        typeof parsed.support?.recipientEmail === 'string' &&
-        parsed.support.recipientEmail.trim()
-          ? parsed.support.recipientEmail.trim()
-          : DEFAULT_STATE.support.recipientEmail,
+      recipientEmail: normalizedPrimaryEmail,
+      additionalRecipientEmails: normalizedAdditionalEmails,
       categories: ensureLoginIssueCategory(rawCategories),
     },
     codes: normalizeCodeRows(parsed.codes),
@@ -1225,9 +1266,15 @@ async function trySendEmailViaSmtp(record: SubmittedTicketRecord): Promise<boole
     `================================================`,
   ].join('\n');
 
+  const recipients = resolveSupportNotificationRecipients({
+    recipientEmail: record.recipientEmail,
+    additionalRecipientEmails: record.recipientEmails,
+  });
+  const toRecipients = recipients.length > 0 ? recipients : [DEFAULT_OWNER_EMAIL];
+
   return sendMailWithPortFallback({
     from: `"${record.ticketCode}" <${smtpUser}>`,
-    to: record.recipientEmail,
+    to: toRecipients,
     replyTo: `"${record.ticketCode}" <${record.senderEmail}>`,
     subject: `${record.ticketCode} - ${record.supportType}`,
     text: textBody,
@@ -1310,11 +1357,13 @@ async function trySendUserSupportConfirmationEmail(
   </p>
 </div>`.trim();
 
+  const primaryReplyTo = parseSupportEmailList(record.recipientEmail)[0] || smtpUser;
+
   return sendMailWithPortFallback({
     from: `"${record.ticketCode}" <${smtpUser}>`,
     sender: smtpUser,
     to: record.senderEmail,
-    replyTo: record.recipientEmail || smtpUser,
+    replyTo: primaryReplyTo,
     subject: `${record.ticketCode} - Xác nhận tiếp nhận hỗ trợ BATTLE ULTRA SEA`,
     text: textBody,
     html: htmlBody,
@@ -2974,16 +3023,36 @@ export function createApiApp(): express.Express {
     requireAdminRole,
     asyncRoute(async (req, res) => {
       const state = await ensureStoreAsync();
-      const { recipientEmail, categories } = req.body ?? {};
+      const { recipientEmail, additionalRecipientEmails, categories } = req.body ?? {};
 
       if (typeof recipientEmail === 'string') {
         const trimmedEmail = recipientEmail.trim();
-        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-        if (!emailRegex.test(trimmedEmail)) {
+        if (!SUPPORT_EMAIL_REGEX.test(trimmedEmail)) {
           res.status(400).json({ error: 'Địa chỉ Gmail không hợp lệ.' });
           return;
         }
         state.support.recipientEmail = trimmedEmail.slice(0, 160);
+      }
+
+      if (Array.isArray(additionalRecipientEmails)) {
+        const cleanedAdditional: string[] = [];
+        for (const item of additionalRecipientEmails) {
+          if (typeof item !== 'string') {
+            res.status(400).json({ error: 'Danh sách Gmail nhận thông báo phụ không hợp lệ.' });
+            return;
+          }
+          const trimmedItem = item.trim().toLowerCase();
+          if (!trimmedItem) continue;
+          if (!SUPPORT_EMAIL_REGEX.test(trimmedItem) || trimmedItem.length > 160) {
+            res.status(400).json({ error: 'Địa chỉ Gmail nhận thông báo phụ không hợp lệ.' });
+            return;
+          }
+          cleanedAdditional.push(trimmedItem);
+        }
+        const primarySet = new Set(parseSupportEmailList(state.support.recipientEmail));
+        state.support.additionalRecipientEmails = parseSupportEmailList(cleanedAdditional)
+          .filter((email) => !primarySet.has(email))
+          .slice(0, 10);
       }
 
       if (Array.isArray(categories)) {
@@ -3305,12 +3374,16 @@ export function createApiApp(): express.Express {
       state.support.nextTicketNumber = ticketNumber + 1;
       await saveStoreAsync(state);
 
+      const supportRecipients = resolveSupportNotificationRecipients(state.support);
+      const primaryRecipient = supportRecipients[0] || DEFAULT_OWNER_EMAIL;
+
       const record: SubmittedTicketRecord = {
         ticketCode,
         displayNameRoblox: `${cleanName.slice(0, 120)} Roblox`,
         idRoblox: `${cleanId.slice(0, 80)} Roblox`,
         senderEmail: cleanEmail.slice(0, 160),
-        recipientEmail: state.support.recipientEmail || 'battleultraseasupport@gmail.com',
+        recipientEmail: primaryRecipient,
+        recipientEmails: supportRecipients,
         supportType: finalSupportType,
         description: finalDescription,
         submittedAt: new Date().toLocaleString('vi-VN'),

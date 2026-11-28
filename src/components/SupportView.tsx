@@ -36,6 +36,7 @@ interface SupportViewProps {
   supportConfig: SupportConfig;
   onUpdateSupportConfig: (next: {
     recipientEmail?: string;
+    additionalRecipientEmails?: string[];
     categories?: string[];
   }) => Promise<void>;
   onSubmitSupport: (payload: SupportSubmitPayload) => Promise<{
@@ -101,9 +102,13 @@ export function SupportView({
     }
   }, [userRobloxName]);
 
-  // Editable recipient Gmail
+  // Editable recipient Gmail & additional notification Gmails
   const [editingEmail, setEditingEmail] = useState(false);
   const [draftEmail, setDraftEmail] = useState(supportConfig.recipientEmail || '');
+  const [draftAdditionalEmails, setDraftAdditionalEmails] = useState<string[]>(
+    supportConfig.additionalRecipientEmails || []
+  );
+  const [newAdditionalEmailInput, setNewAdditionalEmailInput] = useState('');
   const [savingEmail, setSavingEmail] = useState(false);
 
   // Editable custom support categories
@@ -115,8 +120,10 @@ export function SupportView({
   useEffect(() => {
     if (!editingEmail) {
       setDraftEmail(supportConfig.recipientEmail || '');
+      setDraftAdditionalEmails(supportConfig.additionalRecipientEmails || []);
+      setNewAdditionalEmailInput('');
     }
-  }, [supportConfig.recipientEmail, editingEmail]);
+  }, [supportConfig.recipientEmail, supportConfig.additionalRecipientEmails, editingEmail]);
 
   useEffect(() => {
     if (!editingCategories) {
@@ -138,16 +145,57 @@ export function SupportView({
     };
   }, []);
 
+  const handleAddDraftAdditionalEmail = () => {
+    const trimmed = newAdditionalEmailInput.trim().toLowerCase();
+    if (!trimmed) return;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      setErrorMsg('Địa chỉ Gmail nhận thông báo phụ không hợp lệ.');
+      return;
+    }
+    const primary = draftEmail.trim().toLowerCase();
+    if (trimmed === primary) {
+      setErrorMsg('Gmail này đã là Gmail nhận hỗ trợ chính.');
+      return;
+    }
+    if (!draftAdditionalEmails.some((item) => item.toLowerCase() === trimmed)) {
+      setDraftAdditionalEmails((prev) => [...prev, trimmed]);
+    }
+    setNewAdditionalEmailInput('');
+    setErrorMsg(null);
+  };
+
   const handleSaveEmail = async () => {
     const trimmed = draftEmail.trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
       setErrorMsg('Địa chỉ Gmail nhận hỗ trợ không hợp lệ.');
       return;
     }
+    let nextAdditional = [...draftAdditionalEmails];
+    const pendingExtra = newAdditionalEmailInput.trim().toLowerCase();
+    if (pendingExtra) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(pendingExtra)) {
+        setErrorMsg('Địa chỉ Gmail nhận thông báo phụ không hợp lệ.');
+        return;
+      }
+      if (
+        pendingExtra !== trimmed.toLowerCase() &&
+        !nextAdditional.some((item) => item.toLowerCase() === pendingExtra)
+      ) {
+        nextAdditional.push(pendingExtra);
+      }
+    }
+    nextAdditional = nextAdditional.filter(
+      (item) => item.trim().toLowerCase() !== trimmed.toLowerCase()
+    );
+
     setSavingEmail(true);
     setErrorMsg(null);
     try {
-      await onUpdateSupportConfig({ recipientEmail: trimmed });
+      await onUpdateSupportConfig({
+        recipientEmail: trimmed,
+        additionalRecipientEmails: nextAdditional,
+      });
+      setNewAdditionalEmailInput('');
       setEditingEmail(false);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Lỗi cập nhật Gmail.');
@@ -420,33 +468,117 @@ export function SupportView({
           </div>
 
           {!editingEmail ? (
-            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-3">
-              <span className="min-w-0 truncate font-mono text-xs sm:text-sm font-semibold text-white">
-                {supportConfig.recipientEmail || 'battleultraseasupport@gmail.com'}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setDraftEmail(
-                    supportConfig.recipientEmail || 'battleultraseasupport@gmail.com'
-                  );
-                  setEditingEmail(true);
-                }}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-600 bg-[#071222] px-3 py-1.5 text-xs font-semibold text-amber-300 hover:border-amber-400/60 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-                <span>Edit Gmail</span>
-              </button>
+            <div className="mt-2 flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 flex flex-wrap items-center gap-2">
+                  <span className="truncate font-mono text-xs sm:text-sm font-semibold text-white">
+                    {supportConfig.recipientEmail || 'battleultraseasupport@gmail.com'}
+                  </span>
+                  <span className="rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[11px] font-medium text-cyan-300">
+                    Chính
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftEmail(
+                      supportConfig.recipientEmail || 'battleultraseasupport@gmail.com'
+                    );
+                    setDraftAdditionalEmails(supportConfig.additionalRecipientEmails || []);
+                    setNewAdditionalEmailInput('');
+                    setEditingEmail(true);
+                  }}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-600 bg-[#071222] px-3 py-1.5 text-xs font-semibold text-amber-300 hover:border-amber-400/60 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>Edit Gmail</span>
+                </button>
+              </div>
+              {Array.isArray(supportConfig.additionalRecipientEmails) &&
+                supportConfig.additionalRecipientEmails.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-700/50">
+                    <span className="text-[11px] font-medium text-slate-400">
+                      Nhận thông báo thêm:
+                    </span>
+                    {supportConfig.additionalRecipientEmails.map((extraEmail) => (
+                      <span
+                        key={extraEmail}
+                        className="rounded-md border border-slate-600/70 bg-[#071222] px-2.5 py-1 font-mono text-xs text-slate-200"
+                      >
+                        {extraEmail}
+                      </span>
+                    ))}
+                  </div>
+                )}
             </div>
           ) : (
-            <div className="mt-2.5 flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5">
-              <input
-                type="email"
-                value={draftEmail}
-                onChange={(e) => setDraftEmail(e.target.value)}
-                placeholder="nhap-gmail@gmail.com"
-                className="min-w-0 w-full sm:flex-1 rounded-xl border border-slate-600 bg-[#071222] px-3.5 py-2.5 text-sm text-white focus:border-amber-400 focus:outline-none"
-              />
+            <div className="mt-2.5 space-y-3">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                  Gmail chính
+                </label>
+                <input
+                  type="email"
+                  value={draftEmail}
+                  onChange={(e) => setDraftEmail(e.target.value)}
+                  placeholder="nhap-gmail@gmail.com"
+                  className="min-w-0 w-full rounded-xl border border-slate-600 bg-[#071222] px-3.5 py-2.5 text-sm text-white focus:border-amber-400 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-[11px] font-medium text-slate-400">
+                  Gmail nhận thông báo thêm
+                </label>
+                {draftAdditionalEmails.length > 0 && (
+                  <div className="mb-2 flex flex-wrap gap-2">
+                    {draftAdditionalEmails.map((extraEmail) => (
+                      <span
+                        key={extraEmail}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-[#071222] px-2.5 py-1 font-mono text-xs text-slate-200"
+                      >
+                        <span>{extraEmail}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraftAdditionalEmails((prev) =>
+                              prev.filter((item) => item !== extraEmail)
+                            )
+                          }
+                          aria-label={`Xóa ${extraEmail}`}
+                          className="text-slate-400 hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="email"
+                    value={newAdditionalEmailInput}
+                    onChange={(e) => setNewAdditionalEmailInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddDraftAdditionalEmail();
+                      }
+                    }}
+                    placeholder="them-gmail-nhan-thong-bao@gmail.com"
+                    className="min-w-0 flex-1 rounded-xl border border-slate-600 bg-[#071222] px-3.5 py-2 text-sm text-white focus:border-amber-400 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddDraftAdditionalEmail}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-3.5 py-2 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/20 cursor-pointer shrink-0"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Thêm Gmail</span>
+                  </button>
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-2.5 sm:flex sm:items-center">
                 <ConfirmButton
                   label="Xác Nhận"
