@@ -243,8 +243,8 @@ export default function App() {
   const isManager = currentUser?.role === 'manager';
   const isTester = currentUser?.role === 'tester';
 
-  // Quản lý, admin, testor có thể thấy mục quản lý thành viên
-  const canViewMembers = isAdmin || isManager || isTester;
+  // Mọi thành viên đã đăng nhập đều có thể vào menu Thành viên (thành viên xem lịch sử giao dịch của mình, admin/owner quản lý & xem toàn bộ)
+  const canViewMembers = Boolean(currentUser);
 
   // Chỉ Chủ sở hữu (Owner) mới có quyền sửa vai trò (Admin và Quản lý không có quyền sửa vai trò)
   const canEditRoles = isOwner;
@@ -1164,7 +1164,7 @@ export default function App() {
               </span>
             ) : page === 'members' ? (
               <span className="text-white underline underline-offset-8 decoration-cyan-400 whitespace-nowrap shrink-0">
-                Quản Lý Thành Viên Hệ Thống
+                {isAdmin ? 'Quản Lý Thành Viên & Giao Dịch' : 'Lịch Sử Chuyển Linh Thạch'}
               </span>
             ) : (
               <span className="text-white underline underline-offset-8 decoration-amber-400 whitespace-nowrap shrink-0">

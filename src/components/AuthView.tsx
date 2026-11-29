@@ -818,14 +818,11 @@ export function AuthView({
         }}
       />
 
-      {onToggleGiftBoxArmed && (
-        <FloatingGiftBoxLogo
-          mode="auth"
-          armed={giftBoxArmed}
-          hasBottomNav={false}
-          onClick={onToggleGiftBoxArmed}
-        />
-      )}
+      <FloatingGiftBoxLogo
+        mode="auth"
+        armed={giftBoxArmed}
+        hasBottomNav={false}
+      />
     </div>
   );
 }

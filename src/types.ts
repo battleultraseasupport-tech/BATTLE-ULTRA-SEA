@@ -79,7 +79,19 @@ export interface WebReview {
   createdAt: string;
 }
 
+export interface LinhThachTransaction {
+  id: string;
+  senderIdentifier: string;
+  senderAuthType: AuthProviderType;
+  recipientIdentifier: string;
+  recipientAuthType: AuthProviderType;
+  amount: number;
+  amountExact: string;
+  createdAt: string;
+}
+
 export function formatTicketCode(ticketNumber: number): string {
   const safeNum = Math.max(0, Math.floor(ticketNumber));
   return `TICKET-${String(safeNum).padStart(7, '0')}`;
 }
+

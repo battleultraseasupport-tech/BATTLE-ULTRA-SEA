@@ -1,0 +1,26 @@
+{
+  "accountClaims": {
+    "roblox:testerroblox99": {
+      "accountKey": "roblox:testerroblox99",
+      "authType": "roblox",
+      "identifier": "testerroblox99",
+      "claimedAt": "2026-11-29T09:43:48.682Z"
+    }
+  },
+  "ipClaims": {
+    "127.0.0.1": {
+      "accountKey": "roblox:testerroblox99",
+      "authType": "roblox",
+      "identifier": "testerroblox99",
+      "claimedAt": "2026-11-29T09:43:48.682Z"
+    }
+  },
+  "deviceClaims": {
+    "dev_4c095310c32b618d99e33768242c5164": {
+      "accountKey": "roblox:testerroblox99",
+      "authType": "roblox",
+      "identifier": "testerroblox99",
+      "claimedAt": "2026-11-29T09:43:48.682Z"
+    }
+  }
+}

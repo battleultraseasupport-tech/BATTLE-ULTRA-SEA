@@ -338,7 +338,7 @@ export function ProfileView({
 
     if (!isBalanceUnlocked) {
       setGiftError(
-        'Số dư Linh Thạch của bạn đang bị khoá. Chỉ Owner hoặc Admin mới có quyền mở số dư cho bạn.'
+        'Số dư Linh Thạch của bạn đang bị khoá. Mở khóa xin vui lòng liên hệ support owner, admin trong discord.'
       );
       return;
     }
@@ -796,27 +796,32 @@ export function ProfileView({
                     />
                   </span>
                 ) : (
-                  <span
-                    title={`${formatLinhThachFull(currentBalanceState.amount)} Linh Thạch`}
-                    className="inline-flex items-center gap-1.5 font-mono tabular-nums text-lg sm:text-xl font-extrabold text-amber-400 drop-shadow-[0_0_8px_rgba(245,158,11,0.45)]"
-                  >
-                    <Lock className="h-4 w-4 text-amber-400 shrink-0" />
-                    <span>
-                      {formatLinhThachCompact(
-                        profile.linhThach ?? 0,
-                        profile.linhThachExact,
-                        false
-                      )}
+                  <div className="flex flex-col items-center gap-1.5">
+                    <span
+                      title={`${formatLinhThachFull(currentBalanceState.amount)} Linh Thạch`}
+                      className="inline-flex items-center gap-1.5 font-mono tabular-nums text-lg sm:text-xl font-extrabold text-amber-400 drop-shadow-[0_0_8px_rgba(245,158,11,0.45)]"
+                    >
+                      <Lock className="h-4 w-4 text-amber-400 shrink-0" />
+                      <span>
+                        {formatLinhThachCompact(
+                          profile.linhThach ?? 0,
+                          profile.linhThachExact,
+                          false
+                        )}
+                      </span>
+                      <img
+                        src={LINH_THACH_ICON_URL}
+                        alt="Linh Thạch"
+                        className="h-6 w-6 object-contain shrink-0 drop-shadow-[0_0_8px_rgba(245,158,11,0.6)]"
+                      />
+                      <span className="font-sans text-xs font-semibold text-amber-200/90">
+                        · Đang khoá
+                      </span>
                     </span>
-                    <img
-                      src={LINH_THACH_ICON_URL}
-                      alt="Linh Thạch"
-                      className="h-6 w-6 object-contain shrink-0 drop-shadow-[0_0_8px_rgba(245,158,11,0.6)]"
-                    />
-                    <span className="font-sans text-xs font-semibold text-amber-200/90">
-                      · Đang khoá
-                    </span>
-                  </span>
+                    <div className="rounded-xl border border-amber-500/40 bg-amber-950/35 px-3 py-1.5 text-xs font-medium text-amber-200">
+                      Mở khóa xin vui lòng liên hệ support owner, admin trong discord
+                    </div>
+                  </div>
                 )}
               </div>
             ) : (
@@ -940,14 +945,14 @@ export function ProfileView({
                 </button>
               )}
 
-              {/* Gift button visible for everyone */}
+              {/* Chuyển Linh Thạch button visible for everyone */}
               <button
                 type="button"
                 onClick={openGiftModal}
                 className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-cyan-400/70 bg-cyan-500/20 px-4 py-2 text-xs font-bold text-cyan-100 transition-colors hover:bg-cyan-500/30 whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
               >
-                <Gift className="h-4 w-4 text-cyan-300 shrink-0" />
-                <span>Gift</span>
+                <ArrowLeftRight className="h-4 w-4 text-cyan-300 shrink-0" />
+                <span>Chuyển Linh Thạch</span>
               </button>
             </div>
           </div>
@@ -1277,7 +1282,7 @@ export function ProfileView({
                 </div>
                 <div>
                   <h3 className="font-display text-base font-bold text-white">
-                    Gửi Gift Linh Thạch
+                    Chuyển Linh Thạch
                   </h3>
                   <p className="flex flex-wrap items-center gap-1 text-xs text-slate-400">
                     <span>Số dư hiện tại:</span>
@@ -1308,7 +1313,7 @@ export function ProfileView({
               <button
                 type="button"
                 onClick={() => setGiftModalOpen(false)}
-                aria-label="Đóng hộp thoại Gift"
+                aria-label="Đóng hộp thoại Chuyển Linh Thạch"
                 className="rounded-lg p-1 text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="h-5 w-5" />
@@ -1319,9 +1324,8 @@ export function ProfileView({
               <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-amber-500/50 bg-amber-950/40 px-3.5 py-3 text-xs leading-relaxed text-amber-200">
                 <Lock className="mt-0.5 h-4 w-4 text-amber-400 shrink-0" />
                 <span>
-                  Số dư Linh Thạch của tài khoản bạn hiện đang bị khoá. Chỉ{' '}
-                  <strong>Owner</strong> hoặc <strong>Admin</strong> mới có quyền mở khoá số dư
-                  cho bạn trong mục Thành viên trước khi gửi Gift.
+                  Số dư Linh Thạch của tài khoản bạn hiện đang bị khoá. Mở khóa xin vui lòng liên
+                  hệ support owner, admin trong discord.
                 </span>
               </div>
             )}

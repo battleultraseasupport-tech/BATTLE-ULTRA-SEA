@@ -5,6 +5,7 @@
     "salt": "1c45b1db8e71d0fef0aeb5ecd2f6da8d",
     "hash": "ad1d5c0191d93df8a61dfd675e5b5d95889757f823c3526a67b05023e72ec87ff5a00e364a051481ca6c84d6280534b8184660140b13030691aebc4469e9a9aa",
     "role": "admin",
+    "banned": false,
     "createdAt": "2026-11-25T12:02:51.586Z"
   }
 ]

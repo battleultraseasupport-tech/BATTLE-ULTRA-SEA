@@ -1,0 +1,18 @@
+{
+  "ipLocks": {
+    "127.0.0.1": {
+      "roblox": {
+        "accountKey": "roblox:testerroblox99",
+        "createdAt": "2026-11-29T09:43:40.675Z"
+      }
+    }
+  },
+  "deviceLocks": {
+    "dev_4c095310c32b618d99e33768242c5164": {
+      "roblox": {
+        "accountKey": "roblox:testerroblox99",
+        "createdAt": "2026-11-29T09:43:40.675Z"
+      }
+    }
+  }
+}

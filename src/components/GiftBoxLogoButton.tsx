@@ -1,7 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Loader2, Lock, X } from 'lucide-react';
 import { LINH_THACH_ICON_URL } from '../lib/linhThach.ts';
-import { ConfirmButton } from './TactileButtons.tsx';
 
 interface FloatingGiftBoxLogoProps {
   mode: 'auth' | 'claim';
@@ -12,7 +11,7 @@ interface FloatingGiftBoxLogoProps {
   notice?: { type: 'success' | 'error'; text: string } | null;
   hasBottomNav?: boolean;
   onDismissNotice?: () => void;
-  onClick: () => void;
+  onClick?: () => void;
 }
 
 export function GiftBoxEmblem({
@@ -77,17 +76,43 @@ export function FloatingGiftBoxLogo({
   onClick,
 }: FloatingGiftBoxLogoProps) {
   const [modalOpen, setModalOpen] = useState(false);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
   const isBlocked = mode === 'claim' && !claimed && Boolean(blockedReason);
 
+  useEffect(() => {
+    if (!modalOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setModalOpen(false);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [modalOpen]);
+
+  const handleGiftBoxClick = () => {
+    if (mode === 'auth') {
+      setAuthNotice('Vui Lòng Đăng Nhập Để Nhận');
+      setModalOpen(true);
+      return;
+    }
+
+    setModalOpen(true);
+    if (!claimed && !isBlocked && !claiming) {
+      onClick?.();
+    }
+  };
+
   const activeToastMessage =
-    !modalOpen && notice?.text
+    !modalOpen && mode === 'auth'
+      ? authNotice
+      : !modalOpen && notice?.text
       ? notice.text
-      : !modalOpen && mode === 'auth' && armed
-      ? 'Đã chọn Hộp Quà! Đăng nhập Gmail hoặc Roblox để nhận quà.'
       : null;
 
-  const isSuccessToast =
-    notice?.type === 'success' || (mode === 'auth' && armed && !notice);
+  const isSuccessToast = mode === 'claim' && notice?.type === 'success';
 
   return (
     <>
@@ -109,7 +134,13 @@ export function FloatingGiftBoxLogo({
             <button
               type="button"
               aria-label="Đóng thông báo Hộp Quà"
-              onClick={() => onDismissNotice?.()}
+              onClick={() => {
+                if (mode === 'auth') {
+                  setAuthNotice(null);
+                } else {
+                  onDismissNotice?.();
+                }
+              }}
               className="rounded p-0.5 text-slate-400 hover:text-white cursor-pointer shrink-0"
             >
               <X className="h-3.5 w-3.5" />
@@ -119,8 +150,7 @@ export function FloatingGiftBoxLogo({
 
         <button
           type="button"
-          onClick={() => setModalOpen(true)}
-          aria-pressed={mode === 'auth' ? armed : undefined}
+          onClick={handleGiftBoxClick}
           aria-label="Mở giao diện Hộp Quà"
           title="Nhấn để mở Hộp Quà"
           className={`pointer-events-auto group relative flex h-24 w-24 sm:h-28 sm:w-28 items-center justify-center rounded-2xl border p-2.5 transition-transform duration-150 hover:scale-[1.03] active:scale-[0.98] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 backdrop-blur-md ${
@@ -156,18 +186,13 @@ export function FloatingGiftBoxLogo({
           role="dialog"
           aria-modal="true"
           aria-labelledby="gift-box-modal-title"
+          onClick={() => setModalOpen(false)}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
         >
-          <div className="relative w-full max-w-sm rounded-2xl border border-amber-400/45 bg-[#0b1628] p-6 text-center shadow-2xl">
-            <button
-              type="button"
-              onClick={() => setModalOpen(false)}
-              aria-label="Đóng Hộp Quà"
-              className="absolute right-3.5 top-3.5 rounded-lg p-1.5 text-slate-400 hover:text-white cursor-pointer"
-            >
-              <X className="h-5 w-5" />
-            </button>
-
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-sm rounded-2xl border border-amber-400/45 bg-[#0b1628] p-6 text-center shadow-2xl"
+          >
             <h2
               id="gift-box-modal-title"
               className="font-display text-lg font-extrabold text-white"
@@ -189,35 +214,22 @@ export function FloatingGiftBoxLogo({
             </div>
 
             {mode === 'auth' ? (
-              <div className="space-y-4">
-                <p className="text-xs leading-relaxed text-slate-300">
-                  {armed
-                    ? 'Đã kích hoạt nhận Hộp Quà! Hãy đăng nhập tài khoản Gmail hoặc Roblox để nhận ngay phần thưởng.'
-                    : 'Nhấn Xác Nhận bên dưới rồi đăng nhập bằng Gmail hoặc Roblox để nhận thưởng (mỗi IP & thiết bị chỉ nhận 1 lần).'}
-                </p>
-
-                <div className="flex items-center justify-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setModalOpen(false)}
-                    className="min-h-[42px] rounded-xl border border-slate-600 bg-[#071222] px-4 py-2 text-xs font-bold text-slate-200 hover:border-slate-400 cursor-pointer"
-                  >
-                    Đóng
-                  </button>
-                  <ConfirmButton
-                    type="button"
-                    label={armed ? 'Hủy chọn' : 'Xác Nhận'}
-                    onClick={() => {
-                      onClick();
-                      setModalOpen(false);
-                    }}
-                    className="px-5 py-2 text-xs"
-                  />
+              <div className="space-y-3">
+                <div className="rounded-xl border border-amber-500/50 bg-amber-950/45 px-3.5 py-2.5 text-xs font-bold leading-relaxed text-amber-200">
+                  Vui Lòng Đăng Nhập Để Nhận
                 </div>
+                <p className="text-[11px] text-slate-400">
+                  Nhấn ra ngoài để đóng
+                </p>
               </div>
             ) : (
-              <div className="space-y-4">
-                {notice?.text ? (
+              <div className="space-y-3">
+                {claiming ? (
+                  <div className="flex items-center justify-center gap-2 rounded-xl border border-amber-400/40 bg-amber-950/35 px-3.5 py-2.5 text-xs font-semibold text-amber-200">
+                    <Loader2 className="h-4 w-4 animate-spin text-amber-300 shrink-0" />
+                    <span>Đang nhận thưởng Linh Thạch...</span>
+                  </div>
+                ) : notice?.text ? (
                   <div
                     className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium leading-relaxed ${
                       notice.type === 'success'
@@ -242,25 +254,9 @@ export function FloatingGiftBoxLogo({
                   </p>
                 )}
 
-                <div className="flex items-center justify-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setModalOpen(false)}
-                    className="min-h-[42px] rounded-xl border border-slate-600 bg-[#071222] px-5 py-2 text-xs font-bold text-slate-200 hover:border-slate-400 cursor-pointer"
-                  >
-                    Đóng
-                  </button>
-                  {!claimed && !isBlocked && (
-                    <ConfirmButton
-                      type="button"
-                      label="Nhận Quà"
-                      state={claiming ? 'loading' : 'idle'}
-                      disabled={claiming}
-                      onClick={onClick}
-                      className="px-5 py-2 text-xs"
-                    />
-                  )}
-                </div>
+                <p className="text-[11px] text-slate-400">
+                  Nhấn ra ngoài để đóng
+                </p>
               </div>
             )}
           </div>

@@ -10,6 +10,7 @@ import type {
   AuthProviderType,
   AuthUser,
   GiftCodeRow,
+  LinhThachTransaction,
   PortalState,
   UserProfile,
   UserRole,
@@ -100,6 +101,7 @@ const REVIEWS_FILE = path.resolve(DATA_DIR, 'reviews.json');
 const USER_PROFILES_FILE = path.resolve(DATA_DIR, 'user-profiles.json');
 const REGISTRATION_LOCKS_FILE = path.resolve(DATA_DIR, 'registration-locks.json');
 const GIFT_BOX_CLAIMS_FILE = path.resolve(DATA_DIR, 'gift-box-claims.json');
+const TRANSACTIONS_FILE = path.resolve(DATA_DIR, 'linh-thach-transactions.json');
 
 const KV_KEY_STATE = 'bus:portal_state';
 const KV_KEY_USERS = 'bus:users';
@@ -111,6 +113,7 @@ const KV_KEY_REVIEWS = 'bus:web_reviews';
 const KV_KEY_PROFILES = 'bus:user_profiles';
 const KV_KEY_REG_LOCKS = 'bus:registration_locks';
 const KV_KEY_GIFT_BOX_CLAIMS = 'bus:gift_box_claims';
+const KV_KEY_TRANSACTIONS = 'bus:linh_thach_transactions';
 const GIFT_BOX_REWARD_AMOUNT = 5n;
 
 const SESSION_COOKIE_NAME = 'bus_session';
@@ -1254,6 +1257,107 @@ async function getGiftBoxClaimStatusAsync(
   }
 
   return { giftBoxClaimed: false };
+}
+
+function parseLinhThachTransactions(parsed: unknown): LinhThachTransaction[] {
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    .map((item) => {
+      const id =
+        typeof item.id === 'string' && item.id.trim()
+          ? item.id.trim()
+          : `tx_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const senderIdentifier =
+        typeof item.senderIdentifier === 'string' ? item.senderIdentifier.trim().toLowerCase() : '';
+      const senderAuthType: AuthProviderType = item.senderAuthType === 'roblox' ? 'roblox' : 'gmail';
+      const recipientIdentifier =
+        typeof item.recipientIdentifier === 'string'
+          ? item.recipientIdentifier.trim().toLowerCase()
+          : '';
+      const recipientAuthType: AuthProviderType =
+        item.recipientAuthType === 'roblox' ? 'roblox' : 'gmail';
+      const amount =
+        typeof item.amount === 'number' && Number.isFinite(item.amount) ? item.amount : 0;
+      const amountExact =
+        typeof item.amountExact === 'string' && /^\d+$/.test(item.amountExact)
+          ? item.amountExact
+          : String(amount);
+      const createdAt =
+        typeof item.createdAt === 'string' && item.createdAt ? item.createdAt : new Date().toISOString();
+      return {
+        id,
+        senderIdentifier,
+        senderAuthType,
+        recipientIdentifier,
+        recipientAuthType,
+        amount,
+        amountExact,
+        createdAt,
+      };
+    })
+    .filter((tx) => Boolean(tx.senderIdentifier && tx.recipientIdentifier));
+}
+
+async function readLinhThachTransactionsAsync(): Promise<LinhThachTransaction[]> {
+  if (getRemoteKvConfig()) {
+    const raw = await kvGetRaw(KV_KEY_TRANSACTIONS);
+    if (raw) {
+      try {
+        return parseLinhThachTransactions(JSON.parse(raw));
+      } catch {
+        return [];
+      }
+    }
+  }
+  if (!fs.existsSync(TRANSACTIONS_FILE)) return [];
+  try {
+    return parseLinhThachTransactions(JSON.parse(fs.readFileSync(TRANSACTIONS_FILE, 'utf-8')));
+  } catch {
+    return [];
+  }
+}
+
+async function writeLinhThachTransactionsAsync(transactions: LinhThachTransaction[]): Promise<void> {
+  const safeList = transactions.slice(0, 1000);
+  if (getRemoteKvConfig()) {
+    const ok = await kvSetRaw(KV_KEY_TRANSACTIONS, JSON.stringify(safeList));
+    if (!ok) {
+      throw new Error('Không thể lưu lịch sử giao dịch Linh Thạch lên cơ sở dữ liệu KV.');
+    }
+  }
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(TRANSACTIONS_FILE, JSON.stringify(safeList, null, 2), 'utf-8');
+  } catch (err) {
+    if (!getRemoteKvConfig()) {
+      throw err;
+    }
+  }
+}
+
+async function recordLinhThachTransactionAsync(entry: {
+  senderIdentifier: string;
+  senderAuthType: AuthProviderType;
+  recipientIdentifier: string;
+  recipientAuthType: AuthProviderType;
+  amount: number;
+  amountExact: string;
+}): Promise<LinhThachTransaction> {
+  const transactions = await readLinhThachTransactionsAsync();
+  const newTx: LinhThachTransaction = {
+    id: `tx_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+    senderIdentifier: entry.senderIdentifier.trim().toLowerCase(),
+    senderAuthType: entry.senderAuthType,
+    recipientIdentifier: entry.recipientIdentifier.trim().toLowerCase(),
+    recipientAuthType: entry.recipientAuthType,
+    amount: entry.amount,
+    amountExact: entry.amountExact,
+    createdAt: new Date().toISOString(),
+  };
+  transactions.unshift(newTx);
+  await writeLinhThachTransactionsAsync(transactions);
+  return newTx;
 }
 
 function getRequestHostCandidates(req: express.Request): string[] {
@@ -3764,6 +3868,15 @@ export function createApiApp(): express.Express {
       map[key] = updated;
       await writeUserProfilesMapAsync(map);
 
+      await recordLinhThachTransactionAsync({
+        senderIdentifier: 'he-thong',
+        senderAuthType: 'gmail',
+        recipientIdentifier: normalizedId,
+        recipientAuthType: user.authType,
+        amount: Number(GIFT_BOX_REWARD_AMOUNT),
+        amountExact: GIFT_BOX_REWARD_AMOUNT.toString(),
+      });
+
       res.json({
         ok: true,
         rewardedAmount: Number(GIFT_BOX_REWARD_AMOUNT),
@@ -4020,6 +4133,15 @@ export function createApiApp(): express.Express {
       map[targetKey] = updatedTarget;
       await writeUserProfilesMapAsync(map);
 
+      await recordLinhThachTransactionAsync({
+        senderIdentifier: sender.identifier,
+        senderAuthType: sender.authType,
+        recipientIdentifier: targetUser.identifier,
+        recipientAuthType: targetUser.authType,
+        amount: Number(parsedAmount.amount),
+        amountExact: parsedAmount.amount.toString(),
+      });
+
       const senderStoredUser = await findUserAsync(sender.authType, sender.identifier);
       const enrichedSenderProfile = await enrichUserProfileWithGiftBoxAsync(
         req,
@@ -4045,6 +4167,48 @@ export function createApiApp(): express.Express {
         recipientAuthType: targetUser.authType,
         profile: enrichedSenderProfile,
       });
+    })
+  );
+
+  // User: view personal transfer history (+ when received, - when sent)
+  app.get(
+    '/api/transactions/my',
+    asyncRoute(async (req, res) => {
+      const user = await extractActiveAuthUserAsync(req, res);
+      if (user === 'banned') return;
+      if (!user) {
+        sendUnauthorizedError(req, res, 'Vui lòng đăng nhập để xem lịch sử giao dịch.');
+        return;
+      }
+      const allTxs = await readLinhThachTransactionsAsync();
+      const userNorm = user.identifier.trim().toLowerCase();
+      const myTxs = allTxs.filter(
+        (tx) =>
+          (tx.senderIdentifier.toLowerCase() === userNorm && tx.senderAuthType === user.authType) ||
+          (tx.recipientIdentifier.toLowerCase() === userNorm && tx.recipientAuthType === user.authType)
+      );
+      res.json({ ok: true, transactions: myTxs });
+    })
+  );
+
+  // Admin & Owner: view ALL transfer history across the entire system (ai chuyển ai)
+  app.get(
+    '/api/transactions/all',
+    asyncRoute(async (req, res) => {
+      const user = await extractActiveAuthUserAsync(req, res);
+      if (user === 'banned') return;
+      if (!user) {
+        sendUnauthorizedError(req, res, 'Vui lòng đăng nhập để xem lịch sử giao dịch.');
+        return;
+      }
+      if (!isUserAdmin(user)) {
+        res.status(403).json({
+          error: 'Chỉ Quản trị viên và Chủ sở hữu mới có quyền xem toàn bộ lịch sử giao dịch.',
+        });
+        return;
+      }
+      const allTxs = await readLinhThachTransactionsAsync();
+      res.json({ ok: true, transactions: allTxs });
     })
   );
 
@@ -4667,9 +4831,7 @@ export function createApiApp(): express.Express {
   app.get(
     '/api/admin/users',
     requireMemberListAccess,
-    asyncRoute(async (req, res) => {
-      const caller = extractAuthUser(req);
-      const callerCanSeeBalances = Boolean(caller && isUserAdmin(caller));
+    asyncRoute(async (_req, res) => {
       const [users, profilesMap] = await Promise.all([
         readUsersAsync(),
         readUserProfilesMapAsync(),
@@ -4692,13 +4854,6 @@ export function createApiApp(): express.Express {
             bannedAt: u.bannedAt || null,
             bannedBy: u.bannedBy || null,
             linhThachUnlocked,
-            ...(callerCanSeeBalances
-              ? {
-                  linhThach: profileRecord?.linhThach ?? 0,
-                  linhThachExact: profileRecord?.linhThachExact ?? '0',
-                  linhThachInf: isOwner ? Boolean(profileRecord?.linhThachInf) : false,
-                }
-              : {}),
             createdAt: u.createdAt,
           };
         })
