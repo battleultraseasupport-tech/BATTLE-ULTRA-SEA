@@ -140,11 +140,6 @@ export function ProfileView({
   const [giftError, setGiftError] = useState<string | null>(null);
   const [giftSuccess, setGiftSuccess] = useState<string | null>(null);
 
-  // Gift Box (+5 Linh Thach, 1 per account + cross-provider IP/device lock)
-  const [claimingGiftBox, setClaimingGiftBox] = useState(false);
-  const [giftBoxError, setGiftBoxError] = useState<string | null>(null);
-  const [giftBoxSuccess, setGiftBoxSuccess] = useState<string | null>(null);
-
   // Account management states
   const [section, setSection] = useState<AccountSection>('menu');
   const [showAddOptions, setShowAddOptions] = useState(false);
@@ -193,11 +188,6 @@ export function ProfileView({
       setDraftName(profile.displayName || '');
     }
   }, [profile.displayName, editingName]);
-
-  useEffect(() => {
-    setGiftBoxError(null);
-    setGiftBoxSuccess(null);
-  }, [currentUser.authType, currentUser.identifier]);
 
   const effectiveAvatarSrc =
     !avatarError && profile.avatarUrl ? profile.avatarUrl : DEFAULT_AVATAR_IMAGE;
@@ -339,42 +329,6 @@ export function ProfileView({
     setGiftError(null);
     setGiftSuccess(null);
     setGiftModalOpen(true);
-  };
-
-  const handleClaimGiftBox = async () => {
-    if (claimingGiftBox || profile.giftBoxClaimed || profile.giftBoxBlockedReason) {
-      return;
-    }
-    setClaimingGiftBox(true);
-    setGiftBoxError(null);
-    setGiftBoxSuccess(null);
-    setProfileError(null);
-    setProfileNotice(null);
-    try {
-      const res = await apiFetch('/api/auth/profile/claim-gift-box', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({}),
-      });
-      const data = await readJsonSafe<{
-        ok?: boolean;
-        rewardedAmount?: number;
-        profile?: UserProfile;
-        error?: string;
-      }>(res);
-      if (!res.ok || !data.profile) {
-        throw new Error(data.error || 'Không thể mở hộp quà vào lúc này.');
-      }
-      onProfileUpdated(data.profile);
-      setGiftBoxSuccess('Đã mở Hộp Quà và nhận thành công +5 Linh Thạch!');
-    } catch (err) {
-      setGiftBoxError(err instanceof Error ? err.message : 'Lỗi khi nhận hộp quà.');
-    } finally {
-      setClaimingGiftBox(false);
-    }
   };
 
   const handleSubmitGift = async (e: React.FormEvent) => {
@@ -995,69 +949,7 @@ export function ProfileView({
                 <Gift className="h-4 w-4 text-cyan-300 shrink-0" />
                 <span>Gift</span>
               </button>
-
-              {/* Gift Box (+5 Linh Thach, Gmail & Roblox, 1 claim per account/IP/device) */}
-              <button
-                type="button"
-                disabled={
-                  claimingGiftBox ||
-                  Boolean(profile.giftBoxClaimed) ||
-                  Boolean(profile.giftBoxBlockedReason)
-                }
-                onClick={() => void handleClaimGiftBox()}
-                title={
-                  profile.giftBoxClaimed
-                    ? 'Tài khoản này đã nhận hộp quà 5 Linh Thạch rồi'
-                    : profile.giftBoxBlockedReason || 'Nhấn để mở hộp quà nhận +5 Linh Thạch (1 lần duy nhất)'
-                }
-                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-                  profile.giftBoxClaimed
-                    ? 'border-emerald-500/45 bg-emerald-950/35 text-emerald-200 cursor-not-allowed'
-                    : profile.giftBoxBlockedReason
-                    ? 'border-slate-600/70 bg-slate-900/60 text-slate-400 cursor-not-allowed'
-                    : 'border-amber-400/75 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30 cursor-pointer shadow-sm'
-                }`}
-              >
-                {claimingGiftBox ? (
-                  <Loader2 className="h-4 w-4 animate-spin text-amber-300 shrink-0" />
-                ) : profile.giftBoxClaimed ? (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-                ) : (
-                  <Gift className="h-4 w-4 text-amber-300 shrink-0" />
-                )}
-                <span>
-                  {claimingGiftBox
-                    ? 'Đang mở...'
-                    : profile.giftBoxClaimed
-                    ? 'Đã nhận Hộp Quà'
-                    : profile.giftBoxBlockedReason
-                    ? 'Hộp Quà (Đã khoá)'
-                    : 'Hộp Quà'}
-                </span>
-                <span className="inline-flex items-center gap-1 font-mono tabular-nums font-extrabold text-amber-400">
-                  <span>+5</span>
-                  <img
-                    src={LINH_THACH_ICON_URL}
-                    alt="Linh Thạch"
-                    referrerPolicy="no-referrer"
-                    className="h-4 w-4 object-contain shrink-0"
-                  />
-                </span>
-              </button>
             </div>
-
-            {giftBoxSuccess && (
-              <div className="mx-auto mt-1 flex max-w-md items-center justify-center gap-1.5 rounded-xl border border-emerald-500/50 bg-emerald-950/45 px-3.5 py-2 text-xs font-semibold text-emerald-200">
-                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-                <span>{giftBoxSuccess}</span>
-              </div>
-            )}
-
-            {(giftBoxError || profile.giftBoxBlockedReason) && !profile.giftBoxClaimed && (
-              <div className="mx-auto mt-1 max-w-md rounded-xl border border-amber-500/45 bg-amber-950/35 px-3.5 py-2 text-center text-xs leading-relaxed text-amber-200">
-                {giftBoxError || profile.giftBoxBlockedReason}
-              </div>
-            )}
           </div>
         </div>
       </section>

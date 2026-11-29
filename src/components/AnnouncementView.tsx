@@ -12,7 +12,8 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
-import type { MaintenanceConfig, UpdateAnnouncement } from '../types.ts';
+import type { MaintenanceConfig, UpdateAnnouncement, UserProfile } from '../types.ts';
+import { FloatingGiftBoxLogo } from './GiftBoxLogoButton.tsx';
 import { ConfirmButton, DeclineButton } from './TactileButtons.tsx';
 
 interface AnnouncementViewProps {
@@ -22,6 +23,11 @@ interface AnnouncementViewProps {
   notificationsEnabled: boolean;
   notifyBusy: boolean;
   notifyNotice: string | null;
+  userProfile?: UserProfile;
+  claimingGiftBox?: boolean;
+  giftBoxNotice?: { type: 'success' | 'error'; text: string } | null;
+  onDismissGiftBoxNotice?: () => void;
+  onClaimGiftBox?: () => Promise<void>;
   onUpdateAnnouncement: (next: Omit<UpdateAnnouncement, 'interestCount'>) => Promise<void>;
   onToggleInterest: (delta: 1 | -1) => Promise<void>;
   onToggleNotifications: () => Promise<void>;
@@ -67,6 +73,11 @@ export function AnnouncementView({
   notificationsEnabled,
   notifyBusy,
   notifyNotice,
+  userProfile,
+  claimingGiftBox = false,
+  giftBoxNotice = null,
+  onDismissGiftBoxNotice,
+  onClaimGiftBox,
   onUpdateAnnouncement,
   onToggleInterest,
   onToggleNotifications,
@@ -794,6 +805,18 @@ export function AnnouncementView({
             )}
           </div>
         </section>
+      )}
+      {onClaimGiftBox && (
+        <FloatingGiftBoxLogo
+          mode="claim"
+          claimed={Boolean(userProfile?.giftBoxClaimed)}
+          blockedReason={userProfile?.giftBoxBlockedReason}
+          claiming={claimingGiftBox}
+          notice={giftBoxNotice}
+          hasBottomNav={true}
+          onDismissNotice={onDismissGiftBoxNotice}
+          onClick={() => void onClaimGiftBox()}
+        />
       )}
     </div>
   );

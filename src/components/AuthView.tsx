@@ -15,6 +15,7 @@ import {
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
 import type { AuthProviderType, AuthUser } from '../types.ts';
 import { DiscordButton } from './DiscordButton.tsx';
+import { FloatingGiftBoxLogo } from './GiftBoxLogoButton.tsx';
 import { HumanVerifyModal } from './HumanVerifyBox.tsx';
 import { ConfirmButton } from './TactileButtons.tsx';
 
@@ -25,6 +26,8 @@ interface AuthViewProps {
   discordUrl?: string;
   canManageDiscord?: boolean;
   onUpdateDiscordUrl?: (newUrl: string) => Promise<void>;
+  giftBoxArmed?: boolean;
+  onToggleGiftBoxArmed?: () => void;
 }
 
 export function AuthView({
@@ -34,6 +37,8 @@ export function AuthView({
   discordUrl,
   canManageDiscord = false,
   onUpdateDiscordUrl,
+  giftBoxArmed = false,
+  onToggleGiftBoxArmed,
 }: AuthViewProps) {
   const [activeProvider, setActiveProvider] = useState<AuthProviderType>('gmail');
   const [mode, setMode] = useState<'login' | 'register' | 'claim-owner'>(initialMode);
@@ -812,6 +817,15 @@ export function AuthView({
           }
         }}
       />
+
+      {onToggleGiftBoxArmed && (
+        <FloatingGiftBoxLogo
+          mode="auth"
+          armed={giftBoxArmed}
+          hasBottomNav={false}
+          onClick={onToggleGiftBoxArmed}
+        />
+      )}
     </div>
   );
 }
