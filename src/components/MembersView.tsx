@@ -19,9 +19,17 @@ import {
   EyeOff,
   Copy,
   Link2,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import type { AuthProviderType, AuthUser, UserRole } from '../types.ts';
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
+import {
+  formatLinhThachCompact,
+  formatLinhThachFull,
+  getProfileLinhThachBigInt,
+  LINH_THACH_ICON_URL,
+} from '../lib/linhThach.ts';
 import { ConfirmButton, DeclineButton } from './TactileButtons.tsx';
 
 interface MembersViewProps {
@@ -30,6 +38,7 @@ interface MembersViewProps {
   canEditRoles?: boolean;
   canBanMembers?: boolean;
   canResetAccounts?: boolean;
+  canManageBalance?: boolean;
   onRecoverToken?: () => Promise<string | null>;
   onBack: () => void;
 }
@@ -42,6 +51,10 @@ export interface MemberRow {
   banned?: boolean;
   bannedAt?: string | null;
   bannedBy?: string | null;
+  linhThachUnlocked?: boolean;
+  linhThach?: number;
+  linhThachExact?: string;
+  linhThachInf?: boolean;
   createdAt: string;
 }
 
@@ -70,6 +83,7 @@ export function MembersView({
   canEditRoles = false,
   canBanMembers = false,
   canResetAccounts = false,
+  canManageBalance = false,
   onRecoverToken,
   onBack,
 }: MembersViewProps) {
@@ -562,6 +576,64 @@ export function MembersView({
     }
   };
 
+  const handleToggleLinhThachLock = async (
+    authType: AuthProviderType,
+    identifier: string,
+    unlocked: boolean
+  ) => {
+    setErrorMsg(null);
+    setFeedbackMsg(null);
+    try {
+      const res = await memberApiFetch('/api/admin/users/linh-thach-lock', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ authType, identifier, unlocked }),
+      });
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        user?: {
+          identifier: string;
+          authType: AuthProviderType;
+          linhThachUnlocked: boolean;
+          linhThach?: number;
+          linhThachExact?: string;
+          linhThachInf?: boolean;
+        };
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể cập nhật trạng thái số dư Linh Thạch.');
+      }
+      setActiveMenuKey(null);
+      setMembers((prev) =>
+        prev.map((m) =>
+          m.authType === authType && m.identifier === identifier
+            ? {
+                ...m,
+                linhThachUnlocked: unlocked,
+                linhThach: data.user?.linhThach ?? m.linhThach,
+                linhThachExact: data.user?.linhThachExact ?? m.linhThachExact,
+                linhThachInf: data.user?.linhThachInf ?? m.linhThachInf,
+              }
+            : m
+        )
+      );
+      setFeedbackMsg(
+        unlocked
+          ? `Đã mở số dư Linh Thạch cho ${identifier}.`
+          : `Đã khoá số dư Linh Thạch của ${identifier}.`
+      );
+      await fetchMembers({ silent: true });
+      setTimeout(() => setFeedbackMsg(null), 3000);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Lỗi cập nhật trạng thái số dư Linh Thạch.'
+      );
+    }
+  };
+
   const handleExecuteBan = async () => {
     if (!banConfirmTarget) return;
     const { member, action } = banConfirmTarget;
@@ -991,6 +1063,54 @@ export function MembersView({
                       <span className="capitalize">{m.authType === 'gmail' ? 'Gmail' : 'Roblox'}</span>
                       <span>·</span>
                       <span>Tham gia: {new Date(m.createdAt).toLocaleDateString('vi-VN')}</span>
+                      {canManageBalance && (
+                        <>
+                          <span>·</span>
+                          {m.isOwner || m.linhThachUnlocked ? (
+                            <span className="inline-flex items-center gap-1 font-semibold text-cyan-300">
+                              <Unlock className="h-3 w-3 shrink-0" />
+                              <span>Linh Thạch: {m.isOwner ? 'Luôn mở' : 'Đã mở'}</span>
+                              {(typeof m.linhThach === 'number' || m.linhThachInf || m.linhThachExact) && (() => {
+                                const bal = getProfileLinhThachBigInt({
+                                  linhThach: m.linhThach ?? 0,
+                                  linhThachExact: m.linhThachExact,
+                                  linhThachInf: m.isOwner ? Boolean(m.linhThachInf) : false,
+                                });
+                                return (
+                                  <span
+                                    title={
+                                      bal.isInf
+                                        ? 'Vô hạn (INF) Linh Thạch'
+                                        : `${formatLinhThachFull(bal.amount)} Linh Thạch`
+                                    }
+                                    className="inline-flex items-center gap-1 font-mono font-extrabold text-amber-400"
+                                  >
+                                    <span>
+                                      (
+                                      {formatLinhThachCompact(
+                                        m.linhThach ?? 0,
+                                        m.linhThachExact,
+                                        bal.isInf
+                                      )}
+                                    </span>
+                                    <img
+                                      src={LINH_THACH_ICON_URL}
+                                      alt="Linh Thạch"
+                                      className="h-3.5 w-3.5 object-contain shrink-0"
+                                    />
+                                    <span>)</span>
+                                  </span>
+                                );
+                              })()}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 font-semibold text-amber-300/90">
+                              <Lock className="h-3 w-3 shrink-0" />
+                              <span>Linh Thạch: Đang khoá</span>
+                            </span>
+                          )}
+                        </>
+                      )}
                       {m.banned && (
                         <>
                           <span>·</span>
@@ -1058,36 +1178,75 @@ export function MembersView({
                     </button>
                   )}
 
-                  {/* ... Menu Button (Owner only: Role Appointment, hidden for banned users) */}
-                  {canEditRoles && !m.isOwner && !m.banned && (
+                  {/* ... Menu Button (Owner: Role + Balance Lock/Unlock; Admin: Balance Lock/Unlock for others) */}
+                  {!m.isOwner && !m.banned && (canEditRoles || (canManageBalance && !isSelf)) && (
                     <div className="relative" data-role-menu-root="true">
                       <button
                         type="button"
                         onClick={() => setActiveMenuKey((prev) => (prev === rowKey ? null : rowKey))}
                         className="inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center rounded-xl border border-slate-700 bg-[#071222] text-slate-300 hover:border-cyan-400/60 hover:text-cyan-200 cursor-pointer shadow-sm transition-colors"
-                        title="Bổ nhiệm vai trò"
+                        title={canEditRoles ? 'Quản lý vai trò & Linh Thạch' : 'Mở / Khoá số dư Linh Thạch'}
                       >
                         <MoreHorizontal className="h-4 w-4" />
                       </button>
 
                       {isMenuOpen && (
-                        <div className="absolute right-0 mt-2 w-48 rounded-2xl border border-slate-700 bg-[#0b1628] py-2 shadow-2xl z-40">
-                          <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-800">
-                            Bổ nhiệm vai trò
-                          </div>
-                          {(['user', 'tester', 'manager', 'admin'] as UserRole[]).map((r) => (
-                            <button
-                              key={r}
-                              type="button"
-                              onClick={() => void handleUpdateRole(m.authType, m.identifier, r)}
-                              className={`flex min-h-[42px] w-full items-center justify-between px-3.5 py-2 text-xs font-semibold text-left transition-colors hover:bg-cyan-500/25 cursor-pointer ${
-                                m.role === r ? 'text-cyan-300 font-bold bg-cyan-500/10' : 'text-slate-200'
-                              }`}
-                            >
-                              <span>{roleLabels[r]}</span>
-                              {m.role === r && <Check className="h-3.5 w-3.5 text-cyan-300" />}
-                            </button>
-                          ))}
+                        <div className="absolute right-0 mt-2 w-56 rounded-2xl border border-slate-700 bg-[#0b1628] py-2 shadow-2xl z-40">
+                          {canEditRoles && (
+                            <>
+                              <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-800">
+                                Bổ nhiệm vai trò
+                              </div>
+                              {(['user', 'tester', 'manager', 'admin'] as UserRole[]).map((r) => (
+                                <button
+                                  key={r}
+                                  type="button"
+                                  onClick={() => void handleUpdateRole(m.authType, m.identifier, r)}
+                                  className={`flex min-h-[40px] w-full items-center justify-between px-3.5 py-2 text-xs font-semibold text-left transition-colors hover:bg-cyan-500/25 cursor-pointer ${
+                                    m.role === r ? 'text-cyan-300 font-bold bg-cyan-500/10' : 'text-slate-200'
+                                  }`}
+                                >
+                                  <span>{roleLabels[r]}</span>
+                                  {m.role === r && <Check className="h-3.5 w-3.5 text-cyan-300" />}
+                                </button>
+                              ))}
+                            </>
+                          )}
+
+                          {canManageBalance && (canEditRoles || !isSelf) && (
+                            <>
+                              <div
+                                className={`px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-800 ${
+                                  canEditRoles ? 'mt-1 border-t border-slate-800 pt-2' : ''
+                                }`}
+                              >
+                                Số dư Linh Thạch
+                              </div>
+                              {m.linhThachUnlocked ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleToggleLinhThachLock(m.authType, m.identifier, false)
+                                  }
+                                  className="flex min-h-[42px] w-full items-center gap-2 px-3.5 py-2 text-xs font-semibold text-left text-amber-300 transition-colors hover:bg-amber-500/20 cursor-pointer"
+                                >
+                                  <Lock className="h-3.5 w-3.5 shrink-0" />
+                                  <span>Khoá số dư Linh Thạch</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleToggleLinhThachLock(m.authType, m.identifier, true)
+                                  }
+                                  className="flex min-h-[42px] w-full items-center gap-2 px-3.5 py-2 text-xs font-semibold text-left text-cyan-300 transition-colors hover:bg-cyan-500/20 cursor-pointer"
+                                >
+                                  <Unlock className="h-3.5 w-3.5 shrink-0" />
+                                  <span>Mở số dư Linh Thạch</span>
+                                </button>
+                              )}
+                            </>
+                          )}
                         </div>
                       )}
                     </div>

@@ -21,6 +21,7 @@ import { ProfileView } from './components/ProfileView.tsx';
 import { ResetPasswordView } from './components/ResetPasswordView.tsx';
 import { ReviewsView } from './components/ReviewsView.tsx';
 import { SupportView, type SupportSubmitPayload } from './components/SupportView.tsx';
+import { ensureDeviceIdSynced } from './lib/device.ts';
 import { apiFetch, readJsonSafe } from './lib/http.ts';
 import type {
   AppPage,
@@ -151,14 +152,19 @@ export default function App() {
     displayName: '',
     avatarUrl: '',
     linhThach: 0,
+    linhThachUnlocked: false,
   });
   const [profileLoading, setProfileLoading] = useState(false);
+
+  useEffect(() => {
+    ensureDeviceIdSynced();
+  }, []);
 
   const fetchUserProfile = useCallback(
     async (tokenOverride?: string | null) => {
       const activeToken = tokenOverride !== undefined ? tokenOverride : authToken;
       if (!activeToken) {
-        setUserProfile({ displayName: '', avatarUrl: '', linhThach: 0 });
+        setUserProfile({ displayName: '', avatarUrl: '', linhThach: 0, linhThachUnlocked: false });
         return;
       }
       setProfileLoading(true);
@@ -354,7 +360,7 @@ export default function App() {
             writeStoredSessions(next);
             return next;
           });
-          await fetchState(data.token);
+          await Promise.all([fetchState(data.token), fetchUserProfile(data.token)]);
         }
       } catch {
         // Never log user out on transient network errors
@@ -378,7 +384,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.clearInterval(intervalId);
     };
-  }, [authToken, currentUser, fetchState]);
+  }, [authToken, currentUser, fetchState, fetchUserProfile]);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -394,6 +400,7 @@ export default function App() {
     setPage(target);
     if (target === 'profile') {
       window.location.hash = '#/profile';
+      void fetchUserProfile();
     } else if (target === 'support') {
       window.location.hash = '#/support';
     } else if (target === 'donate') {
@@ -522,7 +529,7 @@ export default function App() {
     writeStoredSessions([]);
     setAuthToken(null);
     setCurrentUser(null);
-    setUserProfile({ displayName: '', avatarUrl: '', linhThach: 0 });
+    setUserProfile({ displayName: '', avatarUrl: '', linhThach: 0, linhThachUnlocked: false });
     setSavedSessions([]);
     setAddAccountMode(null);
     setNotificationsEnabled(false);
@@ -1143,7 +1150,7 @@ export default function App() {
         </div>
       </header>
 
-      <main>
+      <main className="relative z-10">
         {loading ? (
           <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 px-4 text-slate-400">
             <Loader2 className="h-8 w-8 animate-spin text-amber-400" />
@@ -1212,6 +1219,7 @@ export default function App() {
             canEditRoles={canEditRoles}
             canBanMembers={canBanMembers}
             canResetAccounts={isAdmin}
+            canManageBalance={isAdmin}
             onRecoverToken={recoverAuthToken}
             onBack={() => navigateTo('announcement')}
           />
@@ -1231,7 +1239,7 @@ export default function App() {
         )}
       </main>
 
-      <footer className="border-t border-slate-800/70 px-4 py-6 text-center text-xs text-slate-400">
+      <footer className="relative z-10 border-t border-slate-800/70 px-4 py-6 text-center text-xs text-slate-400">
         BATTLE ULTRA SEA · Cổng Thông Báo Cập Nhật &amp; Hỗ Trợ
       </footer>
 

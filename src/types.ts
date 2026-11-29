@@ -49,6 +49,11 @@ export interface UserProfile {
   displayName: string;
   avatarUrl: string;
   linhThach: number;
+  linhThachExact?: string;
+  linhThachInf?: boolean;
+  linhThachUnlocked: boolean;
+  giftBoxClaimed?: boolean;
+  giftBoxBlockedReason?: string;
 }
 
 export type AppPage =

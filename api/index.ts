@@ -15,6 +15,13 @@ import type {
   UserRole,
   WebReview,
 } from '../src/types.ts';
+import {
+  formatLinhThachCompact,
+  formatLinhThachFull,
+  getProfileLinhThachBigInt,
+  MAX_FINITE_LINH_THACH_BIGINT,
+  parseLinhThachValue,
+} from '../src/lib/linhThach.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -91,6 +98,8 @@ const TICKETS_LOG_FILE = path.resolve(DATA_DIR, 'submitted-tickets.json');
 const USED_RESET_NONCES_FILE = path.resolve(DATA_DIR, 'used-reset-nonces.json');
 const REVIEWS_FILE = path.resolve(DATA_DIR, 'reviews.json');
 const USER_PROFILES_FILE = path.resolve(DATA_DIR, 'user-profiles.json');
+const REGISTRATION_LOCKS_FILE = path.resolve(DATA_DIR, 'registration-locks.json');
+const GIFT_BOX_CLAIMS_FILE = path.resolve(DATA_DIR, 'gift-box-claims.json');
 
 const KV_KEY_STATE = 'bus:portal_state';
 const KV_KEY_USERS = 'bus:users';
@@ -100,8 +109,12 @@ const KV_KEY_SIGNING_KEY = 'bus:session_signing_key';
 const KV_KEY_USED_RESET_NONCES = 'bus:used_reset_nonces';
 const KV_KEY_REVIEWS = 'bus:web_reviews';
 const KV_KEY_PROFILES = 'bus:user_profiles';
+const KV_KEY_REG_LOCKS = 'bus:registration_locks';
+const KV_KEY_GIFT_BOX_CLAIMS = 'bus:gift_box_claims';
+const GIFT_BOX_REWARD_AMOUNT = 5n;
 
 const SESSION_COOKIE_NAME = 'bus_session';
+const DEVICE_COOKIE_NAME = 'bus_device_id';
 // 400 days browser max cookie lifetime (renewed on every visit/status check so users stay signed in)
 const SESSION_COOKIE_MAX_AGE_SEC = 400 * 24 * 60 * 60;
 const SESSION_TTL_MS = 10 * 365 * 24 * 60 * 60 * 1000;
@@ -368,6 +381,8 @@ interface StoredUser {
   banned?: boolean;
   bannedAt?: string;
   bannedBy?: string;
+  registeredIp?: string;
+  registeredDeviceId?: string;
   createdAt: string;
 }
 
@@ -570,6 +585,9 @@ function parseUsersArray(parsed: unknown): StoredUser[] {
         banned: ownerAccount ? false : Boolean(obj.banned),
         bannedAt: ownerAccount ? undefined : typeof obj.bannedAt === 'string' ? obj.bannedAt : undefined,
         bannedBy: ownerAccount ? undefined : typeof obj.bannedBy === 'string' ? obj.bannedBy : undefined,
+        registeredIp: typeof obj.registeredIp === 'string' ? obj.registeredIp : undefined,
+        registeredDeviceId:
+          typeof obj.registeredDeviceId === 'string' ? obj.registeredDeviceId : undefined,
         createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : new Date().toISOString(),
       });
     }
@@ -789,7 +807,7 @@ function setSessionCookie(req: express.Request, res: express.Response, token: st
   } else {
     parts.push('SameSite=Lax');
   }
-  res.setHeader('Set-Cookie', parts.join('; '));
+  res.append('Set-Cookie', parts.join('; '));
 }
 
 function clearSessionCookie(req: express.Request, res: express.Response): void {
@@ -804,7 +822,438 @@ function clearSessionCookie(req: express.Request, res: express.Response): void {
   } else {
     parts.push('SameSite=Lax');
   }
-  res.setHeader('Set-Cookie', parts.join('; '));
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+const VALID_DEVICE_ID_REGEX = /^[a-zA-Z0-9_-]{16,128}$/;
+
+function normalizeNetworkIp(rawIp: string | undefined | null): string {
+  if (!rawIp || typeof rawIp !== 'string') return '';
+  let ip = rawIp.split(',')[0].trim();
+  if (ip.startsWith('::ffff:')) {
+    ip = ip.slice(7);
+  }
+  return ip.toLowerCase().slice(0, 100);
+}
+
+function getClientNetworkIp(req: express.Request): string {
+  const cfIp = req.headers['cf-connecting-ip'];
+  const cfStr = Array.isArray(cfIp) ? cfIp[0] : cfIp;
+  const xRealIp = req.headers['x-real-ip'];
+  const xRealStr = Array.isArray(xRealIp) ? xRealIp[0] : xRealIp;
+  const xff = req.headers['x-forwarded-for'];
+  const xffStr = Array.isArray(xff) ? xff[0] : xff;
+  return (
+    normalizeNetworkIp(cfStr) ||
+    normalizeNetworkIp(xRealStr) ||
+    normalizeNetworkIp(xffStr) ||
+    normalizeNetworkIp(req.ip) ||
+    normalizeNetworkIp(req.socket?.remoteAddress) ||
+    'unknown'
+  );
+}
+
+function extractCookieByName(req: express.Request, targetName: string): string | null {
+  const cookieHeader = req.headers.cookie;
+  if (!cookieHeader) return null;
+  const pairs = cookieHeader.split(';');
+  for (const part of pairs) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key === targetName) {
+      const val = part.slice(eqIdx + 1).trim();
+      try {
+        return decodeURIComponent(val) || null;
+      } catch {
+        return val || null;
+      }
+    }
+  }
+  return null;
+}
+
+function extractSignedDeviceCookieId(req: express.Request): string | null {
+  const raw = extractCookieByName(req, DEVICE_COOKIE_NAME);
+  if (!raw) return null;
+  const parsed = verifyTimedPayload<{ nonce: string; exp: number; deviceId?: string }>(raw);
+  if (parsed && typeof parsed.deviceId === 'string' && VALID_DEVICE_ID_REGEX.test(parsed.deviceId)) {
+    return parsed.deviceId;
+  }
+  return null;
+}
+
+function extractClientDeviceIds(req: express.Request): string[] {
+  const ids = new Set<string>();
+  const fromCookie = extractSignedDeviceCookieId(req);
+  if (fromCookie) ids.add(fromCookie);
+
+  const headerVal = req.headers['x-device-id'];
+  const headerStr = (Array.isArray(headerVal) ? headerVal[0] : headerVal || '').trim();
+  if (VALID_DEVICE_ID_REGEX.test(headerStr)) {
+    ids.add(headerStr);
+  }
+
+  const bodyVal = typeof req.body?.deviceId === 'string' ? req.body.deviceId.trim() : '';
+  if (VALID_DEVICE_ID_REGEX.test(bodyVal)) {
+    ids.add(bodyVal);
+  }
+
+  return Array.from(ids);
+}
+
+function setDeviceIdCookie(req: express.Request, res: express.Response, deviceId: string): void {
+  if (!VALID_DEVICE_ID_REGEX.test(deviceId)) return;
+  const signed = signTimedPayload({
+    nonce: crypto.randomBytes(8).toString('hex'),
+    deviceId,
+    exp: Date.now() + 10 * 365 * 24 * 60 * 60 * 1000,
+  });
+  const encoded = encodeURIComponent(signed);
+  const parts = [
+    `${DEVICE_COOKIE_NAME}=${encoded}`,
+    `Max-Age=${SESSION_COOKIE_MAX_AGE_SEC}`,
+    'Path=/',
+    'HttpOnly',
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+interface RegistrationLockEntry {
+  accountKey: string;
+  createdAt: string;
+}
+
+interface ProviderRegistrationLockSlot {
+  gmail?: RegistrationLockEntry;
+  roblox?: RegistrationLockEntry;
+}
+
+interface RegistrationLocksStore {
+  ipLocks: Record<string, ProviderRegistrationLockSlot>;
+  deviceLocks: Record<string, ProviderRegistrationLockSlot>;
+}
+
+function parseRegistrationLockEntry(raw: unknown): RegistrationLockEntry | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const entry = raw as Record<string, unknown>;
+  if (typeof entry.accountKey === 'string' && entry.accountKey.trim()) {
+    return {
+      accountKey: entry.accountKey.trim(),
+      createdAt: typeof entry.createdAt === 'string' ? entry.createdAt : new Date().toISOString(),
+    };
+  }
+  return null;
+}
+
+function parseRegistrationLocks(parsed: unknown): RegistrationLocksStore {
+  const empty: RegistrationLocksStore = { ipLocks: {}, deviceLocks: {} };
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty;
+  const obj = parsed as Record<string, unknown>;
+  const parseSection = (raw: unknown) => {
+    const out: Record<string, ProviderRegistrationLockSlot> = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+      const entry = v as Record<string, unknown>;
+      const slot: ProviderRegistrationLockSlot = {};
+      const legacy = parseRegistrationLockEntry(entry);
+      if (legacy) {
+        const provider: AuthProviderType = legacy.accountKey.startsWith('roblox:')
+          ? 'roblox'
+          : 'gmail';
+        slot[provider] = legacy;
+      } else {
+        const gmailEntry = parseRegistrationLockEntry(entry.gmail);
+        const robloxEntry = parseRegistrationLockEntry(entry.roblox);
+        if (gmailEntry) slot.gmail = gmailEntry;
+        if (robloxEntry) slot.roblox = robloxEntry;
+      }
+      if (slot.gmail || slot.roblox) {
+        out[k] = slot;
+      }
+    }
+    return out;
+  };
+  return {
+    ipLocks: parseSection(obj.ipLocks),
+    deviceLocks: parseSection(obj.deviceLocks),
+  };
+}
+
+async function readRegistrationLocksAsync(): Promise<RegistrationLocksStore> {
+  if (getRemoteKvConfig()) {
+    const raw = await kvGetRaw(KV_KEY_REG_LOCKS);
+    if (raw) {
+      try {
+        return parseRegistrationLocks(JSON.parse(raw));
+      } catch {
+        return { ipLocks: {}, deviceLocks: {} };
+      }
+    }
+  }
+  if (!fs.existsSync(REGISTRATION_LOCKS_FILE)) {
+    return { ipLocks: {}, deviceLocks: {} };
+  }
+  try {
+    return parseRegistrationLocks(JSON.parse(fs.readFileSync(REGISTRATION_LOCKS_FILE, 'utf-8')));
+  } catch {
+    return { ipLocks: {}, deviceLocks: {} };
+  }
+}
+
+async function writeRegistrationLocksAsync(store: RegistrationLocksStore): Promise<void> {
+  if (getRemoteKvConfig()) {
+    const ok = await kvSetRaw(KV_KEY_REG_LOCKS, JSON.stringify(store));
+    if (!ok) {
+      throw new Error('Không thể lưu dữ liệu chống trùng thiết bị/IP lên cơ sở dữ liệu KV.');
+    }
+  }
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(REGISTRATION_LOCKS_FILE, JSON.stringify(store, null, 2), 'utf-8');
+  } catch (err) {
+    if (!getRemoteKvConfig()) {
+      throw err;
+    }
+  }
+}
+
+async function checkRegistrationDeviceOrIpBlockedAsync(
+  req: express.Request,
+  users: StoredUser[],
+  authType: AuthProviderType
+): Promise<{ blocked: boolean; reason?: string }> {
+  const networkIp = getClientNetworkIp(req);
+  const deviceIds = extractClientDeviceIds(req);
+  const locks = await readRegistrationLocksAsync();
+  const providerLabel = authType === 'gmail' ? 'Gmail' : 'Roblox';
+
+  if (networkIp && networkIp !== 'unknown') {
+    if (
+      locks.ipLocks[networkIp]?.[authType] ||
+      users.some((u) => u.authType === authType && u.registeredIp === networkIp)
+    ) {
+      return {
+        blocked: true,
+        reason: `Địa chỉ IP mạng này đã tạo một tài khoản ${providerLabel} trước đó. Mỗi IP mạng và mỗi thiết bị chỉ được lập tối đa 1 tài khoản Gmail và 1 tài khoản Roblox.`,
+      };
+    }
+  }
+
+  for (const devId of deviceIds) {
+    if (
+      locks.deviceLocks[devId]?.[authType] ||
+      users.some((u) => u.authType === authType && u.registeredDeviceId === devId)
+    ) {
+      return {
+        blocked: true,
+        reason: `Thiết bị này đã tạo một tài khoản ${providerLabel} trước đó. Mỗi thiết bị và mỗi IP mạng chỉ được lập tối đa 1 tài khoản Gmail và 1 tài khoản Roblox.`,
+      };
+    }
+  }
+
+  return { blocked: false };
+}
+
+async function recordRegistrationDeviceAndIpAsync(
+  req: express.Request,
+  res: express.Response,
+  authType: AuthProviderType,
+  identifier: string
+): Promise<{ networkIp: string; primaryDeviceId: string }> {
+  const networkIp = getClientNetworkIp(req);
+  const deviceIds = extractClientDeviceIds(req);
+  const primaryDeviceId =
+    deviceIds[0] || `dev_${crypto.randomBytes(16).toString('hex')}`;
+  const allDeviceIds = Array.from(new Set([primaryDeviceId, ...deviceIds]));
+  const locks = await readRegistrationLocksAsync();
+  const accountKey = `${authType}:${identifier.trim().toLowerCase()}`;
+  const nowIso = new Date().toISOString();
+
+  if (networkIp && networkIp !== 'unknown') {
+    locks.ipLocks[networkIp] = {
+      ...(locks.ipLocks[networkIp] || {}),
+      [authType]: { accountKey, createdAt: nowIso },
+    };
+  }
+  for (const devId of allDeviceIds) {
+    locks.deviceLocks[devId] = {
+      ...(locks.deviceLocks[devId] || {}),
+      [authType]: { accountKey, createdAt: nowIso },
+    };
+  }
+  await writeRegistrationLocksAsync(locks);
+  setDeviceIdCookie(req, res, primaryDeviceId);
+  return { networkIp, primaryDeviceId };
+}
+
+interface GiftBoxClaimEntry {
+  accountKey: string;
+  authType: AuthProviderType;
+  identifier: string;
+  claimedAt: string;
+}
+
+interface GiftBoxClaimsStore {
+  accountClaims: Record<string, GiftBoxClaimEntry>;
+  ipClaims: Record<string, GiftBoxClaimEntry>;
+  deviceClaims: Record<string, GiftBoxClaimEntry>;
+}
+
+function parseGiftBoxClaimEntry(raw: unknown): GiftBoxClaimEntry | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.accountKey !== 'string' || !obj.accountKey.trim()) return null;
+  const authType: AuthProviderType = obj.authType === 'roblox' ? 'roblox' : 'gmail';
+  return {
+    accountKey: obj.accountKey.trim(),
+    authType,
+    identifier: typeof obj.identifier === 'string' ? obj.identifier.trim().toLowerCase() : '',
+    claimedAt: typeof obj.claimedAt === 'string' ? obj.claimedAt : new Date().toISOString(),
+  };
+}
+
+function parseGiftBoxClaims(parsed: unknown): GiftBoxClaimsStore {
+  const empty: GiftBoxClaimsStore = { accountClaims: {}, ipClaims: {}, deviceClaims: {} };
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return empty;
+  const obj = parsed as Record<string, unknown>;
+  const parseSection = (raw: unknown) => {
+    const out: Record<string, GiftBoxClaimEntry> = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const entry = parseGiftBoxClaimEntry(v);
+      if (entry) out[k] = entry;
+    }
+    return out;
+  };
+  return {
+    accountClaims: parseSection(obj.accountClaims),
+    ipClaims: parseSection(obj.ipClaims),
+    deviceClaims: parseSection(obj.deviceClaims),
+  };
+}
+
+async function readGiftBoxClaimsAsync(): Promise<GiftBoxClaimsStore> {
+  if (getRemoteKvConfig()) {
+    const raw = await kvGetRaw(KV_KEY_GIFT_BOX_CLAIMS);
+    if (raw) {
+      try {
+        return parseGiftBoxClaims(JSON.parse(raw));
+      } catch {
+        return { accountClaims: {}, ipClaims: {}, deviceClaims: {} };
+      }
+    }
+  }
+  if (!fs.existsSync(GIFT_BOX_CLAIMS_FILE)) {
+    return { accountClaims: {}, ipClaims: {}, deviceClaims: {} };
+  }
+  try {
+    return parseGiftBoxClaims(JSON.parse(fs.readFileSync(GIFT_BOX_CLAIMS_FILE, 'utf-8')));
+  } catch {
+    return { accountClaims: {}, ipClaims: {}, deviceClaims: {} };
+  }
+}
+
+async function writeGiftBoxClaimsAsync(store: GiftBoxClaimsStore): Promise<void> {
+  if (getRemoteKvConfig()) {
+    const ok = await kvSetRaw(KV_KEY_GIFT_BOX_CLAIMS, JSON.stringify(store));
+    if (!ok) {
+      throw new Error('Không thể lưu dữ liệu nhận hộp quà lên cơ sở dữ liệu KV.');
+    }
+  }
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(GIFT_BOX_CLAIMS_FILE, JSON.stringify(store, null, 2), 'utf-8');
+  } catch (err) {
+    if (!getRemoteKvConfig()) {
+      throw err;
+    }
+  }
+}
+
+function buildGiftBoxBlockedMessage(
+  currentAuthType: AuthProviderType,
+  claimedEntry: GiftBoxClaimEntry,
+  scope: 'ip' | 'device'
+): string {
+  if (claimedEntry.authType !== currentAuthType) {
+    const claimedLabel = claimedEntry.authType === 'gmail' ? 'Gmail' : 'Roblox';
+    const currentLabel = currentAuthType === 'gmail' ? 'Gmail' : 'Roblox';
+    return `Bạn đã nhận hộp quà 5 Linh Thạch trên tài khoản ${claimedLabel} cùng IP/thiết bị này rồi, nên tài khoản ${currentLabel} không thể nhận thêm.`;
+  }
+  return scope === 'ip'
+    ? 'Địa chỉ IP mạng này đã nhận hộp quà 5 Linh Thạch trước đó. Mỗi IP chỉ nhận được 1 lần.'
+    : 'Thiết bị này đã nhận hộp quà 5 Linh Thạch trước đó. Mỗi thiết bị chỉ nhận được 1 lần.';
+}
+
+async function getGiftBoxClaimStatusAsync(
+  req: express.Request,
+  user: AuthUser,
+  storedUser?: StoredUser | null,
+  profileRecord?: StoredUserProfileRecord | null
+): Promise<{ giftBoxClaimed: boolean; giftBoxBlockedReason?: string }> {
+  if (user.authType !== 'gmail' && user.authType !== 'roblox') {
+    return {
+      giftBoxClaimed: false,
+      giftBoxBlockedReason: 'Hộp quà chỉ tích hợp cho tài khoản Gmail và Roblox.',
+    };
+  }
+
+  const normalizedId = user.identifier.trim().toLowerCase();
+  const accountKey = `${user.authType}:${normalizedId}`;
+  const claims = await readGiftBoxClaimsAsync();
+
+  if (profileRecord?.giftBoxClaimed || claims.accountClaims[accountKey]) {
+    return { giftBoxClaimed: true };
+  }
+
+  const candidateIps = Array.from(
+    new Set(
+      [getClientNetworkIp(req), storedUser?.registeredIp]
+        .map((ip) => (typeof ip === 'string' ? ip.trim().toLowerCase() : ''))
+        .filter((ip) => Boolean(ip) && ip !== 'unknown')
+    )
+  );
+  for (const ip of candidateIps) {
+    const ipClaim = claims.ipClaims[ip];
+    if (ipClaim) {
+      if (ipClaim.accountKey === accountKey) {
+        return { giftBoxClaimed: true };
+      }
+      return {
+        giftBoxClaimed: false,
+        giftBoxBlockedReason: buildGiftBoxBlockedMessage(user.authType, ipClaim, 'ip'),
+      };
+    }
+  }
+
+  const candidateDevices = Array.from(
+    new Set(
+      [...extractClientDeviceIds(req), storedUser?.registeredDeviceId]
+        .map((d) => (typeof d === 'string' ? d.trim() : ''))
+        .filter(Boolean)
+    )
+  );
+  for (const devId of candidateDevices) {
+    const deviceClaim = claims.deviceClaims[devId];
+    if (deviceClaim) {
+      if (deviceClaim.accountKey === accountKey) {
+        return { giftBoxClaimed: true };
+      }
+      return {
+        giftBoxClaimed: false,
+        giftBoxBlockedReason: buildGiftBoxBlockedMessage(user.authType, deviceClaim, 'device'),
+      };
+    }
+  }
+
+  return { giftBoxClaimed: false };
 }
 
 function getRequestHostCandidates(req: express.Request): string[] {
@@ -1734,15 +2183,30 @@ function parseUserProfilesMap(parsed: unknown): Record<string, StoredUserProfile
       typeof obj.avatarUrl === 'string' && isValidAvatarDataUrl(obj.avatarUrl)
         ? obj.avatarUrl
         : '';
-    const linhThach =
+    const fallbackNum =
       typeof obj.linhThach === 'number' && Number.isFinite(obj.linhThach) && obj.linhThach >= 0
         ? Math.floor(obj.linhThach)
         : 0;
+    let exactAmount = BigInt(fallbackNum);
+    if (typeof obj.linhThachExact === 'string' && /^\d+$/.test(obj.linhThachExact)) {
+      const parsedExact = BigInt(obj.linhThachExact);
+      if (parsedExact >= 0n && parsedExact <= MAX_FINITE_LINH_THACH_BIGINT) {
+        exactAmount = parsedExact;
+      }
+    }
+    const linhThach = Number(exactAmount);
+    const linhThachInf = obj.linhThachInf === true;
+    const linhThachUnlocked = obj.linhThachUnlocked === true;
+    const giftBoxClaimed = obj.giftBoxClaimed === true;
     result[k] = {
       key: k,
       displayName,
       avatarUrl,
       linhThach,
+      linhThachExact: exactAmount.toString(),
+      linhThachInf,
+      linhThachUnlocked,
+      giftBoxClaimed,
       updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : new Date().toISOString(),
     };
   }
@@ -1791,7 +2255,9 @@ async function getUserProfileAsync(
   authType: AuthProviderType,
   identifier: string
 ): Promise<UserProfile> {
-  const key = `${authType}:${identifier.trim().toLowerCase()}`;
+  const normalizedId = identifier.trim().toLowerCase();
+  const key = `${authType}:${normalizedId}`;
+  const isOwner = isOwnerAccount(authType, normalizedId);
   const map = await readUserProfilesMapAsync();
   const found = map[key];
   if (!found) {
@@ -1799,13 +2265,73 @@ async function getUserProfileAsync(
       displayName: '',
       avatarUrl: '',
       linhThach: 0,
+      linhThachExact: '0',
+      linhThachInf: false,
+      linhThachUnlocked: isOwner,
+      giftBoxClaimed: false,
     };
   }
+  const exactStr =
+    typeof found.linhThachExact === 'string' && /^\d+$/.test(found.linhThachExact)
+      ? found.linhThachExact
+      : String(Math.max(0, Math.floor(found.linhThach || 0)));
   return {
     displayName: found.displayName,
     avatarUrl: found.avatarUrl,
     linhThach: found.linhThach,
+    linhThachExact: exactStr,
+    linhThachInf: isOwner ? Boolean(found.linhThachInf) : false,
+    linhThachUnlocked: isOwner ? true : Boolean(found.linhThachUnlocked),
+    giftBoxClaimed: Boolean(found.giftBoxClaimed),
   };
+}
+
+async function enrichUserProfileWithGiftBoxAsync(
+  req: express.Request,
+  user: AuthUser,
+  baseProfile: UserProfile,
+  storedUser?: StoredUser | null,
+  profileRecord?: StoredUserProfileRecord | null
+): Promise<UserProfile> {
+  const status = await getGiftBoxClaimStatusAsync(req, user, storedUser, profileRecord);
+  return {
+    ...baseProfile,
+    giftBoxClaimed: status.giftBoxClaimed,
+    giftBoxBlockedReason: status.giftBoxBlockedReason,
+  };
+}
+
+async function ensureUserProfileInitializedAsync(
+  authType: AuthProviderType,
+  identifier: string
+): Promise<void> {
+  const normalizedId = identifier.trim().toLowerCase();
+  if (!normalizedId) return;
+  const key = `${authType}:${normalizedId}`;
+  const isOwner = isOwnerAccount(authType, normalizedId);
+  const map = await readUserProfilesMapAsync();
+  const existing = map[key];
+  if (!existing) {
+    map[key] = {
+      key,
+      displayName: '',
+      avatarUrl: '',
+      linhThach: 0,
+      linhThachExact: '0',
+      linhThachInf: false,
+      linhThachUnlocked: isOwner,
+      giftBoxClaimed: false,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeUserProfilesMapAsync(map);
+  } else if (isOwner && !existing.linhThachUnlocked) {
+    map[key] = {
+      ...existing,
+      linhThachUnlocked: true,
+      updatedAt: new Date().toISOString(),
+    };
+    await writeUserProfilesMapAsync(map);
+  }
 }
 
 async function notifySubscribedGmails(subject: string, textBody: string): Promise<void> {
@@ -1896,7 +2422,7 @@ export function createApiApp(): express.Express {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, X-Requested-With'
+        'Content-Type, Authorization, X-Requested-With, X-Device-Id'
       );
     }
     if (req.method === 'OPTIONS') {
@@ -1951,6 +2477,7 @@ export function createApiApp(): express.Express {
         );
         token = fresh.token;
         effectiveUser = fresh.user;
+        await ensureUserProfileInitializedAsync(fresh.user.authType, fresh.user.identifier);
         setSessionCookie(req, res, fresh.token);
       }
       res.json({
@@ -2171,6 +2698,12 @@ export function createApiApp(): express.Express {
         return;
       }
 
+      const duplicateCheck = await checkRegistrationDeviceOrIpBlockedAsync(req, users, 'gmail');
+      if (duplicateCheck.blocked) {
+        res.status(403).json({ error: duplicateCheck.reason });
+        return;
+      }
+
       const existingPendingReg = pendingOtps.get(email);
       const parsedResendRegToken =
         req.body?.resend === true
@@ -2369,15 +2902,31 @@ export function createApiApp(): express.Express {
         return;
       }
 
+      const duplicateCheck = await checkRegistrationDeviceOrIpBlockedAsync(req, users, 'gmail');
+      if (duplicateCheck.blocked) {
+        res.status(403).json({ error: duplicateCheck.reason });
+        return;
+      }
+
+      const { networkIp, primaryDeviceId } = await recordRegistrationDeviceAndIpAsync(
+        req,
+        res,
+        'gmail',
+        email
+      );
+
       users.push({
         identifier: email,
         authType: 'gmail',
         salt: targetSalt,
         hash: targetPasswordHash,
         role: 'user',
+        registeredIp: networkIp !== 'unknown' ? networkIp : undefined,
+        registeredDeviceId: primaryDeviceId,
         createdAt: new Date().toISOString(),
       });
       await writeUsersAsync(users);
+      await ensureUserProfileInitializedAsync('gmail', email);
       pendingOtps.delete(email);
       if (validTokenPending) {
         consumedOtpNonces.set(validTokenPending.nonce, validTokenPending.exp);
@@ -2470,9 +3019,22 @@ export function createApiApp(): express.Express {
         return;
       }
 
+      if (!isRobloxOwner) {
+        const duplicateCheck = await checkRegistrationDeviceOrIpBlockedAsync(req, users, 'roblox');
+        if (duplicateCheck.blocked) {
+          res.status(403).json({ error: duplicateCheck.reason });
+          return;
+        }
+      }
+
       if (!verifyAndConsumeHumanToken(req.body?.humanToken)) {
         res.status(400).json({ error: 'Vui lòng xác nhận "Tôi không phải người máy" trước khi đăng ký.' });
         return;
+      }
+
+      let recordedMeta: { networkIp?: string; primaryDeviceId?: string } = {};
+      if (!isRobloxOwner) {
+        recordedMeta = await recordRegistrationDeviceAndIpAsync(req, res, 'roblox', identifier);
       }
 
       const { salt, hash } = hashPasswordScrypt(password);
@@ -2482,9 +3044,15 @@ export function createApiApp(): express.Express {
         salt,
         hash,
         role: isRobloxOwner ? 'admin' : 'user',
+        registeredIp:
+          recordedMeta.networkIp && recordedMeta.networkIp !== 'unknown'
+            ? recordedMeta.networkIp
+            : undefined,
+        registeredDeviceId: recordedMeta.primaryDeviceId,
         createdAt: new Date().toISOString(),
       });
       await writeUsersAsync(users);
+      await ensureUserProfileInitializedAsync('roblox', identifier);
 
       const session = issueUserToken('roblox', identifier, isRobloxOwner ? 'admin' : 'user');
       setSessionCookie(req, res, session.token);
@@ -2561,6 +3129,7 @@ export function createApiApp(): express.Express {
         return;
       }
       if (regularUser && verifyPasswordScrypt(password, regularUser.salt, regularUser.hash)) {
+        await ensureUserProfileInitializedAsync(authType, regularUser.identifier);
         const session = issueUserToken(authType, regularUser.identifier, regularUser.role);
         setSessionCookie(req, res, session.token);
         res.json(session);
@@ -2971,12 +3540,18 @@ export function createApiApp(): express.Express {
   app.get(
     '/api/auth/profile',
     asyncRoute(async (req, res) => {
-      const user = extractAuthUser(req);
+      const user = await extractActiveAuthUserAsync(req, res);
+      if (user === 'banned') return;
       if (!user) {
         sendUnauthorizedError(req, res, 'Vui lòng đăng nhập để xem hồ sơ tài khoản.');
         return;
       }
-      const profile = await getUserProfileAsync(user.authType, user.identifier);
+      await ensureUserProfileInitializedAsync(user.authType, user.identifier);
+      const [baseProfile, storedUser] = await Promise.all([
+        getUserProfileAsync(user.authType, user.identifier),
+        findUserAsync(user.authType, user.identifier),
+      ]);
+      const profile = await enrichUserProfileWithGiftBoxAsync(req, user, baseProfile, storedUser);
       res.json({ ok: true, profile });
     })
   );
@@ -2995,12 +3570,15 @@ export function createApiApp(): express.Express {
       }
 
       const key = `${user.authType}:${user.identifier}`;
+      const isOwner = isUserOwner(user);
       const map = await readUserProfilesMapAsync();
       const existing = map[key] || {
         key,
         displayName: '',
         avatarUrl: '',
         linhThach: 0,
+        linhThachUnlocked: isOwner,
+        giftBoxClaimed: false,
         updatedAt: new Date().toISOString(),
       };
 
@@ -3034,18 +3612,438 @@ export function createApiApp(): express.Express {
         displayName: nextDisplayName,
         avatarUrl: nextAvatarUrl,
         linhThach: existing.linhThach,
+        linhThachExact: existing.linhThachExact || String(Math.max(0, Math.floor(existing.linhThach || 0))),
+        linhThachInf: isOwner ? Boolean(existing.linhThachInf) : false,
+        linhThachUnlocked: isOwner ? true : Boolean(existing.linhThachUnlocked),
+        giftBoxClaimed: Boolean(existing.giftBoxClaimed),
         updatedAt: new Date().toISOString(),
+      };
+      map[key] = updated;
+      await writeUserProfilesMapAsync(map);
+
+      const storedUser = await findUserAsync(user.authType, user.identifier);
+      const enrichedProfile = await enrichUserProfileWithGiftBoxAsync(
+        req,
+        user,
+        {
+          displayName: updated.displayName,
+          avatarUrl: updated.avatarUrl,
+          linhThach: updated.linhThach,
+          linhThachExact: updated.linhThachExact,
+          linhThachInf: updated.linhThachInf,
+          linhThachUnlocked: updated.linhThachUnlocked,
+          giftBoxClaimed: updated.giftBoxClaimed,
+        },
+        storedUser,
+        updated
+      );
+
+      res.json({
+        ok: true,
+        profile: enrichedProfile,
+      });
+    })
+  );
+
+  // Claim 5 Linh Thach Gift Box (once per account, integrated for Gmail & Roblox, cross-blocked on shared IP/device)
+  app.post(
+    '/api/auth/profile/claim-gift-box',
+    asyncRoute(async (req, res) => {
+      if (!hasValidCookieCsrf(req)) {
+        res.status(403).json({ error: 'Yêu cầu bị từ chối do thiếu xác thực nguồn gốc.' });
+        return;
+      }
+      const user = await extractActiveAuthUserAsync(req, res);
+      if (user === 'banned') return;
+      if (!user) {
+        sendUnauthorizedError(req, res, 'Vui lòng đăng nhập Gmail hoặc Roblox để nhận hộp quà.');
+        return;
+      }
+      if (user.authType !== 'gmail' && user.authType !== 'roblox') {
+        res.status(403).json({ error: 'Hộp quà chỉ tích hợp cho tài khoản Gmail và Roblox.' });
+        return;
+      }
+
+      const normalizedId = user.identifier.trim().toLowerCase();
+      const key = `${user.authType}:${normalizedId}`;
+      const isOwner = isUserOwner(user);
+
+      await ensureUserProfileInitializedAsync(user.authType, normalizedId);
+      const [storedUser, map] = await Promise.all([
+        findUserAsync(user.authType, normalizedId),
+        readUserProfilesMapAsync(),
+      ]);
+
+      const existing: StoredUserProfileRecord = map[key] || {
+        key,
+        displayName: '',
+        avatarUrl: '',
+        linhThach: 0,
+        linhThachExact: '0',
+        linhThachInf: false,
+        linhThachUnlocked: isOwner,
+        giftBoxClaimed: false,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const status = await getGiftBoxClaimStatusAsync(req, user, storedUser, existing);
+      if (status.giftBoxClaimed) {
+        res.status(409).json({
+          error: 'Tài khoản này đã nhận hộp quà 5 Linh Thạch rồi. Mỗi tài khoản chỉ nhận được 1 lần.',
+        });
+        return;
+      }
+      if (status.giftBoxBlockedReason) {
+        res.status(403).json({ error: status.giftBoxBlockedReason });
+        return;
+      }
+
+      const currentState = getProfileLinhThachBigInt({
+        linhThach: existing.linhThach,
+        linhThachExact: existing.linhThachExact,
+        linhThachInf: isOwner ? Boolean(existing.linhThachInf) : false,
+      });
+
+      const nextAmount = currentState.isInf
+        ? currentState.amount
+        : currentState.amount + GIFT_BOX_REWARD_AMOUNT;
+      if (!currentState.isInf && nextAmount > MAX_FINITE_LINH_THACH_BIGINT) {
+        res.status(400).json({ error: 'Số dư Linh Thạch đã đạt giới hạn tối đa.' });
+        return;
+      }
+
+      const networkIp = getClientNetworkIp(req);
+      const clientDevices = extractClientDeviceIds(req);
+      const primaryDeviceId =
+        clientDevices[0] ||
+        storedUser?.registeredDeviceId ||
+        `dev_${crypto.randomBytes(16).toString('hex')}`;
+      const allDevices = Array.from(
+        new Set(
+          [primaryDeviceId, ...clientDevices, storedUser?.registeredDeviceId]
+            .map((d) => (typeof d === 'string' ? d.trim() : ''))
+            .filter(Boolean)
+        )
+      );
+      const allIps = Array.from(
+        new Set(
+          [networkIp, storedUser?.registeredIp]
+            .map((ip) => (typeof ip === 'string' ? ip.trim().toLowerCase() : ''))
+            .filter((ip) => Boolean(ip) && ip !== 'unknown')
+        )
+      );
+
+      const nowIso = new Date().toISOString();
+      const claims = await readGiftBoxClaimsAsync();
+      const claimEntry: GiftBoxClaimEntry = {
+        accountKey: key,
+        authType: user.authType,
+        identifier: normalizedId,
+        claimedAt: nowIso,
+      };
+      claims.accountClaims[key] = claimEntry;
+      for (const ip of allIps) {
+        claims.ipClaims[ip] = claimEntry;
+      }
+      for (const devId of allDevices) {
+        claims.deviceClaims[devId] = claimEntry;
+      }
+      await writeGiftBoxClaimsAsync(claims);
+      setDeviceIdCookie(req, res, primaryDeviceId);
+
+      const updated: StoredUserProfileRecord = {
+        ...existing,
+        key,
+        linhThach: currentState.isInf ? existing.linhThach : Number(nextAmount),
+        linhThachExact: currentState.isInf ? existing.linhThachExact || '0' : nextAmount.toString(),
+        linhThachInf: isOwner ? Boolean(existing.linhThachInf) : false,
+        linhThachUnlocked: isOwner ? true : Boolean(existing.linhThachUnlocked),
+        giftBoxClaimed: true,
+        updatedAt: nowIso,
       };
       map[key] = updated;
       await writeUserProfilesMapAsync(map);
 
       res.json({
         ok: true,
+        rewardedAmount: Number(GIFT_BOX_REWARD_AMOUNT),
         profile: {
           displayName: updated.displayName,
           avatarUrl: updated.avatarUrl,
           linhThach: updated.linhThach,
+          linhThachExact: updated.linhThachExact,
+          linhThachInf: updated.linhThachInf,
+          linhThachUnlocked: updated.linhThachUnlocked,
+          giftBoxClaimed: true,
         },
+      });
+    })
+  );
+
+  // Owner-only: Edit own Linh Thach balance (K -> Sp or INF)
+  app.put(
+    '/api/auth/profile/linh-thach',
+    requireOwnerRole,
+    asyncRoute(async (req, res) => {
+      const user = extractAuthUser(req)!;
+      const parsed = parseLinhThachValue(req.body?.linhThach);
+      if (!parsed || (!parsed.isInf && parsed.amount < 0n)) {
+        res.status(400).json({
+          error: 'Số dư Linh Thạch không hợp lệ (hỗ trợ K, M, B, T, Qa, Qi, Sx, Sp hoặc INF).',
+        });
+        return;
+      }
+
+      const key = `${user.authType}:${user.identifier.trim().toLowerCase()}`;
+      const map = await readUserProfilesMapAsync();
+      const existing = map[key] || {
+        key,
+        displayName: '',
+        avatarUrl: '',
+        linhThach: 0,
+        linhThachExact: '0',
+        linhThachInf: false,
+        linhThachUnlocked: true,
+        giftBoxClaimed: false,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const updated: StoredUserProfileRecord = {
+        ...existing,
+        key,
+        linhThach: parsed.isInf ? 0 : Number(parsed.amount),
+        linhThachExact: parsed.isInf ? '0' : parsed.amount.toString(),
+        linhThachInf: parsed.isInf,
+        linhThachUnlocked: true,
+        giftBoxClaimed: Boolean(existing.giftBoxClaimed),
+        updatedAt: new Date().toISOString(),
+      };
+      map[key] = updated;
+      await writeUserProfilesMapAsync(map);
+
+      const storedUser = await findUserAsync(user.authType, user.identifier);
+      const enrichedProfile = await enrichUserProfileWithGiftBoxAsync(
+        req,
+        user,
+        {
+          displayName: updated.displayName,
+          avatarUrl: updated.avatarUrl,
+          linhThach: updated.linhThach,
+          linhThachExact: updated.linhThachExact,
+          linhThachInf: updated.linhThachInf,
+          linhThachUnlocked: true,
+          giftBoxClaimed: updated.giftBoxClaimed,
+        },
+        storedUser,
+        updated
+      );
+
+      res.json({
+        ok: true,
+        profile: enrichedProfile,
+      });
+    })
+  );
+
+  // Gift Linh Thach to another user (available to all unlocked users + Owner)
+  app.post(
+    '/api/auth/profile/gift',
+    asyncRoute(async (req, res) => {
+      if (!hasValidCookieCsrf(req)) {
+        res.status(403).json({ error: 'Yêu cầu bị từ chối do thiếu xác thực nguồn gốc.' });
+        return;
+      }
+      const sender = await extractActiveAuthUserAsync(req, res);
+      if (sender === 'banned') return;
+      if (!sender) {
+        sendUnauthorizedError(req, res, 'Vui lòng đăng nhập để sử dụng tính năng Gift.');
+        return;
+      }
+
+      const rawRecipient =
+        typeof req.body?.recipientIdentifier === 'string'
+          ? req.body.recipientIdentifier.trim().toLowerCase()
+          : '';
+      const parsedAmount = parseLinhThachValue(req.body?.amount);
+
+      if (!rawRecipient) {
+        res.status(400).json({ error: 'Vui lòng nhập tên đăng nhập (Gmail hoặc Roblox) của người nhận.' });
+        return;
+      }
+      if (!parsedAmount) {
+        res.status(400).json({
+          error: 'Số dư Linh Thạch gửi đi không hợp lệ (hỗ trợ K, M, B, T, Qa, Qi, Sx, Sp).',
+        });
+        return;
+      }
+      if (parsedAmount.isInf) {
+        res.status(400).json({
+          error: 'Không thể gửi giá trị INF. Tài khoản thường và Admin chỉ nhận tối đa trong tầm Sp.',
+        });
+        return;
+      }
+      if (parsedAmount.amount <= 0n) {
+        res.status(400).json({ error: 'Số dư Linh Thạch gửi đi phải lớn hơn 0.' });
+        return;
+      }
+
+      const senderIsOwner = isUserOwner(sender);
+      const senderKey = `${sender.authType}:${sender.identifier.trim().toLowerCase()}`;
+      const map = await readUserProfilesMapAsync();
+      const senderExisting: StoredUserProfileRecord = map[senderKey] || {
+        key: senderKey,
+        displayName: '',
+        avatarUrl: '',
+        linhThach: 0,
+        linhThachExact: '0',
+        linhThachInf: false,
+        linhThachUnlocked: senderIsOwner,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const senderUnlocked = senderIsOwner || Boolean(senderExisting.linhThachUnlocked);
+      if (!senderUnlocked) {
+        res.status(403).json({
+          error:
+            'Số dư Linh Thạch của bạn đang bị khoá. Chỉ Owner hoặc Admin mới có quyền mở số dư cho bạn trước khi gửi Gift.',
+        });
+        return;
+      }
+
+      const senderState = getProfileLinhThachBigInt({
+        linhThach: senderExisting.linhThach,
+        linhThachExact: senderExisting.linhThachExact,
+        linhThachInf: senderIsOwner ? Boolean(senderExisting.linhThachInf) : false,
+      });
+
+      if (!senderState.isInf && senderState.amount < parsedAmount.amount) {
+        res.status(400).json({
+          error: `Số dư Linh Thạch không đủ (hiện có ${formatLinhThachCompact(
+            senderState.amount,
+            senderState.amount.toString(),
+            false
+          )} · ${formatLinhThachFull(senderState.amount)}).`,
+        });
+        return;
+      }
+
+      const users = await readUsersAsync();
+      const preferredType: AuthProviderType = rawRecipient.includes('@') ? 'gmail' : 'roblox';
+      const targetUser =
+        users.find((u) => u.authType === preferredType && u.identifier === rawRecipient) ||
+        users.find((u) => u.identifier === rawRecipient);
+
+      if (!targetUser) {
+        res.status(404).json({
+          error: `Không tìm thấy tài khoản "${rawRecipient}" trong hệ thống.`,
+        });
+        return;
+      }
+
+      if (targetUser.banned) {
+        res.status(403).json({
+          error: 'Không thể gửi Linh Thạch cho tài khoản đang bị cấm (Ban).',
+        });
+        return;
+      }
+
+      if (
+        targetUser.authType === sender.authType &&
+        targetUser.identifier === sender.identifier.trim().toLowerCase()
+      ) {
+        res.status(400).json({ error: 'Không thể tự gửi Gift cho chính tài khoản của bạn.' });
+        return;
+      }
+
+      const targetIsOwner = isOwnerAccount(targetUser.authType, targetUser.identifier);
+      const targetKey = `${targetUser.authType}:${targetUser.identifier}`;
+      const targetExisting: StoredUserProfileRecord = map[targetKey] || {
+        key: targetKey,
+        displayName: '',
+        avatarUrl: '',
+        linhThach: 0,
+        linhThachExact: '0',
+        linhThachInf: false,
+        linhThachUnlocked: targetIsOwner,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const targetUnlocked = targetIsOwner || Boolean(targetExisting.linhThachUnlocked);
+      if (!targetUnlocked) {
+        res.status(403).json({
+          error: `Số dư Linh Thạch của tài khoản "${targetUser.identifier}" đang bị khoá. Cần Owner hoặc Admin mở số dư cho tài khoản này trước.`,
+        });
+        return;
+      }
+
+      const targetState = getProfileLinhThachBigInt({
+        linhThach: targetExisting.linhThach,
+        linhThachExact: targetExisting.linhThachExact,
+        linhThachInf: targetIsOwner ? Boolean(targetExisting.linhThachInf) : false,
+      });
+
+      const nextTargetAmount = targetState.amount + parsedAmount.amount;
+      if (!targetState.isInf && nextTargetAmount > MAX_FINITE_LINH_THACH_BIGINT) {
+        res.status(400).json({
+          error: 'Số dư của tài khoản nhận đã đạt giới hạn tối đa trong tầm Sp.',
+        });
+        return;
+      }
+
+      const nextSenderAmount = senderState.isInf
+        ? 0n
+        : senderState.amount - parsedAmount.amount;
+
+      const nowIso = new Date().toISOString();
+      const updatedSender: StoredUserProfileRecord = {
+        ...senderExisting,
+        key: senderKey,
+        linhThach: senderState.isInf ? 0 : Number(nextSenderAmount),
+        linhThachExact: senderState.isInf ? '0' : nextSenderAmount.toString(),
+        linhThachInf: senderState.isInf,
+        linhThachUnlocked: senderUnlocked,
+        giftBoxClaimed: Boolean(senderExisting.giftBoxClaimed),
+        updatedAt: nowIso,
+      };
+      const updatedTarget: StoredUserProfileRecord = {
+        ...targetExisting,
+        key: targetKey,
+        linhThach: targetState.isInf ? 0 : Number(nextTargetAmount),
+        linhThachExact: targetState.isInf ? '0' : nextTargetAmount.toString(),
+        linhThachInf: targetState.isInf,
+        linhThachUnlocked: targetUnlocked,
+        giftBoxClaimed: Boolean(targetExisting.giftBoxClaimed),
+        updatedAt: nowIso,
+      };
+
+      map[senderKey] = updatedSender;
+      map[targetKey] = updatedTarget;
+      await writeUserProfilesMapAsync(map);
+
+      const senderStoredUser = await findUserAsync(sender.authType, sender.identifier);
+      const enrichedSenderProfile = await enrichUserProfileWithGiftBoxAsync(
+        req,
+        sender,
+        {
+          displayName: updatedSender.displayName,
+          avatarUrl: updatedSender.avatarUrl,
+          linhThach: updatedSender.linhThach,
+          linhThachExact: updatedSender.linhThachExact,
+          linhThachInf: updatedSender.linhThachInf,
+          linhThachUnlocked: updatedSender.linhThachUnlocked,
+          giftBoxClaimed: updatedSender.giftBoxClaimed,
+        },
+        senderStoredUser,
+        updatedSender
+      );
+
+      res.json({
+        ok: true,
+        giftedAmount: Number(parsedAmount.amount),
+        giftedAmountExact: parsedAmount.amount.toString(),
+        recipientIdentifier: targetUser.identifier,
+        recipientAuthType: targetUser.authType,
+        profile: enrichedSenderProfile,
       });
     })
   );
@@ -3669,14 +4667,22 @@ export function createApiApp(): express.Express {
   app.get(
     '/api/admin/users',
     requireMemberListAccess,
-    asyncRoute(async (_req, res) => {
-      const users = await readUsersAsync();
+    asyncRoute(async (req, res) => {
+      const caller = extractAuthUser(req);
+      const callerCanSeeBalances = Boolean(caller && isUserAdmin(caller));
+      const [users, profilesMap] = await Promise.all([
+        readUsersAsync(),
+        readUserProfilesMapAsync(),
+      ]);
       res.json(
         users.map((u) => {
           const isOwner =
             isOwnerAccount(u.authType, u.identifier) ||
             u.identifier.toLowerCase() === DEFAULT_OWNER_EMAIL ||
             u.identifier.toLowerCase() === DEFAULT_OWNER_ROBLOX_USERNAME;
+          const profileKey = `${u.authType}:${u.identifier.trim().toLowerCase()}`;
+          const profileRecord = profilesMap[profileKey];
+          const linhThachUnlocked = isOwner ? true : Boolean(profileRecord?.linhThachUnlocked);
           return {
             identifier: u.identifier,
             authType: u.authType,
@@ -3685,10 +4691,103 @@ export function createApiApp(): express.Express {
             banned: Boolean(u.banned),
             bannedAt: u.bannedAt || null,
             bannedBy: u.bannedBy || null,
+            linhThachUnlocked,
+            ...(callerCanSeeBalances
+              ? {
+                  linhThach: profileRecord?.linhThach ?? 0,
+                  linhThachExact: profileRecord?.linhThachExact ?? '0',
+                  linhThachInf: isOwner ? Boolean(profileRecord?.linhThachInf) : false,
+                }
+              : {}),
             createdAt: u.createdAt,
           };
         })
       );
+    })
+  );
+
+  // Owner & Admin: Unlock or Lock Linh Thach balance for other users
+  app.put(
+    '/api/admin/users/linh-thach-lock',
+    requireAdminRole,
+    asyncRoute(async (req, res) => {
+      const authType: AuthProviderType = req.body?.authType === 'roblox' ? 'roblox' : 'gmail';
+      const identifier =
+        typeof req.body?.identifier === 'string' ? req.body.identifier.trim().toLowerCase() : '';
+      const unlocked = Boolean(req.body?.unlocked);
+
+      if (!identifier) {
+        res.status(400).json({ error: 'Thông tin tài khoản không hợp lệ.' });
+        return;
+      }
+
+      const isTargetOwner =
+        isOwnerAccount(authType, identifier) ||
+        identifier === DEFAULT_OWNER_EMAIL ||
+        identifier === DEFAULT_OWNER_ROBLOX_USERNAME;
+      if (isTargetOwner) {
+        res.status(400).json({
+          error: 'Số dư Linh Thạch của Chủ sở hữu (Owner) luôn được mở và không thể bị khoá.',
+        });
+        return;
+      }
+
+      const caller = extractAuthUser(req)!;
+      const callerIsOwner = isUserOwner(caller);
+      if (
+        !callerIsOwner &&
+        caller.authType === authType &&
+        caller.identifier.trim().toLowerCase() === identifier
+      ) {
+        res.status(403).json({
+          error:
+            'Admin không thể tự mở hoặc khoá số dư Linh Thạch của chính mình. Chỉ Owner hoặc Admin khác mới có thể thao tác.',
+        });
+        return;
+      }
+
+      const users = await readUsersAsync();
+      const target = users.find((u) => u.authType === authType && u.identifier === identifier);
+      if (!target) {
+        res.status(404).json({ error: 'Không tìm thấy thành viên trong hệ thống.' });
+        return;
+      }
+
+      const key = `${target.authType}:${target.identifier}`;
+      const map = await readUserProfilesMapAsync();
+      const existing = map[key] || {
+        key,
+        displayName: '',
+        avatarUrl: '',
+        linhThach: 0,
+        linhThachExact: '0',
+        linhThachInf: false,
+        linhThachUnlocked: false,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const updated: StoredUserProfileRecord = {
+        ...existing,
+        key,
+        linhThachInf: false,
+        linhThachUnlocked: unlocked,
+        giftBoxClaimed: Boolean(existing.giftBoxClaimed),
+        updatedAt: new Date().toISOString(),
+      };
+      map[key] = updated;
+      await writeUserProfilesMapAsync(map);
+
+      res.json({
+        ok: true,
+        user: {
+          identifier: target.identifier,
+          authType: target.authType,
+          linhThachUnlocked: updated.linhThachUnlocked,
+          linhThach: updated.linhThach,
+          linhThachExact: updated.linhThachExact,
+          linhThachInf: false,
+        },
+      });
     })
   );
 

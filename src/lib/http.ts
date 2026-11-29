@@ -1,3 +1,5 @@
+import { getOrCreateClientDeviceId } from './device.ts';
+
 export function getApiBase(): string {
   const envBase =
     (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env
@@ -25,6 +27,12 @@ export function apiFetch(path: string, init: RequestInit = {}): Promise<Response
   const headers = new Headers(init.headers);
   if (!headers.has('X-Requested-With')) {
     headers.set('X-Requested-With', 'XMLHttpRequest');
+  }
+  if (!headers.has('X-Device-Id')) {
+    const deviceId = getOrCreateClientDeviceId();
+    if (deviceId) {
+      headers.set('X-Device-Id', deviceId);
+    }
   }
   return fetch(apiUrl(path), {
     ...init,
