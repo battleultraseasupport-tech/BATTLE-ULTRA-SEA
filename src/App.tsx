@@ -243,8 +243,8 @@ export default function App() {
   const isManager = currentUser?.role === 'manager';
   const isTester = currentUser?.role === 'tester';
 
-  // Mọi thành viên đã đăng nhập đều có thể vào menu Thành viên (thành viên xem lịch sử giao dịch của mình, admin/owner quản lý & xem toàn bộ)
-  const canViewMembers = Boolean(currentUser);
+  // Chỉ Owner và Admin mới thấy mục quản lý Thành Viên
+  const canViewMembers = isAdmin;
 
   // Chỉ Chủ sở hữu (Owner) mới có quyền sửa vai trò (Admin và Quản lý không có quyền sửa vai trò)
   const canEditRoles = isOwner;
@@ -1164,7 +1164,7 @@ export default function App() {
               </span>
             ) : page === 'members' ? (
               <span className="text-white underline underline-offset-8 decoration-cyan-400 whitespace-nowrap shrink-0">
-                {isAdmin ? 'Quản Lý Thành Viên & Giao Dịch' : 'Lịch Sử Chuyển Linh Thạch'}
+                Quản Lý Thành Viên Hệ Thống
               </span>
             ) : (
               <span className="text-white underline underline-offset-8 decoration-amber-400 whitespace-nowrap shrink-0">
@@ -1237,6 +1237,8 @@ export default function App() {
             onProfileUpdated={(updated) => setUserProfile(updated)}
             onSwitchSession={handleSwitchSession}
             onOpenAuthGate={(mode) => setAddAccountMode(mode)}
+            onOpenMembers={isAdmin ? () => navigateTo('members') : undefined}
+            onRecoverToken={recoverAuthToken}
             onLogout={handleLogout}
             onBack={() => navigateTo('announcement')}
           />
@@ -1272,7 +1274,7 @@ export default function App() {
             codes={portalState.codes ?? []}
             onUpdateCodes={handleUpdateCodes}
           />
-        ) : page === 'members' ? (
+        ) : page === 'members' && canViewMembers ? (
           <MembersView
             authToken={authToken || ''}
             currentUser={currentUser}

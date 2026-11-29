@@ -21,37 +21,10 @@ import {
   Link2,
   Lock,
   Unlock,
-  ArrowRightLeft,
-  ArrowDownLeft,
-  ArrowUpRight,
-  History,
-  Clock,
 } from 'lucide-react';
-import type { AuthProviderType, AuthUser, UserRole, LinhThachTransaction } from '../types.ts';
+import type { AuthProviderType, AuthUser, UserRole } from '../types.ts';
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
-import {
-  formatLinhThachCompact,
-  formatLinhThachFull,
-  LINH_THACH_ICON_URL,
-} from '../lib/linhThach.ts';
 import { ConfirmButton, DeclineButton } from './TactileButtons.tsx';
-
-function formatTxDate(isoString: string): string {
-  try {
-    const d = new Date(isoString);
-    if (isNaN(d.getTime())) return isoString;
-    return d.toLocaleString('vi-VN', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-    });
-  } catch {
-    return isoString;
-  }
-}
 
 interface MembersViewProps {
   authToken: string;
@@ -112,20 +85,6 @@ export function MembersView({
     currentUser?.identifier?.toLowerCase() === 'battleultraseasupport@gmail.com' ||
     currentUser?.identifier?.toLowerCase() === 'battleultraseasupport' ||
     currentUser?.identifier?.toLowerCase() === 'hieuchoyyyyy';
-
-  const isCallerAdmin = isCallerOwner || currentUser?.role === 'admin';
-
-  // Tabs for Admin / Owner:
-  // 'members' = Quản Lý Thành Viên
-  // 'all-tx' = Tất Cả Giao Dịch
-  // 'my-tx' = Lịch Sử Của Tôi
-  const [adminTab, setAdminTab] = useState<'members' | 'all-tx' | 'my-tx'>('members');
-
-  // Transactions state
-  const [myTransactions, setMyTransactions] = useState<LinhThachTransaction[]>([]);
-  const [allTransactions, setAllTransactions] = useState<LinhThachTransaction[]>([]);
-  const [txSearch, setTxSearch] = useState('');
-  const [myTxFilter, setMyTxFilter] = useState<'all' | 'in' | 'out'>('all');
 
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -555,7 +514,6 @@ export function MembersView({
   };
 
   const fetchMembers = async (options?: { silent?: boolean }) => {
-    if (!isCallerAdmin) return;
     if (!options?.silent) {
       setLoading(true);
     }
@@ -576,48 +534,9 @@ export function MembersView({
     }
   };
 
-  const fetchMyTransactions = async () => {
-    try {
-      const res = await memberApiFetch('/api/transactions/my');
-      const data = await readJsonSafe<{ ok?: boolean; transactions?: LinhThachTransaction[]; error?: string }>(res);
-      if (res.ok && Array.isArray(data.transactions)) {
-        setMyTransactions(data.transactions);
-      }
-    } catch {
-      // Ignore background tx load error
-    }
-  };
-
-  const fetchAllTransactions = async () => {
-    if (!isCallerAdmin) return;
-    try {
-      const res = await memberApiFetch('/api/transactions/all');
-      const data = await readJsonSafe<{ ok?: boolean; transactions?: LinhThachTransaction[]; error?: string }>(res);
-      if (res.ok && Array.isArray(data.transactions)) {
-        setAllTransactions(data.transactions);
-      }
-    } catch {
-      // Ignore background tx load error
-    }
-  };
-
   useEffect(() => {
-    if (isCallerAdmin) {
-      setLoading(true);
-      void Promise.allSettled([
-        fetchMembers({ silent: true }),
-        fetchAllTransactions(),
-        fetchMyTransactions(),
-      ]).finally(() => {
-        setLoading(false);
-      });
-    } else {
-      setLoading(true);
-      void fetchMyTransactions().finally(() => {
-        setLoading(false);
-      });
-    }
-  }, [authToken, isCallerAdmin]);
+    void fetchMembers();
+  }, [authToken]);
 
   const handleUpdateRole = async (authType: AuthProviderType, identifier: string, role: UserRole) => {
     setErrorMsg(null);
@@ -757,69 +676,6 @@ export function MembersView({
     }
   };
 
-  const myNormId = currentUser?.identifier?.trim().toLowerCase() || '';
-  const myAuthType = currentUser?.authType;
-
-  // Filtered personal transactions (Nhận +, Chuyển -)
-  const myFilteredTransactions = useMemo(() => {
-    return myTransactions.filter((tx) => {
-      const isIncoming =
-        tx.recipientIdentifier.trim().toLowerCase() === myNormId &&
-        tx.recipientAuthType === myAuthType;
-      const isOutgoing =
-        tx.senderIdentifier.trim().toLowerCase() === myNormId &&
-        tx.senderAuthType === myAuthType;
-
-      if (myTxFilter === 'in' && !isIncoming) return false;
-      if (myTxFilter === 'out' && !isOutgoing) return false;
-
-      if (txSearch.trim()) {
-        const q = txSearch.trim().toLowerCase();
-        const matchSender = tx.senderIdentifier.toLowerCase().includes(q);
-        const matchRecipient = tx.recipientIdentifier.toLowerCase().includes(q);
-        if (!matchSender && !matchRecipient) return false;
-      }
-
-      return true;
-    });
-  }, [myTransactions, myNormId, myAuthType, myTxFilter, txSearch]);
-
-  // Personal transactions count
-  const myTxCounts = useMemo(() => {
-    let inCount = 0;
-    let outCount = 0;
-    for (const tx of myTransactions) {
-      if (
-        tx.recipientIdentifier.trim().toLowerCase() === myNormId &&
-        tx.recipientAuthType === myAuthType
-      ) {
-        inCount++;
-      } else if (
-        tx.senderIdentifier.trim().toLowerCase() === myNormId &&
-        tx.senderAuthType === myAuthType
-      ) {
-        outCount++;
-      }
-    }
-    return {
-      all: myTransactions.length,
-      in: inCount,
-      out: outCount,
-    };
-  }, [myTransactions, myNormId, myAuthType]);
-
-  // All transactions across system (Owner & Admin: thấy ai chuyển ai)
-  const allFilteredTransactions = useMemo(() => {
-    return allTransactions.filter((tx) => {
-      if (!txSearch.trim()) return true;
-      const q = txSearch.trim().toLowerCase();
-      return (
-        tx.senderIdentifier.toLowerCase().includes(q) ||
-        tx.recipientIdentifier.toLowerCase().includes(q)
-      );
-    });
-  }, [allTransactions, txSearch]);
-
   // Category counts (banned accounts only count in Ban, excluded from Tất cả & Thành viên/other roles)
   const counts = useMemo(() => {
     const res = {
@@ -918,46 +774,24 @@ export function MembersView({
           </button>
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300 shadow-lg">
-              {isCallerAdmin ? (
-                adminTab === 'all-tx' ? (
-                  <ArrowRightLeft className="h-5 w-5 text-amber-300" />
-                ) : adminTab === 'my-tx' ? (
-                  <History className="h-5 w-5 text-emerald-300" />
-                ) : (
-                  <Users className="h-5 w-5" />
-                )
-              ) : (
-                <History className="h-5 w-5 text-cyan-300" />
-              )}
+              <Users className="h-5 w-5" />
             </div>
             <div className="min-w-0">
               <h1 className="font-display text-lg sm:text-xl font-bold text-white truncate">
-                {isCallerAdmin
-                  ? adminTab === 'all-tx'
-                    ? 'Tất Cả Giao Dịch Hệ Thống'
-                    : adminTab === 'my-tx'
-                    ? 'Lịch Sử Giao Dịch Của Tôi'
-                    : 'Quản Lý Thành Viên Hệ Thống'
-                  : 'Lịch Sử Chuyển Linh Thạch'}
+                Quản Lý Thành Viên Hệ Thống
               </h1>
               <p className="text-xs text-slate-400">
-                {isCallerAdmin
-                  ? adminTab === 'all-tx'
-                    ? 'Xem toàn bộ lịch sử ai chuyển ai trong toàn hệ thống'
-                    : adminTab === 'my-tx'
-                    ? 'Theo dõi số dư Linh Thạch người khác chuyển cho bạn (+) và bạn chuyển đi (-)'
-                    : canEditRoles
-                    ? 'Phân loại, bổ nhiệm vai trò (Quyền Owner) và quản lý cấm thành viên'
-                    : canBanMembers
-                    ? 'Phân loại và quản lý quyền cấm thành viên (Chỉ sửa thông báo & code)'
-                    : 'Xem danh sách các thành viên trong hệ thống (Chế độ chỉ xem)'
-                  : 'Theo dõi số dư Linh Thạch người khác chuyển cho bạn (+) và bạn chuyển đi (-)'}
+                {canEditRoles
+                  ? 'Phân loại, bổ nhiệm vai trò (Quyền Owner) và quản lý cấm thành viên'
+                  : canBanMembers
+                  ? 'Phân loại và quản lý quyền cấm thành viên (Chỉ sửa thông báo & code)'
+                  : 'Xem danh sách các thành viên trong hệ thống (Chế độ chỉ xem)'}
               </p>
             </div>
           </div>
         </div>
 
-        {canResetAccounts && isCallerAdmin && adminTab === 'members' && (
+        {canResetAccounts && (
           <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
             <button
               type="button"
@@ -978,71 +812,6 @@ export function MembersView({
           </div>
         )}
       </div>
-
-      {/* 3 Main Tabs for Owner & Admin */}
-      {isCallerAdmin && (
-        <div className="mb-5 sm:mb-6 grid grid-cols-3 gap-2 rounded-2xl border border-slate-700/80 bg-[#071222] p-1.5 shadow-lg">
-          <button
-            type="button"
-            onClick={() => {
-              setAdminTab('members');
-              setTxSearch('');
-            }}
-            className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-2 sm:px-3 py-2 text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-              adminTab === 'members'
-                ? 'bg-cyan-500/25 border border-cyan-400/80 text-cyan-200 shadow-md'
-                : 'text-slate-400 hover:text-white border border-transparent hover:bg-slate-800/40'
-            }`}
-          >
-            <Users className="h-4 w-4 shrink-0" />
-            <span className="hidden sm:inline">Quản Lý Thành Viên</span>
-            <span className="sm:hidden">Thành Viên</span>
-            <span className="rounded-md bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono text-slate-300">
-              {counts.all}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setAdminTab('all-tx');
-              setTxSearch('');
-            }}
-            className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-2 sm:px-3 py-2 text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-              adminTab === 'all-tx'
-                ? 'bg-amber-400/25 border border-amber-400/80 text-amber-200 shadow-md'
-                : 'text-slate-400 hover:text-white border border-transparent hover:bg-slate-800/40'
-            }`}
-          >
-            <ArrowRightLeft className="h-4 w-4 shrink-0" />
-            <span className="hidden sm:inline">Tất Cả Giao Dịch</span>
-            <span className="sm:hidden">Tất Cả GD</span>
-            <span className="rounded-md bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono text-amber-300">
-              {allTransactions.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setAdminTab('my-tx');
-              setTxSearch('');
-            }}
-            className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-2 sm:px-3 py-2 text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-              adminTab === 'my-tx'
-                ? 'bg-emerald-500/25 border border-emerald-400/80 text-emerald-200 shadow-md'
-                : 'text-slate-400 hover:text-white border border-transparent hover:bg-slate-800/40'
-            }`}
-          >
-            <History className="h-4 w-4 shrink-0" />
-            <span className="hidden sm:inline">Lịch Sử Của Tôi</span>
-            <span className="sm:hidden">Của Tôi</span>
-            <span className="rounded-md bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono text-emerald-300">
-              {myTransactions.length}
-            </span>
-          </button>
-        </div>
-      )}
 
       {feedbackMsg && (
         <div className="mb-5 rounded-xl border border-emerald-500/50 bg-emerald-950/50 p-3.5 text-xs font-semibold text-emerald-200 flex items-center gap-2">
@@ -1067,11 +836,8 @@ export function MembersView({
         </div>
       )}
 
-      {/* View: Quản Lý Thành Viên (Owner & Admin Tab 'members') */}
-      {isCallerAdmin && adminTab === 'members' && (
-        <>
-          {/* Phân Loại Filter Tabs & Search Bar */}
-          <div className="mb-5 sm:mb-6 space-y-3">
+      {/* Phân Loại Filter Tabs & Search Bar */}
+      <div className="mb-5 sm:mb-6 space-y-3">
         {/* Filter categories: single-row horizontal scroll on phones, wrapped on desktop */}
         <div className="flex flex-nowrap items-center gap-2 overflow-x-auto pb-1 no-scrollbar sm:flex-wrap sm:overflow-visible sm:pb-0">
           <button
@@ -1453,340 +1219,7 @@ export function MembersView({
           })
         )}
       </div>
-    </>
-  )}
 
-  {/* View: Tất Cả Giao Dịch Hệ Thống (Owner & Admin Tab 'all-tx') */}
-  {isCallerAdmin && adminTab === 'all-tx' && (
-    <div className="space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-semibold text-slate-300">
-            Tổng cộng:{' '}
-            <span className="font-mono font-bold text-amber-300">
-              {allTransactions.length}
-            </span>{' '}
-            giao dịch toàn hệ thống
-          </span>
-        </div>
-
-        {/* Search Input */}
-        <div className="relative flex-1 sm:max-w-xs">
-          <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={txSearch}
-            onChange={(e) => setTxSearch(e.target.value)}
-            placeholder="Tìm tài khoản gửi hoặc nhận..."
-            className="w-full rounded-xl border border-slate-700/80 bg-[#0d1e36] py-2 pl-10 pr-8 text-xs text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none"
-          />
-          {txSearch && (
-            <button
-              type="button"
-              onClick={() => setTxSearch('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="space-y-3">
-        {loading ? (
-          <div className="flex items-center justify-center py-20 text-slate-400 gap-2">
-            <Loader2 className="h-6 w-6 animate-spin text-cyan-400" />
-            <span className="text-sm">Đang tải lịch sử giao dịch hệ thống...</span>
-          </div>
-        ) : allFilteredTransactions.length === 0 ? (
-          <div className="rounded-2xl border border-slate-700/60 bg-[#0d1e36] p-10 text-center text-sm text-slate-400">
-            {txSearch
-              ? `Không tìm thấy giao dịch nào khớp với "${txSearch}".`
-              : 'Chưa có giao dịch Linh Thạch nào được ghi nhận trong hệ thống.'}
-          </div>
-        ) : (
-          allFilteredTransactions.map((tx) => {
-            const formattedAmount = formatLinhThachCompact(tx.amount, tx.amountExact);
-            const fullAmount = formatLinhThachFull(
-              BigInt(tx.amountExact || (typeof tx.amount === 'number' ? tx.amount : 0))
-            );
-
-            return (
-              <div
-                key={tx.id}
-                className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 rounded-2xl border border-slate-700/80 bg-[#0d1e36] p-4 sm:p-5 shadow-lg transition-colors hover:border-slate-600"
-              >
-                <div className="flex min-w-0 items-center gap-3.5">
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-500/15 text-amber-300">
-                    <ArrowRightLeft className="h-5 w-5" />
-                  </div>
-
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm">
-                      {/* Sender */}
-                      <div className="flex items-center gap-1">
-                        {tx.senderIdentifier === 'he-thong' ? (
-                          <span className="text-amber-300 font-bold">Hệ Thống</span>
-                        ) : (
-                          <span className="text-cyan-200 font-mono font-bold">
-                            {tx.senderIdentifier}
-                          </span>
-                        )}
-                        <span className="text-[10px] text-slate-400">
-                          ({tx.senderAuthType === 'gmail' ? 'Gmail' : 'Roblox'})
-                        </span>
-                      </div>
-
-                      <span className="text-slate-500 font-bold">➔</span>
-
-                      {/* Recipient */}
-                      <div className="flex items-center gap-1">
-                        <span className="text-emerald-300 font-mono font-bold">
-                          {tx.recipientIdentifier}
-                        </span>
-                        <span className="text-[10px] text-slate-400">
-                          ({tx.recipientAuthType === 'gmail' ? 'Gmail' : 'Roblox'})
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-400">
-                      <Clock className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                      <span className="tabular-nums">{formatTxDate(tx.createdAt)}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Amount */}
-                <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center border-t sm:border-t-0 border-slate-800/80 pt-2 sm:pt-0 shrink-0">
-                  <div
-                    title={`${fullAmount} Linh Thạch`}
-                    className="inline-flex items-center gap-1.5 font-mono text-base sm:text-lg font-black"
-                  >
-                    <span className="text-amber-400 drop-shadow-[0_0_8px_rgba(245,158,11,0.4)]">
-                      {formattedAmount}
-                    </span>
-                    <img
-                      src={LINH_THACH_ICON_URL}
-                      alt="Linh Thạch"
-                      className="h-5 w-5 object-contain shrink-0 drop-shadow-[0_0_6px_rgba(245,158,11,0.5)]"
-                    />
-                  </div>
-                  <span className="text-[10px] text-slate-400 hidden sm:inline">Linh Thạch</span>
-                </div>
-              </div>
-            );
-          })
-        )}
-      </div>
-    </div>
-  )}
-
-  {/* View: Lịch Sử Chuyển Linh Thạch Của Tôi (Regular Members & Admin/Owner Tab 'my-tx') */}
-  {(!isCallerAdmin || adminTab === 'my-tx') && (
-    <div className="space-y-4">
-      {/* Filter Categories for Personal Transactions */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar sm:pb-0">
-          <button
-            type="button"
-            onClick={() => setMyTxFilter('all')}
-            className={`inline-flex min-h-[40px] shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
-              myTxFilter === 'all'
-                ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
-                : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
-            }`}
-          >
-            <span>Tất cả</span>
-            <span className="rounded-md bg-slate-800 px-1.5 py-0.2 text-[10px] text-slate-300 font-mono">
-              {myTxCounts.all}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setMyTxFilter('in')}
-            className={`inline-flex min-h-[40px] shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
-              myTxFilter === 'in'
-                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
-            }`}
-          >
-            <ArrowDownLeft className="h-3.5 w-3.5 text-emerald-400" />
-            <span>Được chuyển (+)</span>
-            <span className="rounded-md bg-slate-800 px-1.5 py-0.2 text-[10px] text-emerald-300 font-mono">
-              {myTxCounts.in}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setMyTxFilter('out')}
-            className={`inline-flex min-h-[40px] shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
-              myTxFilter === 'out'
-                ? 'border-rose-400 bg-rose-500/20 text-rose-200'
-                : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
-            }`}
-          >
-            <ArrowUpRight className="h-3.5 w-3.5 text-rose-400" />
-            <span>Đã chuyển (-)</span>
-            <span className="rounded-md bg-slate-800 px-1.5 py-0.2 text-[10px] text-rose-300 font-mono">
-              {myTxCounts.out}
-            </span>
-          </button>
-        </div>
-
-        {/* Search Input */}
-        <div className="relative flex-1 sm:max-w-xs">
-          <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={txSearch}
-            onChange={(e) => setTxSearch(e.target.value)}
-            placeholder="Tìm theo tên người gửi/nhận..."
-            className="w-full rounded-xl border border-slate-700/80 bg-[#0d1e36] py-2 pl-10 pr-8 text-xs text-white placeholder-slate-400 focus:border-cyan-400 focus:outline-none"
-          />
-          {txSearch && (
-            <button
-              type="button"
-              onClick={() => setTxSearch('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* List of Transactions */}
-      <div className="space-y-3">
-        {loading ? (
-          <div className="flex items-center justify-center py-20 text-slate-400 gap-2">
-            <Loader2 className="h-6 w-6 animate-spin text-cyan-400" />
-            <span className="text-sm">Đang tải lịch sử giao dịch...</span>
-          </div>
-        ) : myFilteredTransactions.length === 0 ? (
-          <div className="rounded-2xl border border-slate-700/60 bg-[#0d1e36] p-10 text-center text-sm text-slate-400">
-            {txSearch
-              ? `Không tìm thấy giao dịch nào khớp với "${txSearch}".`
-              : myTxFilter === 'in'
-              ? 'Bạn chưa nhận được Linh Thạch nào từ người khác.'
-              : myTxFilter === 'out'
-              ? 'Bạn chưa chuyển Linh Thạch nào cho người khác.'
-              : 'Bạn chưa có lịch sử giao dịch chuyển hoặc nhận Linh Thạch nào.'}
-          </div>
-        ) : (
-          myFilteredTransactions.map((tx) => {
-            const isIncoming =
-              tx.recipientIdentifier.trim().toLowerCase() === myNormId &&
-              tx.recipientAuthType === myAuthType;
-            const formattedAmount = formatLinhThachCompact(tx.amount, tx.amountExact);
-            const fullAmount = formatLinhThachFull(
-              BigInt(tx.amountExact || (typeof tx.amount === 'number' ? tx.amount : 0))
-            );
-
-            return (
-              <div
-                key={tx.id}
-                className={`relative flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 rounded-2xl border p-4 sm:p-5 shadow-lg transition-colors ${
-                  isIncoming
-                    ? 'border-emerald-500/40 bg-[#0d222e] hover:border-emerald-500/60'
-                    : 'border-rose-500/35 bg-[#1e131d] hover:border-rose-500/50'
-                }`}
-              >
-                <div className="flex min-w-0 items-center gap-3.5">
-                  <div
-                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${
-                      isIncoming
-                        ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-300'
-                        : 'border-rose-400/50 bg-rose-500/20 text-rose-300'
-                    }`}
-                  >
-                    {isIncoming ? (
-                      <ArrowDownLeft className="h-5 w-5" />
-                    ) : (
-                      <ArrowUpRight className="h-5 w-5" />
-                    )}
-                  </div>
-
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide border ${
-                          isIncoming
-                            ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
-                            : 'border-rose-400/50 bg-rose-500/20 text-rose-200'
-                        }`}
-                      >
-                        {isIncoming ? 'Nhận (+)' : 'Chuyển (-)'}
-                      </span>
-                      <span className="text-xs sm:text-sm font-bold text-white truncate">
-                        {isIncoming ? (
-                          tx.senderIdentifier === 'he-thong' ? (
-                            <span className="text-amber-300 font-bold">Quà May Mắn (Hệ Thống)</span>
-                          ) : (
-                            <>
-                              Từ:{' '}
-                              <span className="text-cyan-200 font-mono font-bold">
-                                {tx.senderIdentifier}
-                              </span>{' '}
-                              <span className="text-[11px] font-normal text-slate-400">
-                                ({tx.senderAuthType === 'gmail' ? 'Gmail' : 'Roblox'})
-                              </span>
-                            </>
-                          )
-                        ) : (
-                          <>
-                            Đến:{' '}
-                            <span className="text-cyan-200 font-mono font-bold">
-                              {tx.recipientIdentifier}
-                            </span>{' '}
-                            <span className="text-[11px] font-normal text-slate-400">
-                              ({tx.recipientAuthType === 'gmail' ? 'Gmail' : 'Roblox'})
-                            </span>
-                          </>
-                        )}
-                      </span>
-                    </div>
-
-                    <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-400">
-                      <Clock className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                      <span className="tabular-nums">{formatTxDate(tx.createdAt)}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Amount with amber gold font and crystal icon */}
-                <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center border-t sm:border-t-0 border-slate-800/80 pt-2 sm:pt-0 shrink-0">
-                  <div
-                    title={`${fullAmount} Linh Thạch`}
-                    className="inline-flex items-center gap-1.5 font-mono text-base sm:text-lg font-black"
-                  >
-                    <span
-                      className={`font-black ${
-                        isIncoming ? 'text-emerald-400' : 'text-rose-400'
-                      }`}
-                    >
-                      {isIncoming ? '+' : '-'}
-                    </span>
-                    <span className="text-amber-400 drop-shadow-[0_0_8px_rgba(245,158,11,0.4)]">
-                      {formattedAmount}
-                    </span>
-                    <img
-                      src={LINH_THACH_ICON_URL}
-                      alt="Linh Thạch"
-                      className="h-5 w-5 object-contain shrink-0 drop-shadow-[0_0_6px_rgba(245,158,11,0.5)]"
-                    />
-                  </div>
-                  <span className="text-[10px] text-slate-400 hidden sm:inline">Linh Thạch</span>
-                </div>
-              </div>
-            );
-          })
-        )}
-      </div>
-    </div>
-  )}
       {banConfirmTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3.5 sm:p-4 backdrop-blur-sm">
           <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-700 bg-[#0b1628] p-4 sm:p-6 shadow-2xl">

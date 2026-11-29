@@ -1,14 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDownLeft,
   ArrowLeft,
   ArrowLeftRight,
+  ArrowUpRight,
   Camera,
   Check,
   CheckCircle2,
+  Clock,
   Eye,
   EyeOff,
   Gamepad2,
   Gift,
+  History,
   KeyRound,
   Loader2,
   Lock,
@@ -18,7 +22,9 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  Search,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
@@ -31,10 +37,27 @@ import {
   LINH_THACH_UNIT_TIERS,
   parseLinhThachValue,
 } from '../lib/linhThach.ts';
-import type { AuthUser, UserProfile } from '../types.ts';
+import type { AuthUser, LinhThachTransaction, UserProfile } from '../types.ts';
 import type { SavedAccountSession } from './AccountMenu.tsx';
 import { HumanVerifyModal } from './HumanVerifyBox.tsx';
 import { ConfirmButton } from './TactileButtons.tsx';
+
+function formatProfileTxDate(isoString: string): string {
+  try {
+    const d = new Date(isoString);
+    if (isNaN(d.getTime())) return isoString;
+    return d.toLocaleString('vi-VN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    });
+  } catch {
+    return isoString;
+  }
+}
 
 export const PROFILE_BANNER_IMAGE = '/assets/aistudio/images_06c52592.jpg';
 export const DEFAULT_AVATAR_IMAGE = '/assets/aistudio/file_00000000cea4820bac20e8512f3c088e_dd84808b.png';
@@ -48,11 +71,13 @@ interface ProfileViewProps {
   onProfileUpdated: (next: UserProfile) => void;
   onSwitchSession: (session: SavedAccountSession) => Promise<void>;
   onOpenAuthGate: (mode: 'login' | 'register') => void;
+  onOpenMembers?: () => void;
+  onRecoverToken?: () => Promise<string | null>;
   onLogout: () => Promise<void>;
   onBack: () => void;
 }
 
-type AccountSection = 'menu' | 'accounts' | 'password';
+type AccountSection = 'menu' | 'transactions' | 'manage-transactions' | 'accounts' | 'password';
 
 async function resizeAvatarFileToDataUrl(file: File): Promise<string> {
   if (!file.type.startsWith('image/')) {
@@ -112,6 +137,8 @@ export function ProfileView({
   onProfileUpdated,
   onSwitchSession,
   onOpenAuthGate,
+  onOpenMembers,
+  onRecoverToken,
   onLogout,
   onBack,
 }: ProfileViewProps) {
@@ -144,6 +171,13 @@ export function ProfileView({
   const [section, setSection] = useState<AccountSection>('menu');
   const [showAddOptions, setShowAddOptions] = useState(false);
 
+  // Transactions states (personal for all users, all-tx management for owner & admin)
+  const [myTransactions, setMyTransactions] = useState<LinhThachTransaction[]>([]);
+  const [allTransactions, setAllTransactions] = useState<LinhThachTransaction[]>([]);
+  const [txLoading, setTxLoading] = useState(false);
+  const [myTxFilter, setMyTxFilter] = useState<'all' | 'in' | 'out'>('all');
+  const [txSearch, setTxSearch] = useState('');
+
   // Change password states
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -166,6 +200,7 @@ export function ProfileView({
     currentUser.identifier.toLowerCase() === 'battleultraseasupport@gmail.com' ||
     currentUser.identifier.toLowerCase() === 'battleultraseasupport' ||
     currentUser.identifier.toLowerCase() === 'hieuchoyyyyy';
+  const isAdminUser = isOwnerUser || currentUser.role === 'admin';
 
   const roleLabel = isOwnerUser
     ? 'Chủ sở hữu (Owner)'
@@ -178,6 +213,106 @@ export function ProfileView({
     : isGmail
     ? 'Thành viên (Gmail)'
     : 'Thành viên (Roblox)';
+
+  const profileApiFetch = async (path: string, init: RequestInit = {}): Promise<Response> => {
+    const sendWithToken = (tokenValue: string) => {
+      const headers = new Headers(init.headers);
+      if (tokenValue) {
+        headers.set('Authorization', `Bearer ${tokenValue}`);
+      } else {
+        headers.delete('Authorization');
+      }
+      return apiFetch(path, { ...init, headers });
+    };
+    const firstRes = await sendWithToken(authToken);
+    if (firstRes.status !== 401 || !onRecoverToken) {
+      return firstRes;
+    }
+    const recoveredToken = await onRecoverToken();
+    if (!recoveredToken) {
+      return firstRes;
+    }
+    return sendWithToken(recoveredToken);
+  };
+
+  const fetchMyTransactions = async () => {
+    try {
+      const res = await profileApiFetch('/api/transactions/my');
+      const data = await readJsonSafe<{ ok?: boolean; transactions?: LinhThachTransaction[] }>(res);
+      if (res.ok && Array.isArray(data.transactions)) {
+        setMyTransactions(data.transactions);
+      }
+    } catch {
+      // Ignore error
+    }
+  };
+
+  const fetchAllTransactions = async () => {
+    if (!isAdminUser) return;
+    try {
+      const res = await profileApiFetch('/api/transactions/all');
+      const data = await readJsonSafe<{ ok?: boolean; transactions?: LinhThachTransaction[] }>(res);
+      if (res.ok && Array.isArray(data.transactions)) {
+        setAllTransactions(data.transactions);
+      }
+    } catch {
+      // Ignore error
+    }
+  };
+
+  const refreshTransactions = async () => {
+    setTxLoading(true);
+    try {
+      if (isAdminUser) {
+        await Promise.allSettled([fetchMyTransactions(), fetchAllTransactions()]);
+      } else {
+        await fetchMyTransactions();
+      }
+    } finally {
+      setTxLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshTransactions();
+  }, [authToken, currentUser.identifier, currentUser.authType, isAdminUser]);
+
+  const myNormId = currentUser.identifier.trim().toLowerCase();
+  const myAuthType = currentUser.authType;
+
+  const myFilteredTransactions = useMemo(() => {
+    return myTransactions.filter((tx) => {
+      const isIncoming =
+        tx.recipientIdentifier.trim().toLowerCase() === myNormId &&
+        tx.recipientAuthType === myAuthType;
+      const isOutgoing =
+        tx.senderIdentifier.trim().toLowerCase() === myNormId &&
+        tx.senderAuthType === myAuthType;
+
+      if (myTxFilter === 'in' && !isIncoming) return false;
+      if (myTxFilter === 'out' && !isOutgoing) return false;
+
+      if (txSearch.trim()) {
+        const q = txSearch.trim().toLowerCase();
+        return (
+          tx.senderIdentifier.toLowerCase().includes(q) ||
+          tx.recipientIdentifier.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [myTransactions, myNormId, myAuthType, myTxFilter, txSearch]);
+
+  const allFilteredTransactions = useMemo(() => {
+    return allTransactions.filter((tx) => {
+      if (!txSearch.trim()) return true;
+      const q = txSearch.trim().toLowerCase();
+      return (
+        tx.senderIdentifier.toLowerCase().includes(q) ||
+        tx.recipientIdentifier.toLowerCase().includes(q)
+      );
+    });
+  }, [allTransactions, txSearch]);
 
   useEffect(() => {
     setAvatarError(false);
@@ -394,6 +529,7 @@ export function ProfileView({
         throw new Error(data.error || 'Không thể gửi Linh Thạch.');
       }
       onProfileUpdated(data.profile);
+      void refreshTransactions();
       setGiftSuccess(
         `Đã gửi thành công ${formatLinhThachCompact(
           parsedAmount.amount,
@@ -963,6 +1099,62 @@ export function ProfileView({
       <section className="mt-5 rounded-2xl border border-white/15 bg-[#081326]/70 backdrop-blur-md p-4 sm:p-6 shadow-xl">
         {section === 'menu' && (
           <div className="space-y-2.5">
+            {/* Lịch Sử Giao Dịch cho tất cả mọi người */}
+            <button
+              type="button"
+              onClick={() => {
+                setTxSearch('');
+                setMyTxFilter('all');
+                setSection('transactions');
+                void refreshTransactions();
+              }}
+              className="flex w-full items-center justify-between rounded-xl border border-slate-700/80 bg-[#0d1e36] px-4 py-3.5 text-left text-sm font-semibold text-slate-100 transition-colors hover:border-emerald-400/60 hover:bg-[#112645] cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <History className="h-4 w-4 text-emerald-300 shrink-0" />
+                <span>Lịch Sử Giao Dịch</span>
+              </span>
+              <span className="rounded-md bg-slate-800 px-2 py-0.5 text-xs font-mono text-emerald-300">
+                {myTransactions.length}
+              </span>
+            </button>
+
+            {/* Quản Lý Giao Dịch & Thành Viên: Chỉ hiển thị cho Owner và Admin */}
+            {isAdminUser && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTxSearch('');
+                    setSection('manage-transactions');
+                    void refreshTransactions();
+                  }}
+                  className="flex w-full items-center justify-between rounded-xl border border-amber-400/35 bg-[#0d1e36] px-4 py-3.5 text-left text-sm font-semibold text-amber-100 transition-colors hover:border-amber-400/70 hover:bg-[#112645] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <ArrowLeftRight className="h-4 w-4 text-amber-300 shrink-0" />
+                    <span>Quản Lý Giao Dịch (Tất Cả)</span>
+                  </span>
+                  <span className="rounded-md bg-slate-800 px-2 py-0.5 text-xs font-mono text-amber-300">
+                    {allTransactions.length}
+                  </span>
+                </button>
+
+                {onOpenMembers && (
+                  <button
+                    type="button"
+                    onClick={onOpenMembers}
+                    className="flex w-full items-center justify-between rounded-xl border border-cyan-400/35 bg-[#0d1e36] px-4 py-3.5 text-left text-sm font-semibold text-cyan-100 transition-colors hover:border-cyan-400/70 hover:bg-[#112645] cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <Users className="h-4 w-4 text-cyan-300 shrink-0" />
+                      <span>Quản Lý Thành Viên</span>
+                    </span>
+                  </button>
+                )}
+              </>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -1003,6 +1195,303 @@ export function ProfileView({
                 <span>Đăng Xuất</span>
               </span>
             </button>
+          </div>
+        )}
+
+        {/* Section: Lịch Sử Giao Dịch Cá Nhân (+ nhận, - chuyển) cho tất cả mọi người */}
+        {section === 'transactions' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setSection('menu')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#071222] px-3 py-1.5 text-xs font-bold text-slate-200 hover:border-emerald-400/60 hover:text-emerald-200 cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>Quay lại</span>
+              </button>
+              <span className="text-xs sm:text-sm font-bold text-white">
+                Lịch Sử Giao Dịch Của Bạn
+              </span>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar sm:pb-0">
+                <button
+                  type="button"
+                  onClick={() => setMyTxFilter('all')}
+                  className={`inline-flex min-h-[36px] shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-bold transition-colors cursor-pointer ${
+                    myTxFilter === 'all'
+                      ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                      : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <span>Tất cả</span>
+                  <span className="rounded bg-slate-800 px-1.5 py-0.2 text-[10px] font-mono">
+                    {myTransactions.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMyTxFilter('in')}
+                  className={`inline-flex min-h-[36px] shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-bold transition-colors cursor-pointer ${
+                    myTxFilter === 'in'
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                      : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <ArrowUpRight className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>Nhận (+)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMyTxFilter('out')}
+                  className={`inline-flex min-h-[36px] shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-bold transition-colors cursor-pointer ${
+                    myTxFilter === 'out'
+                      ? 'border-rose-400 bg-rose-500/20 text-rose-200'
+                      : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <ArrowDownLeft className="h-3.5 w-3.5 text-rose-400" />
+                  <span>Chuyển (-)</span>
+                </button>
+              </div>
+
+              <div className="relative flex-1 sm:max-w-[210px]">
+                <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={txSearch}
+                  onChange={(e) => setTxSearch(e.target.value)}
+                  placeholder="Tìm tài khoản..."
+                  className="w-full rounded-xl border border-slate-700/80 bg-[#071222] py-1.5 pl-8 pr-7 text-xs text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                />
+                {txSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setTxSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-0.5">
+              {txLoading ? (
+                <div className="flex items-center justify-center py-12 text-slate-400 gap-2">
+                  <Loader2 className="h-5 w-5 animate-spin text-cyan-400" />
+                  <span className="text-xs">Đang tải lịch sử giao dịch...</span>
+                </div>
+              ) : myFilteredTransactions.length === 0 ? (
+                <div className="rounded-xl border border-slate-700/60 bg-[#071222] p-8 text-center text-xs text-slate-400">
+                  {txSearch
+                    ? `Không tìm thấy giao dịch nào khớp với "${txSearch}".`
+                    : 'Bạn chưa có lịch sử giao dịch Linh Thạch nào.'}
+                </div>
+              ) : (
+                myFilteredTransactions.map((tx) => {
+                  const isIncoming =
+                    tx.recipientIdentifier.trim().toLowerCase() === myNormId &&
+                    tx.recipientAuthType === myAuthType;
+                  const formattedAmount = formatLinhThachCompact(tx.amount, tx.amountExact);
+                  const fullAmount = formatLinhThachFull(
+                    BigInt(tx.amountExact || (typeof tx.amount === 'number' ? tx.amount : 0))
+                  );
+
+                  return (
+                    <div
+                      key={tx.id}
+                      className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border p-3.5 ${
+                        isIncoming
+                          ? 'border-emerald-500/40 bg-[#0b2029]'
+                          : 'border-rose-500/35 bg-[#1c111b]'
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <div
+                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
+                            isIncoming
+                              ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-300'
+                              : 'border-rose-400/50 bg-rose-500/20 text-rose-300'
+                          }`}
+                        >
+                          {isIncoming ? (
+                            <ArrowUpRight className="h-4 w-4" />
+                          ) : (
+                            <ArrowDownLeft className="h-4 w-4" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white truncate">
+                            {isIncoming ? (
+                              tx.senderIdentifier === 'he-thong' ? (
+                                <span className="text-amber-300">Quà May Mắn (Hệ Thống)</span>
+                              ) : (
+                                <>
+                                  Từ:{' '}
+                                  <span className="font-mono text-cyan-200">
+                                    {tx.senderIdentifier}
+                                  </span>{' '}
+                                  <span className="font-normal text-slate-400">
+                                    ({tx.senderAuthType === 'gmail' ? 'Gmail' : 'Roblox'})
+                                  </span>
+                                </>
+                              )
+                            ) : (
+                              <>
+                                Đến:{' '}
+                                <span className="font-mono text-cyan-200">
+                                  {tx.recipientIdentifier}
+                                </span>{' '}
+                                <span className="font-normal text-slate-400">
+                                  ({tx.recipientAuthType === 'gmail' ? 'Gmail' : 'Roblox'})
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-400">
+                            <Clock className="h-3 w-3 shrink-0 text-slate-500" />
+                            <span className="tabular-nums">{formatProfileTxDate(tx.createdAt)}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        title={`${fullAmount} Linh Thạch`}
+                        className="inline-flex items-center justify-end gap-1 font-mono text-sm sm:text-base font-extrabold shrink-0"
+                      >
+                        <span className={isIncoming ? 'text-emerald-400' : 'text-rose-400'}>
+                          {isIncoming ? '+' : '-'}
+                        </span>
+                        <span className="text-amber-400">{formattedAmount}</span>
+                        <img
+                          src={LINH_THACH_ICON_URL}
+                          alt="Linh Thạch"
+                          className="h-4 w-4 object-contain shrink-0"
+                        />
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Section: Quản Lý Giao Dịch Toàn Hệ Thống (Chỉ Owner & Admin) */}
+        {isAdminUser && section === 'manage-transactions' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setSection('menu')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#071222] px-3 py-1.5 text-xs font-bold text-slate-200 hover:border-amber-400/60 hover:text-amber-200 cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>Quay lại</span>
+              </button>
+              <span className="text-xs sm:text-sm font-bold text-amber-200">
+                Quản Lý Giao Dịch (Ai Chuyển Ai)
+              </span>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <span className="text-xs font-semibold text-slate-300">
+                Tổng cộng:{' '}
+                <span className="font-mono font-bold text-amber-300">
+                  {allTransactions.length}
+                </span>{' '}
+                giao dịch
+              </span>
+              <div className="relative flex-1 sm:max-w-xs">
+                <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={txSearch}
+                  onChange={(e) => setTxSearch(e.target.value)}
+                  placeholder="Tìm người gửi hoặc người nhận..."
+                  className="w-full rounded-xl border border-slate-700/80 bg-[#071222] py-1.5 pl-8 pr-7 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                />
+                {txSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setTxSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-0.5">
+              {txLoading ? (
+                <div className="flex items-center justify-center py-12 text-slate-400 gap-2">
+                  <Loader2 className="h-5 w-5 animate-spin text-amber-400" />
+                  <span className="text-xs">Đang tải toàn bộ giao dịch...</span>
+                </div>
+              ) : allFilteredTransactions.length === 0 ? (
+                <div className="rounded-xl border border-slate-700/60 bg-[#071222] p-8 text-center text-xs text-slate-400">
+                  {txSearch
+                    ? `Không tìm thấy giao dịch nào khớp với "${txSearch}".`
+                    : 'Chưa có giao dịch Linh Thạch nào trong hệ thống.'}
+                </div>
+              ) : (
+                allFilteredTransactions.map((tx) => {
+                  const formattedAmount = formatLinhThachCompact(tx.amount, tx.amountExact);
+                  const fullAmount = formatLinhThachFull(
+                    BigInt(tx.amountExact || (typeof tx.amount === 'number' ? tx.amount : 0))
+                  );
+
+                  return (
+                    <div
+                      key={tx.id}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-slate-700/80 bg-[#0d1e36] p-3.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          {tx.senderIdentifier === 'he-thong' ? (
+                            <span className="font-bold text-amber-300">Hệ Thống</span>
+                          ) : (
+                            <span className="font-mono font-bold text-cyan-200">
+                              {tx.senderIdentifier}
+                            </span>
+                          )}
+                          <span className="text-[10px] text-slate-400">
+                            ({tx.senderAuthType === 'gmail' ? 'Gmail' : 'Roblox'})
+                          </span>
+                          <span className="font-bold text-slate-500">➔</span>
+                          <span className="font-mono font-bold text-emerald-300">
+                            {tx.recipientIdentifier}
+                          </span>
+                          <span className="text-[10px] text-slate-400">
+                            ({tx.recipientAuthType === 'gmail' ? 'Gmail' : 'Roblox'})
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-400">
+                          <Clock className="h-3 w-3 shrink-0 text-slate-500" />
+                          <span className="tabular-nums">{formatProfileTxDate(tx.createdAt)}</span>
+                        </div>
+                      </div>
+
+                      <div
+                        title={`${fullAmount} Linh Thạch`}
+                        className="inline-flex items-center justify-end gap-1 font-mono text-sm sm:text-base font-extrabold shrink-0"
+                      >
+                        <span className="text-amber-400">{formattedAmount}</span>
+                        <img
+                          src={LINH_THACH_ICON_URL}
+                          alt="Linh Thạch"
+                          className="h-4 w-4 object-contain shrink-0"
+                        />
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
         )}
 
