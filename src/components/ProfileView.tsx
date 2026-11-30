@@ -493,7 +493,7 @@ export function ProfileView({
 
   const effectiveAvatarSrc =
     !avatarError && profile.avatarUrl ? profile.avatarUrl : DEFAULT_AVATAR_IMAGE;
-  const effectiveDisplayName = profile.displayName.trim() || currentUser.identifier;
+  const effectiveDisplayName = profile.displayName.trim() || 'Chưa đặt tên hiển thị';
 
   const saveProfilePatch = async (patch: { displayName?: string; avatarUrl?: string }) => {
     setSavingProfile(true);
@@ -591,11 +591,10 @@ export function ProfileView({
     setProfileError(null);
     setProfileNotice(null);
     try {
-      const res = await apiFetch('/api/auth/profile/linh-thach', {
+      const res = await profileApiFetch('/api/auth/profile/linh-thach', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({
           linhThach: parsed.isInf ? 'inf' : parsed.amount.toString(),
@@ -673,11 +672,10 @@ export function ProfileView({
 
     setGiftBusy(true);
     try {
-      const res = await apiFetch('/api/auth/profile/gift', {
+      const res = await profileApiFetch('/api/auth/profile/gift', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({
           recipientIdentifier: cleanRecipient,
@@ -990,7 +988,11 @@ export function ProfileView({
           <div className="mt-3.5 flex flex-col items-center">
             {!editingName ? (
               <div className="inline-flex max-w-full items-center justify-center gap-2">
-                <h1 className="truncate font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white">
+                <h1
+                  className={`truncate font-display text-xl sm:text-2xl font-extrabold tracking-tight ${
+                    profile.displayName.trim() ? 'text-white' : 'text-slate-300 italic'
+                  }`}
+                >
                   {profileLoading ? 'Đang tải...' : effectiveDisplayName}
                 </h1>
                 {profile.verified && <VerifiedBadge size="md" />}

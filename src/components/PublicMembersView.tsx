@@ -269,7 +269,13 @@ export function PublicMembersView({ onBack }: PublicMembersViewProps) {
 
                   <div className="min-w-0">
                     <div className="inline-flex max-w-full items-center gap-1.5">
-                      <span className="truncate font-display text-sm sm:text-base font-bold text-white">
+                      <span
+                        className={`truncate font-display text-sm sm:text-base font-bold ${
+                          member.displayName === 'Chưa đặt tên hiển thị'
+                            ? 'text-slate-300 italic font-semibold'
+                            : 'text-white'
+                        }`}
+                      >
                         {member.displayName}
                       </span>
                       {member.verified && <VerifiedBadge size="md" />}

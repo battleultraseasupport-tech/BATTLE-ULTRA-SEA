@@ -343,18 +343,12 @@ function escapeHtml(text: string): string {
 
 function buildSafePublicDisplayName(
   rawDisplayName: string | undefined,
-  identifier: string,
+  _identifier: string,
   _authType: 'gmail' | 'roblox'
 ): string {
   const trimmed = (rawDisplayName || '').trim();
-  if (!trimmed) {
-    return 'Thành viên';
-  }
-  if (trimmed.toLowerCase() === identifier.trim().toLowerCase()) {
-    return 'Thành viên';
-  }
-  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-    return 'Thành viên';
+  if (!trimmed || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+    return 'Chưa đặt tên hiển thị';
   }
   return trimmed;
 }
@@ -1515,7 +1509,7 @@ export function createApiApp(): express.Express {
       profiles[key] = getOrBuildProfile(auth.user);
     }
     if (displayName !== undefined) {
-      profiles[key].displayName = String(displayName).slice(0, 40);
+      profiles[key].displayName = String(displayName).trim().slice(0, 40);
     }
     if (avatarUrl !== undefined) {
       const av = String(avatarUrl);
@@ -1528,7 +1522,7 @@ export function createApiApp(): express.Express {
     return res.json({ ok: true, profile: getOrBuildProfile(auth.user) });
   });
 
-  app.post('/api/auth/profile/linh-thach', (req, res) => {
+  const handleUpdateOwnerLinhThach: express.RequestHandler = (req, res) => {
     const auth = getAuthUser(req);
     if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
       return res.status(403).json({ error: 'Chỉ Owner mới được chỉnh sửa số dư trực tiếp.' });
@@ -1539,23 +1533,32 @@ export function createApiApp(): express.Express {
     if (!profiles[key]) {
       profiles[key] = getOrBuildProfile(auth.user);
     }
-    if (linhThachInf) {
+    const isInfRequest =
+      Boolean(linhThachInf) ||
+      (typeof linhThach === 'string' && linhThach.trim().toLowerCase() === 'inf');
+
+    if (isInfRequest) {
       profiles[key].linhThachInf = true;
       profiles[key].linhThachExact = '0';
       profiles[key].linhThach = 0;
     } else {
-      const exactStr =
-        typeof linhThachExact === 'string' && /^\d+$/.test(linhThachExact)
-          ? linhThachExact
+      const candidate =
+        typeof linhThachExact === 'string' && /^\d+$/.test(linhThachExact.trim())
+          ? linhThachExact.trim()
+          : typeof linhThach === 'string' && /^\d+$/.test(linhThach.trim())
+          ? linhThach.trim()
           : String(Math.max(0, Math.floor(Number(linhThach) || 0)));
+      const safeAmount = safeBigInt(candidate);
       profiles[key].linhThachInf = false;
-      profiles[key].linhThachExact = exactStr;
-      profiles[key].linhThach = Number(exactStr);
+      profiles[key].linhThachExact = safeAmount.toString();
+      profiles[key].linhThach = Number(safeAmount);
     }
     profiles[key].updatedAt = new Date().toISOString();
     writeJson('user-profiles.json', profiles);
     return res.json({ ok: true, profile: getOrBuildProfile(auth.user) });
-  });
+  };
+  app.put('/api/auth/profile/linh-thach', handleUpdateOwnerLinhThach);
+  app.post('/api/auth/profile/linh-thach', handleUpdateOwnerLinhThach);
 
   app.post('/api/auth/profile/claim-gift-box', (req, res) => {
     const auth = getAuthUser(req);
@@ -1608,10 +1611,13 @@ export function createApiApp(): express.Express {
     if (!auth) return res.status(401).json({ error: 'Unauthorized' });
     const { recipientIdentifier, amount, amountExact } = req.body || {};
     const cleanRecipient = String(recipientIdentifier || '').trim().toLowerCase();
+    const rawAmountStr = typeof amount === 'string' ? amount.trim() : '';
     const numAmount = Number(amount);
     const rawExact =
       typeof amountExact === 'string' && /^\d+$/.test(amountExact.trim())
         ? amountExact.trim()
+        : /^\d+$/.test(rawAmountStr)
+        ? rawAmountStr
         : Number.isFinite(numAmount) && numAmount > 0
         ? String(Math.floor(numAmount))
         : '0';
