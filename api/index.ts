@@ -15,16 +15,17 @@ const OWNER_IDENTIFIERS = new Set([
   'hieuchoyyyyy',
 ]);
 
-const SIGNING_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
-    ? process.env.SESSION_SECRET.trim()
-    : crypto.randomBytes(32).toString('hex');
+const KV_KEY_PREFIX = 'bus_db_v1:';
+const SESSION_SECRET_FILENAME = '.session-secret';
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 const CAPTCHA_SHAPES = ['ship', 'anchor', 'sword', 'key'] as const;
 const CAPTCHA_ANGLES = [0, 45, 90, 135, 180, 225, 270, 315] as const;
 
 const memoryDataStore = new Map<string, string>();
+const pendingRemoteWrites = new Set<Promise<void>>();
+let lastKvHydrationMs = 0;
+let hydrationInFlight: Promise<void> | null = null;
 
 function isDirWritable(dirPath: string): boolean {
   try {
@@ -69,6 +70,87 @@ function resolveWritableDataDir(): string | null {
 }
 
 const DATA_DIR = resolveWritableDataDir();
+
+function getRemoteKvConfig(): { url: string; token: string } | null {
+  const rawUrl = (
+    process.env.KV_REST_API_URL ||
+    process.env.UPSTASH_REDIS_REST_URL ||
+    ''
+  ).trim();
+  const rawToken = (
+    process.env.KV_REST_API_TOKEN ||
+    process.env.UPSTASH_REDIS_REST_TOKEN ||
+    ''
+  ).trim();
+  if (!rawUrl || !rawToken) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    return { url: rawUrl.replace(/\/+$/, ''), token: rawToken };
+  } catch {
+    return null;
+  }
+}
+
+function writeAtomicFile(dirPath: string, filename: string, content: string, mode?: number) {
+  const fpath = path.resolve(dirPath, filename);
+  if (!fpath.startsWith(dirPath + path.sep)) return;
+  const tmpPath = path.resolve(
+    dirPath,
+    `.${filename}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`
+  );
+  if (!tmpPath.startsWith(dirPath + path.sep)) return;
+  try {
+    fs.writeFileSync(tmpPath, content, mode ? { encoding: 'utf8', mode } : 'utf8');
+    fs.renameSync(tmpPath, fpath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup failure
+    }
+    throw err;
+  }
+}
+
+function resolveInitialSigningSecret(): string {
+  const fromEnv = process.env.SESSION_SECRET?.trim();
+  if (fromEnv && fromEnv.length >= 16) {
+    return fromEnv;
+  }
+  for (const dir of [DATA_DIR, SEED_DATA_DIR]) {
+    if (!dir) continue;
+    try {
+      const secretPath = path.resolve(dir, SESSION_SECRET_FILENAME);
+      if (secretPath.startsWith(dir + path.sep) && fs.existsSync(secretPath)) {
+        const stored = fs.readFileSync(secretPath, 'utf8').trim();
+        if (stored.length >= 32) {
+          if (DATA_DIR && dir !== DATA_DIR) {
+            try {
+              writeAtomicFile(DATA_DIR, SESSION_SECRET_FILENAME, stored, 0o600);
+            } catch {
+              // Ignore sync warning
+            }
+          }
+          return stored;
+        }
+      }
+    } catch {
+      // Continue to next source
+    }
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  if (DATA_DIR) {
+    try {
+      writeAtomicFile(DATA_DIR, SESSION_SECRET_FILENAME, generated, 0o600);
+    } catch (err) {
+      console.error('Warning saving session secret:', err);
+    }
+  }
+  return generated;
+}
+
+let SIGNING_SECRET = resolveInitialSigningSecret();
 
 interface StoredUser {
   identifier: string;
@@ -232,14 +314,134 @@ function readJson<T = any>(filename: string, fallback: T): T {
 function writeJson(filename: string, data: unknown) {
   const serialized = JSON.stringify(data, null, 2);
   memoryDataStore.set(filename, serialized);
-  if (!DATA_DIR) return;
-  try {
-    const fpath = path.resolve(DATA_DIR, filename);
-    if (!fpath.startsWith(DATA_DIR + path.sep)) return;
-    fs.writeFileSync(fpath, serialized, 'utf8');
-  } catch (err) {
-    console.error(`Error writing ${filename}:`, err);
+  if (DATA_DIR) {
+    try {
+      writeAtomicFile(DATA_DIR, filename, serialized);
+    } catch (err) {
+      console.error(`Error writing ${filename}:`, err);
+    }
   }
+  const kv = getRemoteKvConfig();
+  if (kv) {
+    const task = (async () => {
+      try {
+        await fetch(`${kv.url}`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${kv.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(['SET', `${KV_KEY_PREFIX}${filename}`, serialized]),
+        });
+      } catch (err) {
+        console.error(`Error syncing ${filename} to remote KV:`, err);
+      }
+    })();
+    pendingRemoteWrites.add(task);
+    void task.finally(() => {
+      pendingRemoteWrites.delete(task);
+    });
+  }
+}
+
+async function flushPendingRemoteWrites(): Promise<void> {
+  if (pendingRemoteWrites.size === 0) return;
+  await Promise.allSettled(Array.from(pendingRemoteWrites));
+}
+
+async function ensureRemoteKvHydrated(force = false): Promise<void> {
+  const kv = getRemoteKvConfig();
+  if (!kv) return;
+  const now = Date.now();
+  if (!force && lastKvHydrationMs > 0 && now - lastKvHydrationMs < 15_000) {
+    return;
+  }
+  if (hydrationInFlight) {
+    return hydrationInFlight;
+  }
+  hydrationInFlight = (async () => {
+    try {
+      const filenames = Object.keys(DEFAULT_DATA_FILES);
+      const commands: string[][] = [
+        ...filenames.map((f) => ['GET', `${KV_KEY_PREFIX}${f}`]),
+        ['GET', `${KV_KEY_PREFIX}session-secret`],
+      ];
+      const res = await fetch(`${kv.url}/pipeline`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${kv.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(commands),
+      });
+      if (!res.ok) return;
+      const results = (await res.json()) as Array<{ result?: string | null }>;
+      if (!Array.isArray(results)) return;
+
+      const seedCommands: string[][] = [];
+      for (let i = 0; i < filenames.length; i++) {
+        const fname = filenames[i];
+        const remoteVal = results[i]?.result;
+        const fallbackParsed = JSON.parse(DEFAULT_DATA_FILES[fname]);
+        if (typeof remoteVal === 'string' && remoteVal.trim()) {
+          try {
+            const parsed = JSON.parse(remoteVal);
+            if (isCompatibleShape(parsed, fallbackParsed)) {
+              memoryDataStore.set(fname, remoteVal);
+              if (DATA_DIR) {
+                try {
+                  writeAtomicFile(DATA_DIR, fname, remoteVal);
+                } catch {
+                  // Ignore local cache sync failure
+                }
+              }
+              continue;
+            }
+          } catch {
+            // Invalid remote JSON -> re-seed from local
+          }
+        }
+        const localData = readJson(fname, fallbackParsed);
+        const serialized = JSON.stringify(localData, null, 2);
+        memoryDataStore.set(fname, serialized);
+        seedCommands.push(['SET', `${KV_KEY_PREFIX}${fname}`, serialized]);
+      }
+
+      const secretResult = results[filenames.length]?.result;
+      const envSecret = process.env.SESSION_SECRET?.trim();
+      if (!envSecret || envSecret.length < 16) {
+        if (typeof secretResult === 'string' && secretResult.trim().length >= 32) {
+          SIGNING_SECRET = secretResult.trim();
+          if (DATA_DIR) {
+            try {
+              writeAtomicFile(DATA_DIR, SESSION_SECRET_FILENAME, SIGNING_SECRET, 0o600);
+            } catch {
+              // Ignore local secret cache failure
+            }
+          }
+        } else {
+          seedCommands.push(['SET', `${KV_KEY_PREFIX}session-secret`, SIGNING_SECRET]);
+        }
+      }
+
+      if (seedCommands.length > 0) {
+        await fetch(`${kv.url}/pipeline`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${kv.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(seedCommands),
+        });
+      }
+      lastKvHydrationMs = Date.now();
+    } catch (err) {
+      console.error('Warning hydrating from remote KV:', err);
+    } finally {
+      hydrationInFlight = null;
+    }
+  })();
+  return hydrationInFlight;
 }
 
 function safeBigInt(val: unknown): bigint {
@@ -647,6 +849,31 @@ export function createApiApp(): express.Express {
 
   app.use(express.json({ limit: '2mb' }));
 
+  app.use(async (req, res, next) => {
+    try {
+      await ensureRemoteKvHydrated();
+      if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) {
+        const origJson = res.json.bind(res);
+        (res as any).json = (body: any) => {
+          if (pendingRemoteWrites.size === 0) {
+            return origJson(body);
+          }
+          void flushPendingRemoteWrites()
+            .catch((err) => console.error('Remote KV flush error:', err))
+            .finally(() => {
+              if (!res.headersSent) {
+                origJson(body);
+              }
+            });
+          return res;
+        };
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Cookie parser middleware (safe against malformed percent encoding)
   app.use((req, _res, next) => {
     const cookieHeader = req.headers.cookie;
@@ -847,6 +1074,7 @@ export function createApiApp(): express.Express {
     const regLock = checkDuplicateRegistrationLock(req);
 
     const auth = getAuthUser(req);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     if (!auth) {
       return res.json({
         authenticated: false,
@@ -1332,13 +1560,15 @@ export function createApiApp(): express.Express {
     );
     writeJson('users.json', users);
 
-    const pKey = `${auth.user.authType}:${auth.user.identifier}`;
+    const rawPKey = `${auth.user.authType}:${auth.user.identifier}`;
     const profiles = readJson<Record<string, any>>('user-profiles.json', {});
+    const pKey = resolveRecordKey(profiles, rawPKey);
     delete profiles[pKey];
     writeJson('user-profiles.json', profiles);
 
     const verifications = readJson<Record<string, VerificationRecord>>('verifications.json', {});
-    delete verifications[pKey];
+    const vKey = resolveRecordKey(verifications, rawPKey);
+    delete verifications[vKey];
     writeJson('verifications.json', verifications);
 
     const locks = readJson('registration-locks.json', {
@@ -1546,7 +1776,8 @@ export function createApiApp(): express.Express {
     }
     const { linhThach, linhThachExact, linhThachInf } = req.body || {};
     const profiles = readJson<Record<string, any>>('user-profiles.json', {});
-    const key = `${auth.user.authType}:${auth.user.identifier}`;
+    const rawKey = `${auth.user.authType}:${auth.user.identifier}`;
+    const key = resolveRecordKey(profiles, rawKey);
     if (!profiles[key]) {
       profiles[key] = getOrBuildProfile(auth.user);
     }
@@ -1572,6 +1803,7 @@ export function createApiApp(): express.Express {
     }
     profiles[key].updatedAt = new Date().toISOString();
     writeJson('user-profiles.json', profiles);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     return res.json({ ok: true, profile: getOrBuildProfile(auth.user) });
   };
   app.put('/api/auth/profile/linh-thach', handleUpdateOwnerLinhThach);
@@ -1580,10 +1812,12 @@ export function createApiApp(): express.Express {
   app.post('/api/auth/profile/claim-gift-box', (req, res) => {
     const auth = getAuthUser(req);
     if (!auth) return res.status(401).json({ error: 'Unauthorized' });
-    const key = `${auth.user.authType}:${auth.user.identifier}`;
+    const rawKey = `${auth.user.authType}:${auth.user.identifier}`;
     const profiles = readJson<Record<string, any>>('user-profiles.json', {});
+    const key = resolveRecordKey(profiles, rawKey);
     const giftClaims = readJson<Record<string, any>>('gift-box-claims.json', {});
-    if (profiles[key]?.giftBoxClaimed || giftClaims[key]) {
+    const giftKey = resolveRecordKey(giftClaims, rawKey);
+    if (profiles[key]?.giftBoxClaimed || giftClaims[giftKey]) {
       return res.status(400).json({ error: 'Bạn đã mở Hộp Quà nhận Linh Thạch trước đó rồi.' });
     }
     if (!profiles[key]) {
@@ -1648,7 +1882,8 @@ export function createApiApp(): express.Express {
     }
 
     const profiles = readJson<Record<string, any>>('user-profiles.json', {});
-    const senderKey = `${auth.user.authType}:${auth.user.identifier}`;
+    const rawSenderKey = `${auth.user.authType}:${auth.user.identifier}`;
+    const senderKey = resolveRecordKey(profiles, rawSenderKey);
     const senderProfile = profiles[senderKey] || getOrBuildProfile(auth.user);
     if (!senderProfile.linhThachUnlocked) {
       return res.status(403).json({
@@ -1675,7 +1910,8 @@ export function createApiApp(): express.Express {
     }
     profiles[senderKey] = senderProfile;
 
-    const recipientKey = `${recipientUser.authType}:${recipientUser.identifier}`;
+    const rawRecipientKey = `${recipientUser.authType}:${recipientUser.identifier}`;
+    const recipientKey = resolveRecordKey(profiles, rawRecipientKey);
     const recipientProfile = profiles[recipientKey] || getOrBuildProfile(recipientUser);
     if (!recipientProfile.linhThachInf) {
       const recCur = safeBigInt(recipientProfile.linhThachExact || recipientProfile.linhThach);
@@ -1793,11 +2029,13 @@ export function createApiApp(): express.Express {
       });
     }
 
-    const key = `${targetUser.authType}:${targetUser.identifier}`;
+    const rawKey = `${targetUser.authType}:${targetUser.identifier}`;
     const verifications = readJson<Record<string, VerificationRecord>>('verifications.json', {});
     const profiles = readJson<Record<string, any>>('user-profiles.json', {});
-    if (!profiles[key]) {
-      profiles[key] = getOrBuildProfile(targetUser);
+    const vKey = resolveRecordKey(verifications, rawKey);
+    const pKey = resolveRecordKey(profiles, rawKey);
+    if (!profiles[pKey]) {
+      profiles[pKey] = getOrBuildProfile(targetUser);
     }
 
     const nowMs = Date.now();
@@ -1805,7 +2043,7 @@ export function createApiApp(): express.Express {
 
     if (mode === 'instant') {
       const safeName = buildSafePublicDisplayName(
-        profiles[key]?.displayName,
+        profiles[pKey]?.displayName,
         targetUser.identifier,
         targetUser.authType
       );
@@ -1819,7 +2057,7 @@ export function createApiApp(): express.Express {
       }
 
       const record: VerificationRecord = {
-        key,
+        key: vKey,
         identifier: targetUser.identifier,
         authType: targetUser.authType,
         status: 'verified',
@@ -1831,12 +2069,12 @@ export function createApiApp(): express.Express {
         emailSentAt: emailDispatched ? nowIso : null,
         grantedBy: auth.user.identifier,
       };
-      verifications[key] = record;
+      verifications[vKey] = record;
       writeJson('verifications.json', verifications);
 
-      profiles[key].verified = true;
-      profiles[key].verifiedAt = nowIso;
-      profiles[key].updatedAt = nowIso;
+      profiles[pKey].verified = true;
+      profiles[pKey].verifiedAt = nowIso;
+      profiles[pKey].updatedAt = nowIso;
       writeJson('user-profiles.json', profiles);
 
       return res.json({
@@ -1854,7 +2092,7 @@ export function createApiApp(): express.Express {
     // 30_days mode: set pending timer for 30 days from now
     const grantAtIso = new Date(nowMs + THIRTY_DAYS_MS).toISOString();
     const record: VerificationRecord = {
-      key,
+      key: vKey,
       identifier: targetUser.identifier,
       authType: targetUser.authType,
       status: 'pending',
@@ -1866,13 +2104,13 @@ export function createApiApp(): express.Express {
       emailSentAt: null,
       grantedBy: auth.user.identifier,
     };
-    verifications[key] = record;
+    verifications[vKey] = record;
     writeJson('verifications.json', verifications);
 
     // Ensure not verified yet until 30 days finish
-    profiles[key].verified = false;
-    profiles[key].verifiedAt = null;
-    profiles[key].updatedAt = nowIso;
+    profiles[pKey].verified = false;
+    profiles[pKey].verifiedAt = null;
+    profiles[pKey].updatedAt = nowIso;
     writeJson('user-profiles.json', profiles);
 
     return res.json({
@@ -1887,14 +2125,16 @@ export function createApiApp(): express.Express {
     if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
       return res.status(403).json({ error: 'Chỉ Owner mới có quyền gỡ xác minh.' });
     }
-    const recordKey = safeDecodeURIComponent(String(req.params.recordKey || ''));
+    const rawRecordKey = safeDecodeURIComponent(String(req.params.recordKey || ''));
     const verifications = readJson<Record<string, VerificationRecord>>('verifications.json', {});
     const profiles = readJson<Record<string, any>>('user-profiles.json', {});
-    delete verifications[recordKey];
-    if (profiles[recordKey]) {
-      profiles[recordKey].verified = false;
-      profiles[recordKey].verifiedAt = null;
-      profiles[recordKey].updatedAt = new Date().toISOString();
+    const vKey = resolveRecordKey(verifications, rawRecordKey);
+    const pKey = resolveRecordKey(profiles, rawRecordKey);
+    delete verifications[vKey];
+    if (profiles[pKey]) {
+      profiles[pKey].verified = false;
+      profiles[pKey].verifiedAt = null;
+      profiles[pKey].updatedAt = new Date().toISOString();
       writeJson('user-profiles.json', profiles);
     }
     writeJson('verifications.json', verifications);
@@ -1928,6 +2168,7 @@ export function createApiApp(): express.Express {
   // 17. Portal State / Announcements / Maintenance / Support / Codes / Discord
   app.get('/api/state', (_req, res) => {
     const state = readJson('portal-state.json', {});
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     return res.json(state);
   });
 
@@ -1938,6 +2179,7 @@ export function createApiApp(): express.Express {
     }
     const state = readJson<any>('portal-state.json', {});
     state.announcement = { ...state.announcement, ...req.body };
+    state.updatedAt = new Date().toISOString();
     writeJson('portal-state.json', state);
     return res.json(state.announcement);
   });
@@ -1947,6 +2189,7 @@ export function createApiApp(): express.Express {
     const state = readJson<any>('portal-state.json', {});
     if (!state.announcement) state.announcement = { interestCount: 0 };
     state.announcement.interestCount = Math.max(0, (state.announcement.interestCount || 0) + delta);
+    state.updatedAt = new Date().toISOString();
     writeJson('portal-state.json', state);
     return res.json({ interestCount: state.announcement.interestCount });
   });
@@ -1955,7 +2198,7 @@ export function createApiApp(): express.Express {
     const auth = getAuthUser(req);
     if (!auth) return res.status(401).json({ error: 'Unauthorized' });
     const prefs = readJson<Record<string, boolean>>('notify-preferences.json', {});
-    const key = `${auth.user.authType}:${auth.user.identifier}`;
+    const key = resolveRecordKey(prefs, `${auth.user.authType}:${auth.user.identifier}`);
     return res.json({ enabled: Boolean(prefs[key]) });
   });
 
@@ -1963,7 +2206,7 @@ export function createApiApp(): express.Express {
     const auth = getAuthUser(req);
     if (!auth) return res.status(401).json({ error: 'Unauthorized' });
     const prefs = readJson<Record<string, boolean>>('notify-preferences.json', {});
-    const key = `${auth.user.authType}:${auth.user.identifier}`;
+    const key = resolveRecordKey(prefs, `${auth.user.authType}:${auth.user.identifier}`);
     prefs[key] = Boolean(req.body?.enabled);
     writeJson('notify-preferences.json', prefs);
     return res.json({ enabled: prefs[key] });
@@ -1976,6 +2219,7 @@ export function createApiApp(): express.Express {
     }
     const state = readJson<any>('portal-state.json', {});
     state.maintenance = { ...state.maintenance, ...req.body };
+    state.updatedAt = new Date().toISOString();
     writeJson('portal-state.json', state);
     return res.json(state.maintenance);
   });
@@ -1987,6 +2231,7 @@ export function createApiApp(): express.Express {
     }
     const state = readJson<any>('portal-state.json', {});
     state.support = { ...state.support, ...req.body };
+    state.updatedAt = new Date().toISOString();
     writeJson('portal-state.json', state);
     return res.json(state.support);
   });
@@ -2026,6 +2271,7 @@ export function createApiApp(): express.Express {
     const ticketNum = (state.support?.nextTicketNumber || 0) + 1;
     if (!state.support) state.support = { nextTicketNumber: ticketNum, categories: [] };
     state.support.nextTicketNumber = ticketNum;
+    state.updatedAt = new Date().toISOString();
     writeJson('portal-state.json', state);
     const ticketCode = `TICKET-${String(ticketNum).padStart(7, '0')}`;
     return res.json({ ok: true, ticketCode, emailDispatched: false });
@@ -2038,6 +2284,7 @@ export function createApiApp(): express.Express {
     }
     const state = readJson<any>('portal-state.json', {});
     state.codes = Array.isArray(req.body?.codes) ? req.body.codes : [];
+    state.updatedAt = new Date().toISOString();
     writeJson('portal-state.json', state);
     return res.json({ ok: true, codes: state.codes });
   });
@@ -2049,6 +2296,7 @@ export function createApiApp(): express.Express {
     }
     const state = readJson<any>('portal-state.json', {});
     state.discordUrl = String(req.body?.discordUrl || '').trim();
+    state.updatedAt = new Date().toISOString();
     writeJson('portal-state.json', state);
     return res.json({ ok: true, discordUrl: state.discordUrl });
   });
@@ -2064,13 +2312,16 @@ export function createApiApp(): express.Express {
     const verifications = readJson<Record<string, VerificationRecord>>('verifications.json', {});
     const profiles = readJson<Record<string, any>>('user-profiles.json', {});
     const enriched = reviews.map((r) => {
-      const k = `${r.authorAuthType}:${r.authorIdentifier}`;
-      const isVerified = Boolean(profiles[k]?.verified || verifications[k]?.status === 'verified');
+      const rawK = `${r.authorAuthType}:${r.authorIdentifier}`;
+      const pKey = resolveRecordKey(profiles, rawK);
+      const vKey = resolveRecordKey(verifications, rawK);
+      const isVerified = Boolean(profiles[pKey]?.verified || verifications[vKey]?.status === 'verified');
       return {
         ...r,
         authorVerified: isVerified,
       };
     });
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     return res.json({ ok: true, reviews: enriched });
   });
 
@@ -2318,7 +2569,7 @@ export function createApiApp(): express.Express {
     );
     if (!target) return res.status(404).json({ error: 'Không tìm thấy thành viên.' });
     const profiles = readJson<Record<string, any>>('user-profiles.json', {});
-    const key = `${target.authType}:${target.identifier}`;
+    const key = resolveRecordKey(profiles, `${target.authType}:${target.identifier}`);
     if (!profiles[key]) {
       profiles[key] = getOrBuildProfile(target);
     }
@@ -2339,6 +2590,63 @@ export function createApiApp(): express.Express {
   };
   app.put('/api/admin/users/linh-thach-lock', handleLinhThachLock);
   app.post('/api/admin/users/linh-thach-lock', handleLinhThachLock);
+
+  // 20. Owner Full Website Data Backup & Restore
+  app.get('/api/owner/backup', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Chỉ Owner mới có quyền tải bản sao lưu dữ liệu.' });
+    }
+    const files: Record<string, unknown> = {};
+    for (const [fname, defaultRaw] of Object.entries(DEFAULT_DATA_FILES)) {
+      const fallback = JSON.parse(defaultRaw);
+      files[fname] = readJson(fname, fallback);
+    }
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    return res.json({
+      ok: true,
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      files,
+    });
+  });
+
+  app.post('/api/owner/restore', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Chỉ Owner mới có quyền khôi phục dữ liệu web.' });
+    }
+    const payloadFiles = req.body?.files;
+    if (!payloadFiles || typeof payloadFiles !== 'object' || Array.isArray(payloadFiles)) {
+      return res.status(400).json({ error: 'Tệp sao lưu không hợp lệ (thiếu mục files).' });
+    }
+    const restoredKeys: string[] = [];
+    for (const [fname, defaultRaw] of Object.entries(DEFAULT_DATA_FILES)) {
+      if (!(fname in payloadFiles)) continue;
+      const candidate = payloadFiles[fname];
+      const fallback = JSON.parse(defaultRaw);
+      if (!isCompatibleShape(candidate, fallback)) {
+        return res.status(400).json({ error: `Cấu trúc dữ liệu "${fname}" trong tệp sao lưu không hợp lệ.` });
+      }
+      if (fname === 'users.json' && Array.isArray(candidate)) {
+        const hasCurrentOwner = candidate.some(
+          (u: any) =>
+            u &&
+            u.authType === auth.user.authType &&
+            String(u.identifier || '').toLowerCase() === auth.user.identifier.toLowerCase()
+        );
+        if (!hasCurrentOwner) {
+          candidate.unshift(auth.user);
+        }
+      }
+      writeJson(fname, candidate);
+      restoredKeys.push(fname);
+    }
+    if (restoredKeys.length === 0) {
+      return res.status(400).json({ error: 'Không tìm thấy dữ liệu hợp lệ nào trong tệp sao lưu.' });
+    }
+    return res.json({ ok: true, restoredKeys });
+  });
 
   // Unknown /api/* routes always return JSON 404 instead of falling through to SPA HTML
   app.use('/api', (_req, res) => {

@@ -34,6 +34,7 @@ export interface PortalState {
   support: SupportConfig;
   codes: GiftCodeRow[];
   discordUrl?: string;
+  updatedAt?: string;
 }
 
 export type UserRole = 'admin' | 'manager' | 'tester' | 'user';

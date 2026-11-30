@@ -165,19 +165,58 @@ export default function App() {
     text: string;
   } | null>(null);
 
+  const PORTAL_STATE_CACHE_KEY = 'bus_portal_state_cache_v1';
+
+  const readCachedPortalState = useCallback((): (PortalState & { editedLocallyAt?: string }) | null => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = window.localStorage.getItem(PORTAL_STATE_CACHE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as PortalState & { editedLocallyAt?: string };
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const writeCachedPortalState = useCallback(
+    (state: PortalState | null, editedLocally = false) => {
+      if (!state || typeof window === 'undefined') return;
+      try {
+        const prev = readCachedPortalState();
+        const payload = {
+          ...state,
+          editedLocallyAt: editedLocally
+            ? new Date().toISOString()
+            : state.updatedAt || prev?.editedLocallyAt,
+        };
+        window.localStorage.setItem(PORTAL_STATE_CACHE_KEY, JSON.stringify(payload));
+      } catch {
+        // Ignore storage write failure
+      }
+    },
+    [readCachedPortalState]
+  );
+
   const getProfileCacheKey = useCallback((user: AuthUser | null) => {
     if (!user) return null;
     return `bus_profile_cache_v1_${user.authType}:${user.identifier.toLowerCase()}`;
   }, []);
 
   const readCachedProfile = useCallback(
-    (user: AuthUser | null): { displayName?: string; avatarUrl?: string } | null => {
+    (
+      user: AuthUser | null
+    ): { displayName?: string; avatarUrl?: string; avatarCleared?: boolean } | null => {
       const k = getProfileCacheKey(user);
       if (!k || typeof window === 'undefined') return null;
       try {
         const raw = window.localStorage.getItem(k);
         if (!raw) return null;
-        const parsed = JSON.parse(raw) as { displayName?: string; avatarUrl?: string };
+        const parsed = JSON.parse(raw) as {
+          displayName?: string;
+          avatarUrl?: string;
+          avatarCleared?: boolean;
+        };
         return parsed && typeof parsed === 'object' ? parsed : null;
       } catch {
         return null;
@@ -187,18 +226,25 @@ export default function App() {
   );
 
   const writeCachedProfile = useCallback(
-    (user: AuthUser | null, prof: UserProfile) => {
+    (user: AuthUser | null, prof: UserProfile, explicitAvatarCleared?: boolean) => {
       const k = getProfileCacheKey(user);
       if (!k || typeof window === 'undefined') return;
       try {
         const prev = readCachedProfile(user) || {};
         const nextDisplayName = prof.displayName?.trim() || prev.displayName?.trim() || '';
-        const nextAvatarUrl = prof.avatarUrl || '';
+        const avatarCleared =
+          explicitAvatarCleared !== undefined
+            ? explicitAvatarCleared
+            : Boolean(prof.avatarUrl)
+            ? false
+            : Boolean(prev.avatarCleared);
+        const nextAvatarUrl = prof.avatarUrl || (!avatarCleared ? prev.avatarUrl || '' : '');
         window.localStorage.setItem(
           k,
           JSON.stringify({
             displayName: nextDisplayName,
             avatarUrl: nextAvatarUrl,
+            avatarCleared,
           })
         );
       } catch {
@@ -215,14 +261,19 @@ export default function App() {
       const cachedName = cached?.displayName?.trim() || '';
       const needsRestoreName = !serverName && Boolean(cachedName);
 
+      const serverAvatar = serverProfile.avatarUrl || '';
+      const cachedAvatar = !cached?.avatarCleared ? cached?.avatarUrl || '' : '';
+      const needsRestoreAvatar = !serverAvatar && Boolean(cachedAvatar);
+
       const merged: UserProfile = {
         ...serverProfile,
         displayName: serverName || cachedName,
+        avatarUrl: serverAvatar || cachedAvatar,
       };
       setUserProfile(merged);
-      writeCachedProfile(user, merged);
+      writeCachedProfile(user, merged, serverAvatar ? false : cached?.avatarCleared);
 
-      if (needsRestoreName && activeToken) {
+      if ((needsRestoreName || needsRestoreAvatar) && activeToken) {
         try {
           await apiFetch('/api/auth/profile', {
             method: 'PUT',
@@ -230,7 +281,10 @@ export default function App() {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${activeToken}`,
             },
-            body: JSON.stringify({ displayName: cachedName }),
+            body: JSON.stringify({
+              ...(needsRestoreName ? { displayName: cachedName } : {}),
+              ...(needsRestoreAvatar ? { avatarUrl: cachedAvatar } : {}),
+            }),
           });
         } catch {
           // Ignore background restore failure
@@ -241,14 +295,20 @@ export default function App() {
   );
 
   const handleProfileUpdated = useCallback(
-    (next: UserProfile) => {
+    (next: UserProfile, options?: { avatarCleared?: boolean }) => {
       setUserProfile((prev) => {
+        const explicitClear = Boolean(options?.avatarCleared);
         const merged: UserProfile = {
           ...prev,
           ...next,
           displayName: next.displayName?.trim() || prev.displayName?.trim() || '',
+          avatarUrl: explicitClear ? '' : next.avatarUrl || prev.avatarUrl || '',
         };
-        writeCachedProfile(currentUser, merged);
+        writeCachedProfile(
+          currentUser,
+          merged,
+          explicitClear ? true : merged.avatarUrl ? false : undefined
+        );
         return merged;
       });
     },
@@ -309,7 +369,7 @@ export default function App() {
         if (!res.ok || !data.profile) {
           throw new Error(data.error || 'Không thể mở Hộp Quà vào lúc này.');
         }
-        setUserProfile(data.profile);
+        handleProfileUpdated(data.profile);
         setGiftBoxNotice({
           type: 'success',
           text: fromLogin
@@ -350,8 +410,17 @@ export default function App() {
   const canEditContent = isAdmin || isManager;
 
   const fetchState = useCallback(
-    async (tokenOverride?: string | null) => {
+    async (tokenOverride?: string | null, userOverride?: AuthUser | null) => {
       const activeToken = tokenOverride !== undefined ? tokenOverride : authToken;
+      const targetUser = userOverride !== undefined ? userOverride : currentUser;
+      const isPrivilegedEditor =
+        Boolean(targetUser) &&
+        (targetUser!.role === 'admin' ||
+          targetUser!.role === 'manager' ||
+          targetUser!.identifier.toLowerCase() === 'battleultraseasupport@gmail.com' ||
+          targetUser!.identifier.toLowerCase() === 'battleultraseasupport' ||
+          targetUser!.identifier.toLowerCase() === 'hieuchoyyyyy');
+
       try {
         const headers: Record<string, string> = {};
         if (activeToken) {
@@ -362,17 +431,79 @@ export default function App() {
         if (!res.ok) {
           throw new Error(data.error || `HTTP ${res.status}`);
         }
+
+        const cached = readCachedPortalState();
+        if (!data.updatedAt && cached?.editedLocallyAt && isPrivilegedEditor && activeToken) {
+          // Server reset to factory seed while Owner/Manager has locally saved edits -> auto-sync back
+          const restoredState: PortalState = {
+            announcement: cached.announcement ?? data.announcement,
+            maintenance: cached.maintenance ?? data.maintenance,
+            support: cached.support ?? data.support,
+            codes: Array.isArray(cached.codes) ? cached.codes : data.codes ?? [],
+            discordUrl: cached.discordUrl ?? data.discordUrl,
+            updatedAt: new Date().toISOString(),
+          };
+          setPortalState(restoredState);
+          setLoadError(null);
+          void Promise.allSettled([
+            apiFetch('/api/announcement', {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${activeToken}`,
+              },
+              body: JSON.stringify(restoredState.announcement),
+            }),
+            apiFetch('/api/maintenance', {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${activeToken}`,
+              },
+              body: JSON.stringify(restoredState.maintenance),
+            }),
+            apiFetch('/api/codes', {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${activeToken}`,
+              },
+              body: JSON.stringify({ codes: restoredState.codes }),
+            }),
+            ...(restoredState.discordUrl !== undefined
+              ? [
+                  apiFetch('/api/discord-link', {
+                    method: 'PUT',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${activeToken}`,
+                    },
+                    body: JSON.stringify({ discordUrl: restoredState.discordUrl }),
+                  }),
+                ]
+              : []),
+          ]);
+          return;
+        }
+
         setPortalState(data);
+        writeCachedPortalState(data, false);
         setLoadError(null);
       } catch (err) {
-        setLoadError(
-          err instanceof Error ? err.message : 'Không thể tải dữ liệu từ máy chủ.'
-        );
+        const cached = readCachedPortalState();
+        if (cached) {
+          setPortalState(cached);
+          setLoadError(null);
+        } else {
+          setLoadError(
+            err instanceof Error ? err.message : 'Không thể tải dữ liệu từ máy chủ.'
+          );
+        }
       } finally {
         setLoading(false);
       }
     },
-    [authToken]
+    [authToken, currentUser, readCachedPortalState, writeCachedPortalState]
   );
 
   useEffect(() => {
@@ -432,7 +563,7 @@ export default function App() {
             await applyFetchedProfile(data.user, data.profile, data.token);
           }
           await Promise.all([
-            fetchState(data.token),
+            fetchState(data.token, data.user),
             fetchNotifyPreference(data.token),
             fetchUserProfile(data.token, data.user),
           ]);
@@ -508,7 +639,7 @@ export default function App() {
             return next;
           });
           await Promise.all([
-            fetchState(data.token),
+            fetchState(data.token, data.user),
             fetchUserProfile(data.token, data.user),
           ]);
         }
@@ -616,7 +747,7 @@ export default function App() {
     setNotifyNotice(null);
     setGiftBoxNotice(null);
     await Promise.all([
-      fetchState(session.token),
+      fetchState(session.token, session.user),
       fetchNotifyPreference(session.token),
       fetchUserProfile(session.token, session.user),
     ]);
@@ -854,7 +985,12 @@ export default function App() {
     if (!res.ok) {
       throw new Error(data.error || 'Không thể lưu thông báo.');
     }
-    setPortalState((prev) => (prev ? { ...prev, announcement: data } : prev));
+    setPortalState((prev) => {
+      if (!prev) return prev;
+      const updated = { ...prev, announcement: data, updatedAt: new Date().toISOString() };
+      writeCachedPortalState(updated, true);
+      return updated;
+    });
   };
 
   const handleToggleInterest = async (delta: 1 | -1) => {
@@ -865,14 +1001,15 @@ export default function App() {
     });
     const data = await readJsonSafe<{ interestCount: number }>(res);
     if (!res.ok) return;
-    setPortalState((prev) =>
-      prev
-        ? {
-            ...prev,
-            announcement: { ...prev.announcement, interestCount: data.interestCount },
-          }
-        : prev
-    );
+    setPortalState((prev) => {
+      if (!prev) return prev;
+      const updated = {
+        ...prev,
+        announcement: { ...prev.announcement, interestCount: data.interestCount },
+      };
+      writeCachedPortalState(updated, false);
+      return updated;
+    });
   };
 
   const handleUpdateMaintenance = async (next: MaintenanceConfig) => {
@@ -881,7 +1018,12 @@ export default function App() {
     if (!res.ok) {
       throw new Error(data.error || 'Không thể cập nhật lịch bảo trì.');
     }
-    setPortalState((prev) => (prev ? { ...prev, maintenance: data } : prev));
+    setPortalState((prev) => {
+      if (!prev) return prev;
+      const updated = { ...prev, maintenance: data, updatedAt: new Date().toISOString() };
+      writeCachedPortalState(updated, true);
+      return updated;
+    });
   };
 
   const handleUpdateSupportConfig = async (next: {
@@ -894,7 +1036,12 @@ export default function App() {
     if (!res.ok) {
       throw new Error(data.error || 'Không thể cập nhật cấu hình hỗ trợ.');
     }
-    setPortalState((prev) => (prev ? { ...prev, support: data } : prev));
+    setPortalState((prev) => {
+      if (!prev) return prev;
+      const updated = { ...prev, support: data, updatedAt: new Date().toISOString() };
+      writeCachedPortalState(updated, true);
+      return updated;
+    });
   };
 
   const handleUpdateCodes = async (nextCodes: GiftCodeRow[]) => {
@@ -903,9 +1050,12 @@ export default function App() {
     if (!res.ok) {
       throw new Error(data.error || 'Không thể lưu bảng code.');
     }
-    setPortalState((prev) =>
-      prev && Array.isArray(data.codes) ? { ...prev, codes: data.codes } : prev
-    );
+    setPortalState((prev) => {
+      if (!prev || !Array.isArray(data.codes)) return prev;
+      const updated = { ...prev, codes: data.codes, updatedAt: new Date().toISOString() };
+      writeCachedPortalState(updated, true);
+      return updated;
+    });
   };
 
   const handleUpdateDiscordUrl = async (newUrl: string) => {
@@ -915,7 +1065,12 @@ export default function App() {
       throw new Error(data.error || 'Không thể lưu đường dẫn Discord.');
     }
     const updatedUrl = data.discordUrl || newUrl;
-    setPortalState((prev) => (prev ? { ...prev, discordUrl: updatedUrl } : prev));
+    setPortalState((prev) => {
+      if (!prev) return prev;
+      const updated = { ...prev, discordUrl: updatedUrl, updatedAt: new Date().toISOString() };
+      writeCachedPortalState(updated, true);
+      return updated;
+    });
   };
 
   const handleSubmitSupport = async (payload: SupportSubmitPayload) => {
@@ -1360,6 +1515,12 @@ export default function App() {
             onOpenAuthGate={(mode) => setAddAccountMode(mode)}
             onOpenMembers={isAdmin ? () => navigateTo('members') : undefined}
             onRecoverToken={recoverAuthToken}
+            onBackupRestored={async () => {
+              await Promise.all([
+                fetchState(authToken, currentUser),
+                fetchUserProfile(authToken, currentUser),
+              ]);
+            }}
             onLogout={handleLogout}
             onBack={() => navigateTo('announcement')}
           />
