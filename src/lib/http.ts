@@ -1,4 +1,4 @@
-import { getOrCreateClientDeviceId } from './device.ts';
+import { getClientDeviceFingerprint, getOrCreateClientDeviceId } from './device.ts';
 
 export function getApiBase(): string {
   const envBase =
@@ -32,6 +32,12 @@ export function apiFetch(path: string, init: RequestInit = {}): Promise<Response
     const deviceId = getOrCreateClientDeviceId();
     if (deviceId) {
       headers.set('X-Device-Id', deviceId);
+    }
+  }
+  if (!headers.has('X-Device-Fingerprint')) {
+    const fingerprint = getClientDeviceFingerprint();
+    if (fingerprint) {
+      headers.set('X-Device-Fingerprint', fingerprint);
     }
   }
   return fetch(apiUrl(path), {

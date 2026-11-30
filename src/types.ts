@@ -54,6 +54,8 @@ export interface UserProfile {
   linhThachUnlocked: boolean;
   giftBoxClaimed?: boolean;
   giftBoxBlockedReason?: string;
+  verified?: boolean;
+  verifiedAt?: string | null;
 }
 
 export type AppPage =
@@ -62,11 +64,37 @@ export type AppPage =
   | 'support'
   | 'donate'
   | 'reviews'
+  | 'community'
   | 'auth'
   | 'admin'
   | 'members'
   | 'profile'
   | 'reset-password';
+
+export interface PublicMember {
+  publicId: string;
+  displayName: string;
+  avatarUrl: string;
+  role: UserRole;
+  isOwner?: boolean;
+  verified: boolean;
+  verifiedAt?: string | null;
+  createdAt: string;
+}
+
+export interface VerificationRecord {
+  key: string;
+  identifier: string;
+  authType: AuthProviderType;
+  status: 'verified' | 'pending';
+  mode: 'instant' | '30_days';
+  requestedAt: string;
+  grantAt: string;
+  verifiedAt: string | null;
+  emailSent: boolean;
+  emailSentAt: string | null;
+  grantedBy: string;
+}
 
 export interface WebReview {
   id: string;
@@ -76,6 +104,7 @@ export interface WebReview {
   authorAuthType: AuthProviderType;
   authorRole: UserRole;
   isOwner?: boolean;
+  authorVerified?: boolean;
   createdAt: string;
 }
 

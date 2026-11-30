@@ -13,6 +13,7 @@ import {
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
 import type { AuthUser, WebReview } from '../types.ts';
 import { ConfirmButton } from './TactileButtons.tsx';
+import { VerifiedBadge } from './VerifiedBadge.tsx';
 
 interface ReviewsViewProps {
   currentUser: AuthUser | null;
@@ -676,6 +677,7 @@ export function ReviewsView({
                       <span className="font-bold text-white break-all">
                         {item.authorIdentifier}
                       </span>
+                      {item.authorVerified && <VerifiedBadge size="sm" />}
                       <span aria-hidden="true" className="text-slate-600">
                         ·
                       </span>

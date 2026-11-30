@@ -26,6 +26,8 @@ import {
   UserPlus,
   Users,
   X,
+  Trash2,
+  ShieldCheck,
 } from 'lucide-react';
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
 import {
@@ -37,10 +39,16 @@ import {
   LINH_THACH_UNIT_TIERS,
   parseLinhThachValue,
 } from '../lib/linhThach.ts';
-import type { AuthUser, LinhThachTransaction, UserProfile } from '../types.ts';
+import type {
+  AuthUser,
+  LinhThachTransaction,
+  UserProfile,
+  VerificationRecord,
+} from '../types.ts';
 import type { SavedAccountSession } from './AccountMenu.tsx';
 import { HumanVerifyModal } from './HumanVerifyBox.tsx';
 import { ConfirmButton } from './TactileButtons.tsx';
+import { TICH_XANH_BADGE_URL, VerifiedBadge } from './VerifiedBadge.tsx';
 
 function formatProfileTxDate(isoString: string): string {
   try {
@@ -194,6 +202,161 @@ export function ProfileView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pwOtpInputRef = useRef<HTMLInputElement | null>(null);
   const verifyingPwOtpRef = useRef(false);
+
+  // Delete account states
+  const [deleteStep, setDeleteStep] = useState<'idle' | 'warn1' | 'warn2' | 'captcha' | 'otp'>('idle');
+  const [deleteOtp, setDeleteOtp] = useState('');
+  const [deleteMockOtp, setDeleteMockOtp] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteLoading, setDeleteLoading] = useState(false);
+
+  // Owner verification (Tích Xanh) states
+  const [verifyModalOpen, setVerifyModalOpen] = useState(false);
+  const [verifyTargetInput, setVerifyTargetInput] = useState('');
+  const [verifyBusyMode, setVerifyBusyMode] = useState<'instant' | '30_days' | null>(null);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [verifySuccess, setVerifySuccess] = useState<string | null>(null);
+  const [verificationRecords, setVerificationRecords] = useState<VerificationRecord[]>([]);
+  const [verifyListLoading, setVerifyListLoading] = useState(false);
+
+  async function handleRequestDeleteOtp() {
+    setDeleteLoading(true);
+    setDeleteError(null);
+    try {
+      const res = await profileApiFetch('/api/auth/delete-account/request-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể gửi OTP xóa tài khoản.');
+      }
+      if (data.mockOtp) {
+        setDeleteMockOtp(data.mockOtp);
+      }
+      setDeleteStep('otp');
+    } catch (err: any) {
+      setDeleteError(err.message || 'Lỗi kết nối.');
+      setDeleteStep('captcha');
+    } finally {
+      setDeleteLoading(false);
+    }
+  }
+
+  async function handleVerifyDeleteAccount() {
+    if (!deleteOtp || deleteOtp.length < 6) {
+      setDeleteError('Vui lòng nhập mã OTP 6 chữ số.');
+      return;
+    }
+    setDeleteLoading(true);
+    setDeleteError(null);
+    try {
+      const res = await profileApiFetch('/api/auth/delete-account/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ otp: deleteOtp }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Mã OTP không chính xác.');
+      }
+      await onLogout();
+    } catch (err: any) {
+      setDeleteError(err.message || 'Xác thực OTP thất bại.');
+    } finally {
+      setDeleteLoading(false);
+    }
+  }
+
+  async function loadOwnerVerifications() {
+    setVerifyListLoading(true);
+    try {
+      const res = await profileApiFetch('/api/owner/verifications');
+      const data = await readJsonSafe<{ ok?: boolean; records?: VerificationRecord[] }>(res);
+      if (res.ok && Array.isArray(data.records)) {
+        setVerificationRecords(data.records);
+      }
+    } catch {
+      // Ignore load error
+    } finally {
+      setVerifyListLoading(false);
+    }
+  }
+
+  async function handleSubmitOwnerVerify(mode: 'instant' | '30_days', overrideIdentifier?: string) {
+    const cleanTarget = (overrideIdentifier ?? verifyTargetInput).trim();
+    if (!cleanTarget) {
+      setVerifyError('Vui lòng nhập tên đăng nhập cần xác minh.');
+      return;
+    }
+    setVerifyBusyMode(mode);
+    setVerifyError(null);
+    setVerifySuccess(null);
+    try {
+      const res = await profileApiFetch('/api/owner/verifications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: cleanTarget, mode }),
+      });
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        message?: string;
+        emailDispatched?: boolean;
+        emailNote?: string;
+        record?: VerificationRecord;
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể thực hiện xác minh.');
+      }
+      setVerifySuccess(
+        data.message ||
+          (mode === 'instant'
+            ? `Đã xác minh Tích Xanh liền cho ${cleanTarget}.`
+            : `Đã hẹn lịch 30 ngày cấp Tích Xanh cho ${cleanTarget}.`)
+      );
+      if (!overrideIdentifier) {
+        setVerifyTargetInput('');
+      }
+      await loadOwnerVerifications();
+      if (cleanTarget.toLowerCase() === currentUser.identifier.toLowerCase() && mode === 'instant') {
+        onProfileUpdated({
+          ...profile,
+          verified: true,
+          verifiedAt: new Date().toISOString(),
+        });
+      }
+    } catch (err) {
+      setVerifyError(err instanceof Error ? err.message : 'Lỗi xác minh tài khoản.');
+    } finally {
+      setVerifyBusyMode(null);
+    }
+  }
+
+  async function handleRevokeVerification(recordKey: string) {
+    setVerifyError(null);
+    setVerifySuccess(null);
+    try {
+      const res = await profileApiFetch(`/api/owner/verifications/${encodeURIComponent(recordKey)}`, {
+        method: 'DELETE',
+      });
+      const data = await readJsonSafe<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể hủy xác minh.');
+      }
+      await loadOwnerVerifications();
+      if (recordKey.toLowerCase() === `${currentUser.authType}:${currentUser.identifier}`.toLowerCase()) {
+        onProfileUpdated({
+          ...profile,
+          verified: false,
+          verifiedAt: null,
+        });
+      }
+      setVerifySuccess('Đã hủy trạng thái xác minh cho tài khoản.');
+    } catch (err) {
+      setVerifyError(err instanceof Error ? err.message : 'Lỗi hủy xác minh.');
+    }
+  }
 
   const isGmail = currentUser.authType === 'gmail';
   const isOwnerUser =
@@ -826,6 +989,7 @@ export function ProfileView({
                 <h1 className="truncate font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white">
                   {profileLoading ? 'Đang tải...' : effectiveDisplayName}
                 </h1>
+                {profile.verified && <VerifiedBadge size="md" />}
                 <button
                   type="button"
                   onClick={() => {
@@ -1152,6 +1316,31 @@ export function ProfileView({
                     </span>
                   </button>
                 )}
+
+                {/* Nút Xác Minh Tích Xanh: Chỉ hiển thị cho mỗi Owner */}
+                {isOwnerUser && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVerifyTargetInput('');
+                      setVerifyError(null);
+                      setVerifySuccess(null);
+                      setVerifyModalOpen(true);
+                      void loadOwnerVerifications();
+                    }}
+                    className="flex w-full items-center justify-between rounded-xl border border-sky-400/50 bg-sky-500/15 px-4 py-3.5 text-left text-sm font-semibold text-sky-100 transition-colors hover:border-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <ShieldCheck className="h-4 w-4 text-sky-300 shrink-0" />
+                      <span>Xác Minh</span>
+                    </span>
+                    <img
+                      src={TICH_XANH_BADGE_URL}
+                      alt="Tích Xanh"
+                      className="h-6 w-6 object-contain shrink-0"
+                    />
+                  </button>
+                )}
               </>
             )}
 
@@ -1193,6 +1382,20 @@ export function ProfileView({
               <span className="inline-flex items-center gap-2.5">
                 <LogOut className="h-4 w-4 text-red-300 shrink-0" />
                 <span>Đăng Xuất</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setDeleteError(null);
+                setDeleteStep('warn1');
+              }}
+              className="flex w-full items-center justify-between rounded-xl border border-red-600/60 bg-red-950/50 px-4 py-3.5 text-left text-sm font-semibold text-red-300 transition-colors hover:border-red-400 hover:bg-red-900/60 cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <Trash2 className="h-4 w-4 text-red-400 shrink-0" />
+                <span>Xóa Tài Khoản</span>
               </span>
             </button>
           </div>
@@ -1915,6 +2118,291 @@ export function ProfileView({
                 />
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Account Modals */}
+      {deleteStep === 'warn1' && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-red-500/50 bg-[#0b1628] p-6 shadow-2xl space-y-4">
+            <h3 className="font-display text-base font-bold text-red-200">Cảnh Báo Xóa Tài Khoản</h3>
+            <p className="text-sm text-slate-300 font-semibold">Bạn Có Chắc Xóa Tài Khoản Mình Không?</p>
+            <p className="text-xs text-slate-400">Tất cả dữ liệu, số dư và lịch sử giao dịch sẽ bị xóa vĩnh viễn và không thể khôi phục.</p>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteStep('idle')}
+                className="rounded-xl border border-slate-600 bg-[#071222] px-4 py-2 text-xs font-bold text-slate-200 hover:border-slate-400 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeleteStep('warn2')}
+                className="rounded-xl border border-red-500 bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-500 cursor-pointer"
+              >
+                Tiếp tục
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteStep === 'warn2' && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-red-500/50 bg-[#0b1628] p-6 shadow-2xl space-y-4">
+            <h3 className="font-display text-base font-bold text-red-200">Xác Nhận Cuối Cùng</h3>
+            <p className="text-sm text-red-300 font-bold">Xác Nhận Để Xóa Tài Khoản</p>
+            <p className="text-xs text-slate-400">Hành động này sẽ xóa vĩnh viễn tài khoản của bạn. Bạn sẽ cần xác thực Captcha và OTP ở bước tiếp theo.</p>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteStep('idle')}
+                className="rounded-xl border border-slate-600 bg-[#071222] px-4 py-2 text-xs font-bold text-slate-200 hover:border-slate-400 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeleteStep('captcha')}
+                className="rounded-xl border border-red-500 bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-500 cursor-pointer"
+              >
+                Xác Nhận Để Xóa Tài Khoản
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <HumanVerifyModal
+        open={deleteStep === 'captcha'}
+        onClose={() => setDeleteStep('idle')}
+        onVerified={async () => {
+          await handleRequestDeleteOtp();
+        }}
+      />
+
+      {deleteStep === 'otp' && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-red-500/50 bg-[#0b1628] p-6 shadow-2xl space-y-4">
+            <h3 className="font-display text-base font-bold text-red-200">Xác Minh OTP Xóa Tài Khoản</h3>
+            <p className="text-xs text-slate-300">Vui lòng nhập mã OTP 6 chữ số đã được gửi đến hệ thống để hoàn tất xóa tài khoản.</p>
+            {deleteMockOtp && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 p-2 text-xs text-amber-200 font-mono">
+                Mã OTP thử nghiệm (Demo): <strong>{deleteMockOtp}</strong>
+              </div>
+            )}
+            <div>
+              <input
+                type="text"
+                maxLength={6}
+                value={deleteOtp}
+                onChange={(e) => setDeleteOtp(e.target.value)}
+                placeholder="Nhập 6 số OTP..."
+                className="w-full rounded-xl border border-slate-700 bg-[#071222] px-3.5 py-3 font-mono text-center text-lg text-white tracking-widest placeholder-slate-500 focus:border-red-400 focus:outline-none"
+              />
+            </div>
+            {deleteError && (
+              <div className="rounded-xl border border-red-500/50 bg-red-950/50 px-3.5 py-2.5 text-xs text-red-200">
+                {deleteError}
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteStep('idle')}
+                className="rounded-xl border border-slate-600 bg-[#071222] px-4 py-2 text-xs font-bold text-slate-200 hover:border-slate-400 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={handleVerifyDeleteAccount}
+                disabled={deleteLoading}
+                className="inline-flex items-center gap-2 rounded-xl border border-red-500 bg-red-600 px-5 py-2 text-xs font-bold text-white hover:bg-red-500 cursor-pointer disabled:opacity-50"
+              >
+                {deleteLoading && <Loader2 className="h-4 w-4 animate-spin" />}
+                <span>Xác Nhận Xóa Vĩnh Viễn</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Owner Verification (Tích Xanh) Modal */}
+      {isOwnerUser && verifyModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-sky-400/45 bg-[#0b1628] p-5 sm:p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-700/60 pb-3.5">
+              <div className="flex items-center gap-3">
+                <img
+                  src={TICH_XANH_BADGE_URL}
+                  alt="Huy Hiệu Tích Xanh Battle Ultra Sea"
+                  className="h-10 w-10 object-contain shrink-0 drop-shadow-[0_0_8px_rgba(56,189,248,0.65)]"
+                />
+                <div>
+                  <h3 className="font-display text-base font-bold text-white">
+                    Xác Minh Huy Hiệu Tích Xanh
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Chỉ dành riêng cho Owner cấp huy hiệu Tích Xanh Battle Ultra Sea
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVerifyModalOpen(false)}
+                aria-label="Đóng hộp thoại Xác Minh"
+                className="rounded-lg p-1 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="owner-verify-username-input"
+                  className="mb-1.5 block text-xs font-semibold text-slate-200"
+                >
+                  Tên đăng nhập tài khoản cần xác minh
+                </label>
+                <input
+                  id="owner-verify-username-input"
+                  type="text"
+                  value={verifyTargetInput}
+                  onChange={(e) => {
+                    setVerifyTargetInput(e.target.value);
+                    setVerifyError(null);
+                  }}
+                  placeholder="Nhập tên đăng nhập (Gmail hoặc Roblox)..."
+                  className="w-full rounded-xl border border-slate-700 bg-[#071222] px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-sky-400 focus:outline-none"
+                />
+              </div>
+
+              {/* Hai nút: bên trái Xác Minh Liền, bên phải 30 Ngày */}
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={verifyBusyMode !== null || !verifyTargetInput.trim()}
+                  onClick={() => void handleSubmitOwnerVerify('instant')}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-emerald-400/70 bg-emerald-500/20 px-4 py-2.5 text-xs sm:text-sm font-bold text-emerald-100 transition-colors hover:bg-emerald-500/30 cursor-pointer disabled:opacity-50"
+                >
+                  {verifyBusyMode === 'instant' ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="h-4 w-4 text-emerald-300 shrink-0" />
+                  )}
+                  <span>Xác Minh Liền</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={verifyBusyMode !== null || !verifyTargetInput.trim()}
+                  onClick={() => void handleSubmitOwnerVerify('30_days')}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-sky-400/70 bg-sky-500/20 px-4 py-2.5 text-xs sm:text-sm font-bold text-sky-100 transition-colors hover:bg-sky-500/30 cursor-pointer disabled:opacity-50"
+                >
+                  {verifyBusyMode === '30_days' ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Clock className="h-4 w-4 text-sky-300 shrink-0" />
+                  )}
+                  <span>30 Ngày</span>
+                </button>
+              </div>
+
+              {verifyError && (
+                <div className="rounded-xl border border-red-500/50 bg-red-950/50 px-3.5 py-2.5 text-xs text-red-200">
+                  {verifyError}
+                </div>
+              )}
+
+              {verifySuccess && (
+                <div className="flex items-start gap-2 rounded-xl border border-emerald-500/50 bg-emerald-950/50 px-3.5 py-2.5 text-xs font-semibold text-emerald-200">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+                  <span>{verifySuccess}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Danh sách đang chờ 30 ngày & đã xác minh */}
+            <div className="border-t border-slate-700/60 pt-3.5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-300">
+                  Danh sách xác minh ({verificationRecords.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void loadOwnerVerifications()}
+                  className="text-[11px] font-semibold text-sky-300 hover:text-sky-200 cursor-pointer"
+                >
+                  Làm mới
+                </button>
+              </div>
+
+              {verifyListLoading ? (
+                <div className="flex items-center justify-center py-6 text-xs text-slate-400 gap-2">
+                  <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
+                  <span>Đang tải...</span>
+                </div>
+              ) : verificationRecords.length === 0 ? (
+                <div className="rounded-xl border border-slate-700/60 bg-[#071222] p-4 text-center text-xs text-slate-400">
+                  Chưa có tài khoản nào được xác minh hoặc chờ 30 ngày.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
+                  {verificationRecords.map((rec) => {
+                    const grantMs = Date.parse(rec.grantAt);
+                    const remainingMs = Math.max(0, grantMs - Date.now());
+                    const remainingDays = Math.ceil(remainingMs / (24 * 60 * 60 * 1000));
+
+                    return (
+                      <div
+                        key={rec.key}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-700/70 bg-[#071222] px-3 py-2.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono font-bold text-white truncate">
+                              {rec.identifier}
+                            </span>
+                            {rec.status === 'verified' && <VerifiedBadge size="sm" />}
+                          </div>
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            {rec.status === 'verified'
+                              ? `Đã cấp Tích Xanh · ${rec.emailSent ? 'Đã gửi Gmail' : 'Chưa gửi Gmail / Roblox'}`
+                              : `Chờ 30 Ngày (còn ~${remainingDays} ngày)`}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {rec.status === 'pending' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleSubmitOwnerVerify('instant', rec.identifier)}
+                              className="rounded-lg border border-emerald-400/60 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+                            >
+                              Xác Minh Liền
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleRevokeVerification(rec.key)}
+                            className="rounded-lg border border-red-500/50 bg-red-950/40 px-2.5 py-1 text-[11px] font-bold text-red-200 hover:bg-red-900/60 cursor-pointer"
+                          >
+                            Gỡ
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

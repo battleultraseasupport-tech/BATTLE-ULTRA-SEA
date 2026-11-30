@@ -7,6 +7,7 @@ import {
   LifeBuoy,
   Loader2,
   Menu,
+  ShieldCheck,
   Star,
   Users,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ import { DiscordButton } from './components/DiscordButton.tsx';
 import { DonateView } from './components/DonateView.tsx';
 import { MembersView } from './components/MembersView.tsx';
 import { ProfileView } from './components/ProfileView.tsx';
+import { PublicMembersView } from './components/PublicMembersView.tsx';
 import { ResetPasswordView } from './components/ResetPasswordView.tsx';
 import { ReviewsView } from './components/ReviewsView.tsx';
 import { SupportView, type SupportSubmitPayload } from './components/SupportView.tsx';
@@ -122,6 +124,7 @@ function readPageFromHash(): AppPage {
   if (window.location.hash === '#/donate') return 'donate';
   if (window.location.hash === '#/reviews') return 'reviews';
   if (window.location.hash === '#/codes') return 'codes';
+  if (window.location.hash === '#/community') return 'community';
   if (window.location.hash === '#/members') return 'members';
   if (window.location.hash === '#/admin') return 'admin';
   if (window.location.hash === '#/auth') return 'auth';
@@ -458,6 +461,8 @@ export default function App() {
       window.location.hash = '#/reviews';
     } else if (target === 'codes') {
       window.location.hash = '#/codes';
+    } else if (target === 'community') {
+      window.location.hash = '#/community';
     } else if (target === 'members') {
       window.location.hash = '#/members';
     } else if (target === 'auth') {
@@ -530,6 +535,8 @@ export default function App() {
           ? 'reviews'
           : page === 'codes'
           ? 'codes'
+          : page === 'community'
+          ? 'community'
           : page === 'profile'
           ? 'profile'
           : 'announcement')
@@ -1068,8 +1075,10 @@ export default function App() {
                 ? 'Đánh Giá'
                 : page === 'codes'
                 ? 'Code Mới'
-                : page === 'members'
+                : page === 'community'
                 ? 'Thành Viên'
+                : page === 'members'
+                ? 'Quản Lý TV'
                 : page === 'profile'
                 ? 'Hồ Sơ'
                 : 'Thông Báo'}
@@ -1128,14 +1137,24 @@ export default function App() {
                 <span>Code Mới</span>
               </button>
             )}
+            {page !== 'community' && (
+              <button
+                type="button"
+                onClick={() => navigateTo('community')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/70 bg-sky-500/15 px-2.5 lg:px-3.5 py-2 text-xs lg:text-sm font-bold text-sky-200 transition-colors hover:bg-sky-500/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              >
+                <Users className="h-4 w-4 shrink-0" />
+                <span>Thành Viên</span>
+              </button>
+            )}
             {canViewMembers && page !== 'members' && (
               <button
                 type="button"
                 onClick={() => navigateTo('members')}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-400/70 bg-cyan-500/15 px-2.5 lg:px-3.5 py-2 text-xs lg:text-sm font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
               >
-                <Users className="h-4 w-4 shrink-0" />
-                <span>Thành Viên</span>
+                <ShieldCheck className="h-4 w-4 shrink-0" />
+                <span>Quản Lý TV</span>
               </button>
             )}
           </div>
@@ -1161,6 +1180,10 @@ export default function App() {
             ) : page === 'codes' ? (
               <span className="text-white underline underline-offset-8 decoration-red-400 whitespace-nowrap shrink-0">
                 Nhận Code Mới
+              </span>
+            ) : page === 'community' ? (
+              <span className="text-white underline underline-offset-8 decoration-sky-400 whitespace-nowrap shrink-0">
+                Thành Viên Cộng Đồng
               </span>
             ) : page === 'members' ? (
               <span className="text-white underline underline-offset-8 decoration-cyan-400 whitespace-nowrap shrink-0">
@@ -1274,6 +1297,8 @@ export default function App() {
             codes={portalState.codes ?? []}
             onUpdateCodes={handleUpdateCodes}
           />
+        ) : page === 'community' ? (
+          <PublicMembersView onBack={() => navigateTo('announcement')} />
         ) : page === 'members' && canViewMembers ? (
           <MembersView
             authToken={authToken || ''}
@@ -1371,6 +1396,17 @@ export default function App() {
             <span className="whitespace-nowrap">Code Mới</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => navigateTo('community')}
+            className={`flex-1 min-w-[58px] px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
+              page === 'community' ? 'text-sky-300' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Users className="h-5 w-5 shrink-0" />
+            <span className="whitespace-nowrap">Thành Viên</span>
+          </button>
+
           {canViewMembers && (
             <button
               type="button"
@@ -1379,8 +1415,8 @@ export default function App() {
                 page === 'members' ? 'text-cyan-300' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <Users className="h-5 w-5 shrink-0" />
-              <span className="whitespace-nowrap">Thành Viên</span>
+              <ShieldCheck className="h-5 w-5 shrink-0" />
+              <span className="whitespace-nowrap">Quản Lý TV</span>
             </button>
           )}
         </div>

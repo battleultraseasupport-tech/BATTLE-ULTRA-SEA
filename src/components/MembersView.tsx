@@ -25,6 +25,7 @@ import {
 import type { AuthProviderType, AuthUser, UserRole } from '../types.ts';
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
 import { ConfirmButton, DeclineButton } from './TactileButtons.tsx';
+import { VerifiedBadge } from './VerifiedBadge.tsx';
 
 interface MembersViewProps {
   authToken: string;
@@ -49,6 +50,7 @@ export interface MemberRow {
   linhThach?: number;
   linhThachExact?: string;
   linhThachInf?: boolean;
+  verified?: boolean;
   createdAt: string;
 }
 
@@ -1045,6 +1047,7 @@ export function MembersView({
                       <span className={m.banned ? 'line-through text-slate-300' : ''}>
                         {m.identifier}
                       </span>
+                      {m.verified && <VerifiedBadge size="sm" />}
                       {m.isOwner && (
                         <span className="inline-flex items-center gap-1 rounded-md bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-300 border border-amber-400/40">
                           <Crown className="h-3 w-3 text-amber-400" />

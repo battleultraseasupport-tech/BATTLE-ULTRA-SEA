@@ -65,9 +65,36 @@ export function AuthView({
   const [captchaOpen, setCaptchaOpen] = useState(false);
   const [logoError, setLogoError] = useState(false);
   const [apiStatusError, setApiStatusError] = useState<string | null>(null);
+  const [registerBlocked, setRegisterBlocked] = useState(false);
+  const [registerBlockedReason, setRegisterBlockedReason] = useState<string | null>(null);
 
   const isRoblox = activeProvider === 'roblox';
   const currentOwnerConfigured = isRoblox ? robloxOwnerConfigured : gmailOwnerConfigured;
+
+  const isTypedOwnerIdentifier = (() => {
+    const clean = identifier.trim().toLowerCase();
+    if (isRoblox) {
+      return clean === 'hieuchoyyyyy';
+    }
+    return clean === 'battleultraseasupport@gmail.com';
+  })();
+
+  const refreshRegisterCheck = async (): Promise<{ blocked: boolean; reason: string | null }> => {
+    try {
+      const res = await apiFetch('/api/auth/register/check');
+      const data = await readJsonSafe<{ blocked?: boolean; reason?: string | null }>(res);
+      if (res.ok) {
+        const blocked = Boolean(data?.blocked);
+        const reason = typeof data?.reason === 'string' && data.reason ? data.reason : null;
+        setRegisterBlocked(blocked);
+        setRegisterBlockedReason(reason);
+        return { blocked, reason };
+      }
+    } catch {
+      // Ignore precheck failure; backend POST endpoints still enforce strictly
+    }
+    return { blocked: registerBlocked, reason: registerBlockedReason };
+  };
 
   const refreshAuthStatus = async () => {
     try {
@@ -75,6 +102,8 @@ export function AuthView({
       const data = await readJsonSafe<{
         gmailOwnerConfigured?: boolean;
         robloxOwnerConfigured?: boolean;
+        registerBlocked?: boolean;
+        registerBlockedReason?: string;
         error?: string;
       }>(res);
       if (!res.ok) {
@@ -83,6 +112,12 @@ export function AuthView({
       setApiStatusError(null);
       setGmailOwnerConfigured(Boolean(data?.gmailOwnerConfigured));
       setRobloxOwnerConfigured(Boolean(data?.robloxOwnerConfigured));
+      setRegisterBlocked(Boolean(data?.registerBlocked));
+      setRegisterBlockedReason(
+        typeof data?.registerBlockedReason === 'string' && data.registerBlockedReason
+          ? data.registerBlockedReason
+          : null
+      );
     } catch (err) {
       setGmailOwnerConfigured(true);
       setRobloxOwnerConfigured(true);
@@ -101,6 +136,12 @@ export function AuthView({
   useEffect(() => {
     setMode(initialMode);
   }, [initialMode]);
+
+  useEffect(() => {
+    if (mode === 'register') {
+      void refreshRegisterCheck();
+    }
+  }, [mode, activeProvider]);
 
   useEffect(() => {
     if (initialMode === 'claim-owner' && currentOwnerConfigured === true) {
@@ -202,6 +243,16 @@ export function AuthView({
       return;
     }
     if (!skipHumanCheck) {
+      if (!isTypedOwnerIdentifier) {
+        const preCheck = await refreshRegisterCheck();
+        if (preCheck.blocked) {
+          setErrorMsg(
+            preCheck.reason ||
+              'Thiết bị hoặc IP mạng này đã đăng ký tài khoản trước đó. Không thể đăng ký nick thứ 2.'
+          );
+          return;
+        }
+      }
       setErrorMsg(null);
       setCaptchaOpen(true);
       return;
@@ -335,6 +386,16 @@ export function AuthView({
       if (password !== confirmPassword) {
         setErrorMsg('Mật khẩu xác nhận không khớp.');
         return;
+      }
+      if (!isTypedOwnerIdentifier) {
+        const preCheck = await refreshRegisterCheck();
+        if (preCheck.blocked) {
+          setErrorMsg(
+            preCheck.reason ||
+              'Thiết bị hoặc IP mạng này đã đăng ký tài khoản trước đó. Không thể đăng ký nick thứ 2.'
+          );
+          return;
+        }
       }
       setErrorMsg(null);
       setCaptchaOpen(true);
@@ -652,6 +713,37 @@ export function AuthView({
                     : 'Nhập Gmail và mật khẩu. Hệ thống sẽ gửi mã OTP 6 số từ battleultraseasupport@gmail.com để xác nhận.'}
             </p>
 
+            {mode === 'register' && (
+              registerBlocked && !isTypedOwnerIdentifier ? (
+                <div className="mb-4 rounded-xl border border-red-500/60 bg-red-950/60 px-3.5 py-3 text-xs text-red-100 space-y-2">
+                  <div className="flex items-start gap-2 font-bold text-red-200">
+                    <ShieldCheck className="mt-0.5 h-4 w-4 text-red-400 shrink-0" />
+                    <span>Đã Chặn Đăng Ký Nick Thứ 2 (Trùng IP / Thiết Bị / Mạng)</span>
+                  </div>
+                  <p className="leading-relaxed text-red-100/90">
+                    {registerBlockedReason ||
+                      'Thiết bị hoặc địa chỉ IP mạng này đã tạo một tài khoản trước đó. Không thể đăng ký tài khoản thứ 2.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('login')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-400/15 px-3 py-1.5 text-[11px] font-bold text-amber-200 hover:bg-amber-400/25 cursor-pointer"
+                  >
+                    <LogIn className="h-3.5 w-3.5" />
+                    <span>Chuyển sang Đăng Nhập</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="mb-4 flex items-start gap-2 rounded-xl border border-cyan-500/35 bg-cyan-950/35 px-3.5 py-2.5 text-[11px] leading-relaxed text-cyan-200">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 text-cyan-400 shrink-0" />
+                  <span>
+                    Hệ thống chống trùng IP mạng &amp; thiết bị: Mỗi thiết bị và mỗi IP mạng chỉ được
+                    đăng ký tối đa 1 tài khoản (không thể tạo nick thứ 2).
+                  </span>
+                </div>
+              )
+            )}
+
             {successMsg && (
               <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-emerald-500/50 bg-emerald-950/50 px-3.5 py-2.5 text-xs text-emerald-200">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 text-emerald-400 shrink-0" />
@@ -754,7 +846,12 @@ export function AuthView({
               <div className="pt-1.5">
                 <ConfirmButton
                   type="submit"
-                  label="Xác Nhận"
+                  label={
+                    mode === 'register' && registerBlocked && !isTypedOwnerIdentifier
+                      ? 'Đã Chặn Đăng Ký Nick 2'
+                      : 'Xác Nhận'
+                  }
+                  disabled={mode === 'register' && registerBlocked && !isTypedOwnerIdentifier}
                   state={loading ? 'loading' : 'idle'}
                   className="w-full py-3.5 text-sm"
                 />
