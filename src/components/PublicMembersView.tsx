@@ -77,6 +77,34 @@ export function PublicMembersView({ onBack }: PublicMembersViewProps) {
 
   useEffect(() => {
     void fetchPublicMembers();
+
+    const refreshQuietly = async () => {
+      try {
+        const res = await apiFetch('/api/members/public');
+        const data = await readJsonSafe<{ ok?: boolean; members?: PublicMember[] }>(res);
+        if (res.ok && Array.isArray(data.members)) {
+          setMembers(data.members);
+        }
+      } catch {
+        // Ignore background refresh error
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshQuietly();
+      }
+    };
+
+    window.addEventListener('focus', refreshQuietly);
+    document.addEventListener('visibilitychange', handleVisibility);
+    const interval = window.setInterval(refreshQuietly, 30_000);
+
+    return () => {
+      window.removeEventListener('focus', refreshQuietly);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(interval);
+    };
   }, [fetchPublicMembers]);
 
   const verifiedCount = useMemo(
@@ -225,6 +253,7 @@ export function PublicMembersView({ onBack }: PublicMembersViewProps) {
                 <div className="flex min-w-0 items-center gap-3.5">
                   <div className="relative h-12 w-12 sm:h-14 sm:w-14 shrink-0 overflow-hidden rounded-full border-2 border-white/25 bg-[#071222] shadow-md">
                     <img
+                      key={avatarSrc}
                       src={avatarSrc}
                       alt={`Avatar của ${member.displayName}`}
                       referrerPolicy="no-referrer"
@@ -239,7 +268,7 @@ export function PublicMembersView({ onBack }: PublicMembersViewProps) {
                   </div>
 
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="inline-flex max-w-full items-center gap-1.5">
                       <span className="truncate font-display text-sm sm:text-base font-bold text-white">
                         {member.displayName}
                       </span>

@@ -487,6 +487,10 @@ export function ProfileView({
     }
   }, [profile.displayName, editingName]);
 
+  useEffect(() => {
+    setAvatarError(false);
+  }, [profile.avatarUrl]);
+
   const effectiveAvatarSrc =
     !avatarError && profile.avatarUrl ? profile.avatarUrl : DEFAULT_AVATAR_IMAGE;
   const effectiveDisplayName = profile.displayName.trim() || currentUser.identifier;
@@ -496,11 +500,10 @@ export function ProfileView({
     setProfileError(null);
     setProfileNotice(null);
     try {
-      const res = await apiFetch('/api/auth/profile', {
+      const res = await profileApiFetch('/api/auth/profile', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify(patch),
       });
@@ -935,6 +938,7 @@ export function ProfileView({
                   className="group relative h-28 w-28 sm:h-32 sm:w-32 rounded-full overflow-hidden border-2 border-white/40 ring-4 ring-white/15 bg-[#071222] shadow-2xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                 >
                 <img
+                  key={effectiveAvatarSrc}
                   src={effectiveAvatarSrc}
                   alt={`Avatar của ${effectiveDisplayName}`}
                   referrerPolicy="no-referrer"
@@ -993,7 +997,7 @@ export function ProfileView({
                 <button
                   type="button"
                   onClick={() => {
-                    setDraftName(profile.displayName || currentUser.identifier);
+                    setDraftName(profile.displayName || '');
                     setEditingName(true);
                     setProfileError(null);
                     setProfileNotice(null);

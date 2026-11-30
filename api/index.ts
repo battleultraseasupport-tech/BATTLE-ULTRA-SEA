@@ -344,24 +344,17 @@ function escapeHtml(text: string): string {
 function buildSafePublicDisplayName(
   rawDisplayName: string | undefined,
   identifier: string,
-  authType: 'gmail' | 'roblox'
+  _authType: 'gmail' | 'roblox'
 ): string {
   const trimmed = (rawDisplayName || '').trim();
-  const shortCode = crypto
-    .createHash('sha256')
-    .update(`${authType}:${identifier.toLowerCase()}`)
-    .digest('hex')
-    .slice(0, 4)
-    .toUpperCase();
-
   if (!trimmed) {
-    return `Thành viên #${shortCode}`;
+    return 'Thành viên';
   }
   if (trimmed.toLowerCase() === identifier.trim().toLowerCase()) {
-    return `Thành viên #${shortCode}`;
+    return 'Thành viên';
   }
   if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-    return `Thành viên #${shortCode}`;
+    return 'Thành viên';
   }
   return trimmed;
 }
@@ -1699,17 +1692,24 @@ export function createApiApp(): express.Express {
     const profiles = readJson<Record<string, any>>('user-profiles.json', {});
     const verifications = readJson<Record<string, VerificationRecord>>('verifications.json', {});
 
+    const findRecordByKey = <T,>(map: Record<string, T>, rawKey: string): T | undefined => {
+      if (map[rawKey]) return map[rawKey];
+      const lower = rawKey.toLowerCase();
+      const matchedKey = Object.keys(map).find((k) => k.toLowerCase() === lower);
+      return matchedKey ? map[matchedKey] : undefined;
+    };
+
     const publicMembers = users
       .filter((u) => !u.banned)
       .map((u) => {
         const key = `${u.authType}:${u.identifier}`;
-        const profile = profiles[key] || {};
-        const verRec = verifications[key];
+        const profile = findRecordByKey(profiles, key) || {};
+        const verRec = findRecordByKey(verifications, key);
         const verified = Boolean(profile.verified || verRec?.status === 'verified');
         const verifiedAt = profile.verifiedAt || verRec?.verifiedAt || null;
         const publicId = crypto
           .createHash('sha256')
-          .update(`pub:${key}`)
+          .update(`pub:${key.toLowerCase()}`)
           .digest('hex')
           .slice(0, 16);
 
@@ -1730,6 +1730,7 @@ export function createApiApp(): express.Express {
         return Date.parse(b.createdAt || '') - Date.parse(a.createdAt || '');
       });
 
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     return res.json({ ok: true, members: publicMembers });
   });
 
