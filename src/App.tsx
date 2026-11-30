@@ -165,13 +165,104 @@ export default function App() {
     text: string;
   } | null>(null);
 
+  const getProfileCacheKey = useCallback((user: AuthUser | null) => {
+    if (!user) return null;
+    return `bus_profile_cache_v1_${user.authType}:${user.identifier.toLowerCase()}`;
+  }, []);
+
+  const readCachedProfile = useCallback(
+    (user: AuthUser | null): { displayName?: string; avatarUrl?: string } | null => {
+      const k = getProfileCacheKey(user);
+      if (!k || typeof window === 'undefined') return null;
+      try {
+        const raw = window.localStorage.getItem(k);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as { displayName?: string; avatarUrl?: string };
+        return parsed && typeof parsed === 'object' ? parsed : null;
+      } catch {
+        return null;
+      }
+    },
+    [getProfileCacheKey]
+  );
+
+  const writeCachedProfile = useCallback(
+    (user: AuthUser | null, prof: UserProfile) => {
+      const k = getProfileCacheKey(user);
+      if (!k || typeof window === 'undefined') return;
+      try {
+        const prev = readCachedProfile(user) || {};
+        const nextDisplayName = prof.displayName?.trim() || prev.displayName?.trim() || '';
+        const nextAvatarUrl = prof.avatarUrl || '';
+        window.localStorage.setItem(
+          k,
+          JSON.stringify({
+            displayName: nextDisplayName,
+            avatarUrl: nextAvatarUrl,
+          })
+        );
+      } catch {
+        // Ignore storage write error
+      }
+    },
+    [getProfileCacheKey, readCachedProfile]
+  );
+
+  const applyFetchedProfile = useCallback(
+    async (user: AuthUser | null, serverProfile: UserProfile, activeToken?: string | null) => {
+      const cached = readCachedProfile(user);
+      const serverName = serverProfile.displayName?.trim() || '';
+      const cachedName = cached?.displayName?.trim() || '';
+      const needsRestoreName = !serverName && Boolean(cachedName);
+
+      const merged: UserProfile = {
+        ...serverProfile,
+        displayName: serverName || cachedName,
+      };
+      setUserProfile(merged);
+      writeCachedProfile(user, merged);
+
+      if (needsRestoreName && activeToken) {
+        try {
+          await apiFetch('/api/auth/profile', {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${activeToken}`,
+            },
+            body: JSON.stringify({ displayName: cachedName }),
+          });
+        } catch {
+          // Ignore background restore failure
+        }
+      }
+    },
+    [readCachedProfile, writeCachedProfile]
+  );
+
+  const handleProfileUpdated = useCallback(
+    (next: UserProfile) => {
+      setUserProfile((prev) => {
+        const merged: UserProfile = {
+          ...prev,
+          ...next,
+          displayName: next.displayName?.trim() || prev.displayName?.trim() || '',
+        };
+        writeCachedProfile(currentUser, merged);
+        return merged;
+      });
+    },
+    [currentUser, writeCachedProfile]
+  );
+
   useEffect(() => {
     ensureDeviceIdSynced();
   }, []);
 
   const fetchUserProfile = useCallback(
-    async (tokenOverride?: string | null) => {
+    async (tokenOverride?: string | null, userOverride?: AuthUser | null) => {
       const activeToken = tokenOverride !== undefined ? tokenOverride : authToken;
+      const targetUser = userOverride !== undefined ? userOverride : currentUser;
       if (!activeToken) {
         setUserProfile({ displayName: '', avatarUrl: '', linhThach: 0, linhThachUnlocked: false });
         return;
@@ -183,7 +274,7 @@ export default function App() {
         });
         const data = await readJsonSafe<{ ok?: boolean; profile?: UserProfile }>(res);
         if (res.ok && data?.profile) {
-          setUserProfile(data.profile);
+          await applyFetchedProfile(targetUser, data.profile, activeToken);
         }
       } catch {
         // Ignore transient profile fetch failure
@@ -191,7 +282,7 @@ export default function App() {
         setProfileLoading(false);
       }
     },
-    [authToken]
+    [authToken, currentUser, applyFetchedProfile]
   );
 
   const claimGiftBoxWithToken = useCallback(
@@ -297,6 +388,7 @@ export default function App() {
               user?: AuthUser | null;
               token?: string | null;
               banned?: boolean;
+              profile?: UserProfile;
             }>(res);
           }
           if (res.status < 500 || attempt === 2) {
@@ -336,10 +428,13 @@ export default function App() {
           setAuthToken(data.token);
           setCurrentUser(data.user);
           setSavedSessions(mergedSessions);
+          if (data.profile) {
+            await applyFetchedProfile(data.user, data.profile, data.token);
+          }
           await Promise.all([
             fetchState(data.token),
             fetchNotifyPreference(data.token),
-            fetchUserProfile(data.token),
+            fetchUserProfile(data.token, data.user),
           ]);
           return;
         } else if (active && data && !data.user && candidateToken) {
@@ -412,7 +507,10 @@ export default function App() {
             writeStoredSessions(next);
             return next;
           });
-          await Promise.all([fetchState(data.token), fetchUserProfile(data.token)]);
+          await Promise.all([
+            fetchState(data.token),
+            fetchUserProfile(data.token, data.user),
+          ]);
         }
       } catch {
         // Never log user out on transient network errors
@@ -520,7 +618,7 @@ export default function App() {
     await Promise.all([
       fetchState(session.token),
       fetchNotifyPreference(session.token),
-      fetchUserProfile(session.token),
+      fetchUserProfile(session.token, session.user),
     ]);
     if (shouldAutoClaimGiftBox) {
       await claimGiftBoxWithToken(session.token, true);
@@ -578,7 +676,7 @@ export default function App() {
     await Promise.all([
       fetchState(activeSession.token),
       fetchNotifyPreference(activeSession.token),
-      fetchUserProfile(activeSession.token),
+      fetchUserProfile(activeSession.token, activeSession.user),
     ]);
   };
 
@@ -1257,7 +1355,7 @@ export default function App() {
             profile={userProfile}
             profileLoading={profileLoading}
             savedSessions={savedSessions}
-            onProfileUpdated={(updated) => setUserProfile(updated)}
+            onProfileUpdated={handleProfileUpdated}
             onSwitchSession={handleSwitchSession}
             onOpenAuthGate={(mode) => setAddAccountMode(mode)}
             onOpenMembers={isAdmin ? () => navigateTo('members') : undefined}

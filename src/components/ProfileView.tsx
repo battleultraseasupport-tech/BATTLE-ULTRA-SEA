@@ -556,8 +556,13 @@ export function ProfileView({
 
   const handleSaveCustomName = async (e: React.FormEvent) => {
     e.preventDefault();
+    const nextName = draftName.trim();
+    if (!nextName) {
+      setProfileError('Tên hiển thị không được để trống.');
+      return;
+    }
     try {
-      await saveProfilePatch({ displayName: draftName.trim() });
+      await saveProfilePatch({ displayName: nextName });
       setEditingName(false);
       setProfileNotice('Đã cập nhật tên hiển thị.');
     } catch {

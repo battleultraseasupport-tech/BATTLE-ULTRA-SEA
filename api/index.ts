@@ -720,12 +720,21 @@ export function createApiApp(): express.Express {
     return null;
   }
 
+  function resolveRecordKey(map: Record<string, any>, rawKey: string): string {
+    if (map[rawKey]) return rawKey;
+    const lower = rawKey.toLowerCase();
+    const matched = Object.keys(map).find((k) => k.toLowerCase() === lower);
+    return matched || rawKey;
+  }
+
   function getOrBuildProfile(user: StoredUser) {
     const profiles = readJson<Record<string, any>>('user-profiles.json', {});
     const verifications = readJson<Record<string, VerificationRecord>>('verifications.json', {});
-    const key = `${user.authType}:${user.identifier}`;
-    const existing = profiles[key] || {
-      key,
+    const rawKey = `${user.authType}:${user.identifier}`;
+    const pKey = resolveRecordKey(profiles, rawKey);
+    const vKey = resolveRecordKey(verifications, rawKey);
+    const existing = profiles[pKey] || {
+      key: rawKey,
       displayName: '',
       avatarUrl: '',
       linhThach: 100,
@@ -734,11 +743,13 @@ export function createApiApp(): express.Express {
       linhThachUnlocked: true,
       giftBoxClaimed: false,
     };
-    const verRec = verifications[key];
+    const verRec = verifications[vKey];
     const verified = Boolean(existing.verified || verRec?.status === 'verified');
     const verifiedAt = existing.verifiedAt || verRec?.verifiedAt || null;
     return {
       ...existing,
+      displayName: typeof existing.displayName === 'string' ? existing.displayName : '',
+      avatarUrl: typeof existing.avatarUrl === 'string' ? existing.avatarUrl : '',
       verified,
       verifiedAt,
     };
@@ -1495,6 +1506,7 @@ export function createApiApp(): express.Express {
     const auth = getAuthUser(req);
     if (!auth) return res.status(401).json({ error: 'Unauthorized' });
     const profile = getOrBuildProfile(auth.user);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     return res.json({ ok: true, profile });
   });
 
@@ -1504,12 +1516,16 @@ export function createApiApp(): express.Express {
     if (!auth) return res.status(401).json({ error: 'Unauthorized' });
     const { displayName, avatarUrl } = req.body || {};
     const profiles = readJson<Record<string, any>>('user-profiles.json', {});
-    const key = `${auth.user.authType}:${auth.user.identifier}`;
+    const rawKey = `${auth.user.authType}:${auth.user.identifier}`;
+    const key = resolveRecordKey(profiles, rawKey);
     if (!profiles[key]) {
       profiles[key] = getOrBuildProfile(auth.user);
     }
     if (displayName !== undefined) {
-      profiles[key].displayName = String(displayName).trim().slice(0, 40);
+      const nextName = String(displayName).trim().slice(0, 40);
+      if (nextName) {
+        profiles[key].displayName = nextName;
+      }
     }
     if (avatarUrl !== undefined) {
       const av = String(avatarUrl);
@@ -1519,6 +1535,7 @@ export function createApiApp(): express.Express {
     }
     profiles[key].updatedAt = new Date().toISOString();
     writeJson('user-profiles.json', profiles);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     return res.json({ ok: true, profile: getOrBuildProfile(auth.user) });
   });
 
