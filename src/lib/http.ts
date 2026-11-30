@@ -63,6 +63,11 @@ export async function readJsonSafe<T = Record<string, unknown>>(res: Response): 
   }
   const trimmed = raw.trim();
   if (trimmed.startsWith('<')) {
+    if (res.status >= 500) {
+      throw new Error(
+        `Máy chủ /api gặp lỗi nội bộ (HTTP ${res.status}). Vui lòng thử lại hoặc kiểm tra log máy chủ.`
+      );
+    }
     throw new Error(
       'Web này chưa chạy máy chủ Node.js (/api). Tính năng OTP và đăng nhập Gmail cần chạy kèm backend (npm start) hoặc cấu hình VITE_API_BASE.'
     );

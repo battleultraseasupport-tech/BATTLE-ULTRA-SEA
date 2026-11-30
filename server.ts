@@ -18,8 +18,8 @@ async function startServer() {
   const distDir = path.resolve(__dirname, 'dist');
   const distIndex = path.resolve(distDir, 'index.html');
   const shouldServeProdDist =
-    process.env.NODE_ENV === 'production' ||
-    (process.env.npm_lifecycle_event === 'start' && fs.existsSync(distIndex));
+    fs.existsSync(distIndex) &&
+    (process.env.NODE_ENV === 'production' || process.env.npm_lifecycle_event === 'start');
 
   if (!shouldServeProdDist) {
     const vite = await createViteServer({
@@ -46,5 +46,9 @@ async function startServer() {
     console.log(`Server listening on http://localhost:${PORT}`);
   });
 }
+
+process.on('unhandledRejection', (err) => {
+  console.error('Unhandled Promise Rejection:', err);
+});
 
 startServer();

@@ -1,10 +1,12 @@
 import express from 'express';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
 import nodemailer from 'nodemailer';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const SEED_DATA_DIR = path.resolve(process.cwd(), 'data');
+const TMP_DATA_DIR = path.resolve(os.tmpdir(), 'battle-ultra-sea-data');
 const PUBLIC_ASSETS_DIR = path.resolve(process.cwd(), 'public', 'assets', 'aistudio');
 const TICH_XANH_FILENAME = 't_ch_xanh_97c044b7.png';
 const OWNER_IDENTIFIERS = new Set([
@@ -21,6 +23,52 @@ const SIGNING_SECRET =
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 const CAPTCHA_SHAPES = ['ship', 'anchor', 'sword', 'key'] as const;
 const CAPTCHA_ANGLES = [0, 45, 90, 135, 180, 225, 270, 315] as const;
+
+const memoryDataStore = new Map<string, string>();
+
+function isDirWritable(dirPath: string): boolean {
+  try {
+    if (!fs.existsSync(dirPath)) {
+      fs.mkdirSync(dirPath, { recursive: true });
+    }
+    const probe = path.resolve(dirPath, `.write-probe-${process.pid}`);
+    fs.writeFileSync(probe, 'ok', 'utf8');
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveWritableDataDir(): string | null {
+  if (!process.env.VERCEL && isDirWritable(SEED_DATA_DIR)) {
+    return SEED_DATA_DIR;
+  }
+  if (isDirWritable(TMP_DATA_DIR)) {
+    try {
+      if (fs.existsSync(SEED_DATA_DIR)) {
+        for (const entry of fs.readdirSync(SEED_DATA_DIR)) {
+          if (!entry.endsWith('.json')) continue;
+          const src = path.resolve(SEED_DATA_DIR, entry);
+          const dst = path.resolve(TMP_DATA_DIR, entry);
+          if (
+            src.startsWith(SEED_DATA_DIR + path.sep) &&
+            dst.startsWith(TMP_DATA_DIR + path.sep) &&
+            !fs.existsSync(dst)
+          ) {
+            fs.copyFileSync(src, dst);
+          }
+        }
+      }
+    } catch (err) {
+      console.error('Warning syncing seed data to tmp:', err);
+    }
+    return TMP_DATA_DIR;
+  }
+  return null;
+}
+
+const DATA_DIR = resolveWritableDataDir();
 
 interface StoredUser {
   identifier: string;
@@ -64,96 +112,153 @@ function isContentManager(user: StoredUser | null): boolean {
   return isAdminUser(user) || user.role === 'manager';
 }
 
-function ensureDataFiles() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  const files: Record<string, string> = {
-    'users.json': '[]',
-    'user-profiles.json': '{}',
-    'registration-locks.json':
-      '{"ipLocks":{},"subnetLocks":{},"deviceLocks":{},"fingerprintLocks":{}}',
-    'gift-box-claims.json': '{}',
-    'linh-thach-transactions.json': '[]',
-    'reviews.json': '[]',
-    'verifications.json': '{}',
-    'notify-preferences.json': '{}',
-    'portal-state.json': JSON.stringify(
-      {
-        announcement: {
-          title: 'Bản Cập Nhật Hệ Thống Linh Thạch',
-          version: 'v3.5.0',
-          releaseDate: '2026-11-29',
-          summary:
-            'Nâng cấp hệ thống bảo mật IP, xác thực thiết bị và quản lý Linh Thạch tuyệt đối.',
-          highlights: [
-            'Chặn hoàn toàn tài khoản trùng IP / thiết bị (nick 2).',
-            'Hệ thống thành viên hiển thị công khai chỉ hiện tên hiển thị & huy hiệu Tích Xanh.',
-            'Tính năng xóa tài khoản và khôi phục dữ liệu linh hoạt.',
-          ],
-          interestCount: 1280,
-        },
-        maintenance: {
-          enabled: false,
-          title: 'Bảo Trì Định Kỳ Hệ Thống',
-          message: 'Hệ thống đang được nâng cấp để tối ưu tốc độ giao dịch Linh Thạch.',
-          startTime: '2026-11-29T02:00:00Z',
-          endTime: '2026-11-29T04:00:00Z',
-        },
-        support: {
-          recipientEmail: 'battleultraseasupport@gmail.com',
-          additionalRecipientEmails: ['hieuchoyyyyy@gmail.com'],
-          categories: [
-            'Tố cáo tài khoản hack',
-            'Báo lỗi trong game',
-            'Khiếu nại',
-            'Mất đồ',
-            'Không thể đăng nhập',
-            'Khác',
-          ],
-          nextTicketNumber: 1,
-        },
-        codes: [
-          { code: 'LINHTHACH2026', reward: '500 Linh Thạch', duration: 'Vĩnh viễn' },
-          { code: 'VIPOWNER999', reward: '1000 Linh Thạch', duration: 'Vĩnh viễn' },
+const DEFAULT_DATA_FILES: Record<string, string> = {
+  'users.json': '[]',
+  'user-profiles.json': '{}',
+  'registration-locks.json':
+    '{"ipLocks":{},"subnetLocks":{},"deviceLocks":{},"fingerprintLocks":{}}',
+  'gift-box-claims.json': '{}',
+  'linh-thach-transactions.json': '[]',
+  'reviews.json': '[]',
+  'verifications.json': '{}',
+  'notify-preferences.json': '{}',
+  'portal-state.json': JSON.stringify(
+    {
+      announcement: {
+        title: 'Bản Cập Nhật Hệ Thống Linh Thạch',
+        version: 'v3.5.0',
+        releaseDate: '2026-11-29',
+        summary:
+          'Nâng cấp hệ thống bảo mật IP, xác thực thiết bị và quản lý Linh Thạch tuyệt đối.',
+        highlights: [
+          'Chặn hoàn toàn tài khoản trùng IP / thiết bị (nick 2).',
+          'Hệ thống thành viên hiển thị công khai chỉ hiện tên hiển thị & huy hiệu Tích Xanh.',
+          'Tính năng xóa tài khoản và khôi phục dữ liệu linh hoạt.',
         ],
-        discordUrl: 'https://discord.gg/linhthach',
+        interestCount: 1280,
       },
-      null,
-      2
-    ),
-  };
+      maintenance: {
+        enabled: false,
+        title: 'Bảo Trì Định Kỳ Hệ Thống',
+        message: 'Hệ thống đang được nâng cấp để tối ưu tốc độ giao dịch Linh Thạch.',
+        startTime: '2026-11-29T02:00:00Z',
+        endTime: '2026-11-29T04:00:00Z',
+      },
+      support: {
+        recipientEmail: 'battleultraseasupport@gmail.com',
+        additionalRecipientEmails: ['hieuchoyyyyy@gmail.com'],
+        categories: [
+          'Tố cáo tài khoản hack',
+          'Báo lỗi trong game',
+          'Khiếu nại',
+          'Mất đồ',
+          'Không thể đăng nhập',
+          'Khác',
+        ],
+        nextTicketNumber: 1,
+      },
+      codes: [
+        { code: 'LINHTHACH2026', reward: '500 Linh Thạch', duration: 'Vĩnh viễn' },
+        { code: 'VIPOWNER999', reward: '1000 Linh Thạch', duration: 'Vĩnh viễn' },
+      ],
+      discordUrl: 'https://discord.gg/linhthach',
+    },
+    null,
+    2
+  ),
+};
 
-  for (const [fname, defaultVal] of Object.entries(files)) {
-    const fpath = path.resolve(DATA_DIR, fname);
-    if (!fpath.startsWith(DATA_DIR + path.sep)) continue;
-    if (!fs.existsSync(fpath)) {
-      fs.writeFileSync(fpath, defaultVal, 'utf8');
+function ensureDataFiles() {
+  for (const [fname, defaultVal] of Object.entries(DEFAULT_DATA_FILES)) {
+    try {
+      if (DATA_DIR) {
+        const fpath = path.resolve(DATA_DIR, fname);
+        if (!fpath.startsWith(DATA_DIR + path.sep)) continue;
+        if (!fs.existsSync(fpath)) {
+          fs.writeFileSync(fpath, defaultVal, 'utf8');
+        }
+      } else if (!memoryDataStore.has(fname)) {
+        const seedPath = path.resolve(SEED_DATA_DIR, fname);
+        if (seedPath.startsWith(SEED_DATA_DIR + path.sep) && fs.existsSync(seedPath)) {
+          memoryDataStore.set(fname, fs.readFileSync(seedPath, 'utf8'));
+        } else {
+          memoryDataStore.set(fname, defaultVal);
+        }
+      }
+    } catch (err) {
+      console.error(`Warning initializing ${fname}:`, err);
     }
   }
 }
 
 ensureDataFiles();
 
+function isCompatibleShape<T>(parsed: unknown, fallback: T): parsed is T {
+  if (Array.isArray(fallback)) {
+    return Array.isArray(parsed);
+  }
+  if (fallback !== null && typeof fallback === 'object') {
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed);
+  }
+  return parsed !== undefined && parsed !== null;
+}
+
 function readJson<T = any>(filename: string, fallback: T): T {
   try {
-    const fpath = path.resolve(DATA_DIR, filename);
-    if (!fpath.startsWith(DATA_DIR + path.sep)) return fallback;
-    if (!fs.existsSync(fpath)) return fallback;
-    const content = fs.readFileSync(fpath, 'utf8');
-    return JSON.parse(content) as T;
+    let raw: string | undefined;
+    if (DATA_DIR) {
+      const fpath = path.resolve(DATA_DIR, filename);
+      if (fpath.startsWith(DATA_DIR + path.sep) && fs.existsSync(fpath)) {
+        raw = fs.readFileSync(fpath, 'utf8');
+      }
+    }
+    if (raw === undefined && memoryDataStore.has(filename)) {
+      raw = memoryDataStore.get(filename);
+    }
+    if (raw === undefined) {
+      const seedPath = path.resolve(SEED_DATA_DIR, filename);
+      if (seedPath.startsWith(SEED_DATA_DIR + path.sep) && fs.existsSync(seedPath)) {
+        raw = fs.readFileSync(seedPath, 'utf8');
+      }
+    }
+    if (raw === undefined) return fallback;
+    const parsed = JSON.parse(raw);
+    return isCompatibleShape(parsed, fallback) ? parsed : fallback;
   } catch {
     return fallback;
   }
 }
 
 function writeJson(filename: string, data: unknown) {
+  const serialized = JSON.stringify(data, null, 2);
+  memoryDataStore.set(filename, serialized);
+  if (!DATA_DIR) return;
   try {
     const fpath = path.resolve(DATA_DIR, filename);
     if (!fpath.startsWith(DATA_DIR + path.sep)) return;
-    fs.writeFileSync(fpath, JSON.stringify(data, null, 2), 'utf8');
+    fs.writeFileSync(fpath, serialized, 'utf8');
   } catch (err) {
     console.error(`Error writing ${filename}:`, err);
+  }
+}
+
+function safeBigInt(val: unknown): bigint {
+  try {
+    const s = String(val ?? '0').trim();
+    if (/^\d+$/.test(s)) return BigInt(s);
+    const n = Number(val);
+    if (Number.isFinite(n) && n >= 0) return BigInt(Math.floor(n));
+  } catch {
+    // ignore malformed values
+  }
+  return 0n;
+}
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
   }
 }
 
@@ -211,7 +316,7 @@ function getClientIp(req: express.Request): string {
     const parts = xForwarded.split(',');
     return parts[0].trim();
   }
-  return req.socket.remoteAddress || '127.0.0.1';
+  return req.socket?.remoteAddress || '127.0.0.1';
 }
 
 function getSubnet(ip: string): string {
@@ -479,12 +584,14 @@ async function processPendingVerifications(): Promise<void> {
   return processingVerificationsPromise;
 }
 
-// Background scheduler checking 30-day verifications every 60 seconds
-const verificationInterval = setInterval(() => {
-  void processPendingVerifications();
-}, 60_000);
-if (typeof verificationInterval.unref === 'function') {
-  verificationInterval.unref();
+// Background scheduler checking 30-day verifications every 60 seconds (skip on serverless)
+if (!process.env.VERCEL) {
+  const verificationInterval = setInterval(() => {
+    void processPendingVerifications();
+  }, 60_000);
+  if (typeof verificationInterval.unref === 'function') {
+    verificationInterval.unref();
+  }
 }
 
 // In-memory OTP, Captcha, Reset-link stores
@@ -527,9 +634,33 @@ function createCaptchaStep(step: 1 | 2, excludeShape?: string) {
 
 export function createApiApp(): express.Express {
   const app = express();
+  app.set('trust proxy', 1);
+
+  // Wrap async route handlers so rejected Promises are forwarded to Express error middleware
+  for (const method of ['get', 'post', 'put', 'patch', 'delete'] as const) {
+    const orig = (app as any)[method].bind(app);
+    (app as any)[method] = (routePath: any, ...handlers: any[]) => {
+      const wrapped = handlers.map((h) => {
+        if (typeof h !== 'function' || h.length === 4) return h;
+        return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+          try {
+            const ret = h(req, res, next);
+            if (ret && typeof ret.then === 'function') {
+              ret.catch(next);
+            }
+            return ret;
+          } catch (err) {
+            return next(err);
+          }
+        };
+      });
+      return orig(routePath, ...wrapped);
+    };
+  }
+
   app.use(express.json({ limit: '2mb' }));
 
-  // Cookie parser middleware
+  // Cookie parser middleware (safe against malformed percent encoding)
   app.use((req, _res, next) => {
     const cookieHeader = req.headers.cookie;
     const cookies: Record<string, string> = {};
@@ -539,7 +670,9 @@ export function createApiApp(): express.Express {
         if (idx > -1) {
           const k = cookie.slice(0, idx).trim();
           const v = cookie.slice(idx + 1).trim();
-          cookies[k] = decodeURIComponent(v);
+          if (k) {
+            cookies[k] = safeDecodeURIComponent(v);
+          }
         }
       });
     }
@@ -1444,7 +1577,7 @@ export function createApiApp(): express.Express {
       profiles[key] = getOrBuildProfile(auth.user);
     }
     if (!profiles[key].linhThachInf) {
-      const curExact = BigInt(profiles[key].linhThachExact || String(profiles[key].linhThach || 0));
+      const curExact = safeBigInt(profiles[key].linhThachExact || profiles[key].linhThach);
       const nextExact = curExact + 5n;
       profiles[key].linhThachExact = nextExact.toString();
       profiles[key].linhThach = Number(nextExact);
@@ -1482,11 +1615,14 @@ export function createApiApp(): express.Express {
     if (!auth) return res.status(401).json({ error: 'Unauthorized' });
     const { recipientIdentifier, amount, amountExact } = req.body || {};
     const cleanRecipient = String(recipientIdentifier || '').trim().toLowerCase();
+    const numAmount = Number(amount);
     const rawExact =
-      typeof amountExact === 'string' && /^\d+$/.test(amountExact)
-        ? amountExact
-        : String(Math.floor(Number(amount) || 0));
-    const transferBigInt = BigInt(rawExact);
+      typeof amountExact === 'string' && /^\d+$/.test(amountExact.trim())
+        ? amountExact.trim()
+        : Number.isFinite(numAmount) && numAmount > 0
+        ? String(Math.floor(numAmount))
+        : '0';
+    const transferBigInt = safeBigInt(rawExact);
 
     if (!cleanRecipient || transferBigInt <= 0n) {
       return res.status(400).json({ error: 'Thông tin chuyển Linh Thạch không hợp lệ.' });
@@ -1511,7 +1647,7 @@ export function createApiApp(): express.Express {
       return res.status(404).json({ error: 'Không tìm thấy người nhận Linh Thạch.' });
     }
 
-    const senderCur = BigInt(senderProfile.linhThachExact || String(senderProfile.linhThach || 0));
+    const senderCur = safeBigInt(senderProfile.linhThachExact || senderProfile.linhThach);
     if (!senderProfile.linhThachInf && senderCur < transferBigInt) {
       return res.status(400).json({ error: 'Số dư Linh Thạch không đủ để chuyển.' });
     }
@@ -1526,7 +1662,7 @@ export function createApiApp(): express.Express {
     const recipientKey = `${recipientUser.authType}:${recipientUser.identifier}`;
     const recipientProfile = profiles[recipientKey] || getOrBuildProfile(recipientUser);
     if (!recipientProfile.linhThachInf) {
-      const recCur = BigInt(recipientProfile.linhThachExact || String(recipientProfile.linhThach || 0));
+      const recCur = safeBigInt(recipientProfile.linhThachExact || recipientProfile.linhThach);
       const nextRec = recCur + transferBigInt;
       recipientProfile.linhThachExact = nextRec.toString();
       recipientProfile.linhThach = Number(nextRec);
@@ -1727,7 +1863,7 @@ export function createApiApp(): express.Express {
     if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
       return res.status(403).json({ error: 'Chỉ Owner mới có quyền gỡ xác minh.' });
     }
-    const recordKey = decodeURIComponent(String(req.params.recordKey || ''));
+    const recordKey = safeDecodeURIComponent(String(req.params.recordKey || ''));
     const verifications = readJson<Record<string, VerificationRecord>>('verifications.json', {});
     const profiles = readJson<Record<string, any>>('user-profiles.json', {});
     delete verifications[recordKey];
@@ -1748,10 +1884,10 @@ export function createApiApp(): express.Express {
     const txs = readJson<any[]>('linh-thach-transactions.json', []);
     const myTxs = txs.filter(
       (t) =>
-        (t.senderIdentifier.toLowerCase() === auth.user.identifier.toLowerCase() &&
-          t.senderAuthType === auth.user.authType) ||
-        (t.recipientIdentifier.toLowerCase() === auth.user.identifier.toLowerCase() &&
-          t.recipientAuthType === auth.user.authType)
+        (String(t?.senderIdentifier || '').toLowerCase() === auth.user.identifier.toLowerCase() &&
+          t?.senderAuthType === auth.user.authType) ||
+        (String(t?.recipientIdentifier || '').toLowerCase() === auth.user.identifier.toLowerCase() &&
+          t?.recipientAuthType === auth.user.authType)
     );
     return res.json({ ok: true, transactions: myTxs });
   });
@@ -1950,7 +2086,7 @@ export function createApiApp(): express.Express {
     if (!target) return res.status(404).json({ error: 'Không tìm thấy đánh giá.' });
     const isAuthor =
       target.authorAuthType === auth.user.authType &&
-      target.authorIdentifier.toLowerCase() === auth.user.identifier.toLowerCase();
+      String(target.authorIdentifier || '').toLowerCase() === auth.user.identifier.toLowerCase();
     if (!isAuthor && !isAdminUser(auth.user)) {
       return res.status(403).json({ error: 'Bạn không có quyền xóa đánh giá này.' });
     }
@@ -2179,6 +2315,36 @@ export function createApiApp(): express.Express {
   };
   app.put('/api/admin/users/linh-thach-lock', handleLinhThachLock);
   app.post('/api/admin/users/linh-thach-lock', handleLinhThachLock);
+
+  // Unknown /api/* routes always return JSON 404 instead of falling through to SPA HTML
+  app.use('/api', (_req, res) => {
+    return res.status(404).json({ error: 'API endpoint không tồn tại.' });
+  });
+
+  // Express JSON error handler (catches body-parser 400 and unexpected 500 errors cleanly)
+  app.use(
+    (err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+      if (res.headersSent) {
+        return next(err);
+      }
+      if (req.path.startsWith('/api') || err?.type === 'entity.parse.failed') {
+        console.error('API Error:', err);
+        const status =
+          typeof err?.status === 'number' && err.status >= 400 && err.status < 600
+            ? err.status
+            : 500;
+        return res.status(status).json({
+          error:
+            status === 400
+              ? 'Dữ liệu gửi lên không đúng định dạng JSON.'
+              : status >= 500
+              ? 'Lỗi máy chủ /api nội bộ. Vui lòng thử lại.'
+              : err?.message || 'Yêu cầu không hợp lệ.',
+        });
+      }
+      return next(err);
+    }
+  );
 
   return app;
 }
