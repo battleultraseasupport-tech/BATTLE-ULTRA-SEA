@@ -8,7 +8,6 @@ import {
   Check,
   CheckCircle2,
   Clock,
-  Download,
   Eye,
   EyeOff,
   Gamepad2,
@@ -24,7 +23,6 @@ import {
   Plus,
   RotateCcw,
   Search,
-  Upload,
   UserPlus,
   Users,
   X,
@@ -83,7 +81,6 @@ interface ProfileViewProps {
   onOpenAuthGate: (mode: 'login' | 'register') => void;
   onOpenMembers?: () => void;
   onRecoverToken?: () => Promise<string | null>;
-  onBackupRestored?: () => Promise<void>;
   onLogout: () => Promise<void>;
   onBack: () => void;
 }
@@ -150,7 +147,6 @@ export function ProfileView({
   onOpenAuthGate,
   onOpenMembers,
   onRecoverToken,
-  onBackupRestored,
   onLogout,
   onBack,
 }: ProfileViewProps) {
@@ -222,13 +218,6 @@ export function ProfileView({
   const [verifySuccess, setVerifySuccess] = useState<string | null>(null);
   const [verificationRecords, setVerificationRecords] = useState<VerificationRecord[]>([]);
   const [verifyListLoading, setVerifyListLoading] = useState(false);
-
-  // Owner-only web backup & restore states
-  const [backupModalOpen, setBackupModalOpen] = useState(false);
-  const [backupBusy, setBackupBusy] = useState<'export' | 'restore' | null>(null);
-  const [backupError, setBackupError] = useState<string | null>(null);
-  const [backupSuccess, setBackupSuccess] = useState<string | null>(null);
-  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
   async function handleRequestDeleteOtp() {
     setDeleteLoading(true);
@@ -366,66 +355,6 @@ export function ProfileView({
       setVerifySuccess('Đã hủy trạng thái xác minh cho tài khoản.');
     } catch (err) {
       setVerifyError(err instanceof Error ? err.message : 'Lỗi hủy xác minh.');
-    }
-  }
-
-  async function handleExportBackup() {
-    setBackupBusy('export');
-    setBackupError(null);
-    setBackupSuccess(null);
-    try {
-      const res = await profileApiFetch('/api/owner/backup');
-      const data = await readJsonSafe<{ ok?: boolean; files?: Record<string, unknown>; error?: string }>(res);
-      if (!res.ok || !data.files) {
-        throw new Error(data.error || 'Không thể tải bản sao lưu dữ liệu web.');
-      }
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `battle-ultra-sea-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      setBackupSuccess('Đã tải tệp sao lưu toàn bộ dữ liệu web (.json).');
-    } catch (err) {
-      setBackupError(err instanceof Error ? err.message : 'Lỗi tải sao lưu dữ liệu.');
-    } finally {
-      setBackupBusy(null);
-    }
-  }
-
-  async function handleRestoreBackupFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setBackupBusy('restore');
-    setBackupError(null);
-    setBackupSuccess(null);
-    try {
-      const rawText = await file.text();
-      const parsed = JSON.parse(rawText) as { files?: Record<string, unknown> };
-      if (!parsed || typeof parsed !== 'object' || !parsed.files || typeof parsed.files !== 'object') {
-        throw new Error('Tệp JSON không đúng định dạng bản sao lưu của BATTLE ULTRA SEA.');
-      }
-      const res = await profileApiFetch('/api/owner/restore', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ files: parsed.files }),
-      });
-      const data = await readJsonSafe<{ ok?: boolean; restoredKeys?: string[]; error?: string }>(res);
-      if (!res.ok) {
-        throw new Error(data.error || 'Không thể khôi phục dữ liệu từ tệp sao lưu.');
-      }
-      if (onBackupRestored) {
-        await onBackupRestored();
-      }
-      setBackupSuccess('Đã khôi phục toàn bộ dữ liệu web thành công!');
-    } catch (err) {
-      setBackupError(err instanceof Error ? err.message : 'Lỗi đọc hoặc khôi phục tệp sao lưu.');
-    } finally {
-      setBackupBusy(null);
     }
   }
 
@@ -1399,46 +1328,29 @@ export function ProfileView({
                   </button>
                 )}
 
-                {/* Nút Xác Minh Tích Xanh & Sao Lưu Web: Chỉ hiển thị cho mỗi Owner */}
+                {/* Nút Xác Minh Tích Xanh: Chỉ hiển thị cho mỗi Owner */}
                 {isOwnerUser && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setVerifyTargetInput('');
-                        setVerifyError(null);
-                        setVerifySuccess(null);
-                        setVerifyModalOpen(true);
-                        void loadOwnerVerifications();
-                      }}
-                      className="flex w-full items-center justify-between rounded-xl border border-sky-400/50 bg-sky-500/15 px-4 py-3.5 text-left text-sm font-semibold text-sky-100 transition-colors hover:border-sky-300 hover:bg-sky-500/25 cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-2.5">
-                        <ShieldCheck className="h-4 w-4 text-sky-300 shrink-0" />
-                        <span>Xác Minh</span>
-                      </span>
-                      <img
-                        src={TICH_XANH_BADGE_URL}
-                        alt="Tích Xanh"
-                        className="h-6 w-6 object-contain shrink-0"
-                      />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setBackupError(null);
-                        setBackupSuccess(null);
-                        setBackupModalOpen(true);
-                      }}
-                      className="flex w-full items-center justify-between rounded-xl border border-emerald-400/45 bg-emerald-500/10 px-4 py-3.5 text-left text-sm font-semibold text-emerald-100 transition-colors hover:border-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-2.5">
-                        <Download className="h-4 w-4 text-emerald-300 shrink-0" />
-                        <span>Sao Lưu &amp; Khôi Phục Web</span>
-                      </span>
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVerifyTargetInput('');
+                      setVerifyError(null);
+                      setVerifySuccess(null);
+                      setVerifyModalOpen(true);
+                      void loadOwnerVerifications();
+                    }}
+                    className="flex w-full items-center justify-between rounded-xl border border-sky-400/50 bg-sky-500/15 px-4 py-3.5 text-left text-sm font-semibold text-sky-100 transition-colors hover:border-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <ShieldCheck className="h-4 w-4 text-sky-300 shrink-0" />
+                      <span>Xác Minh</span>
+                    </span>
+                    <img
+                      src={TICH_XANH_BADGE_URL}
+                      alt="Tích Xanh"
+                      className="h-6 w-6 object-contain shrink-0"
+                    />
+                  </button>
                 )}
               </>
             )}
@@ -2502,90 +2414,6 @@ export function ProfileView({
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Owner Web Backup & Restore Modal */}
-      {isOwnerUser && backupModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
-        >
-          <div className="w-full max-w-md rounded-2xl border border-emerald-400/45 bg-[#0b1628] p-5 sm:p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-700/60 pb-3">
-              <div className="flex items-center gap-2.5">
-                <Download className="h-5 w-5 text-emerald-300 shrink-0" />
-                <div>
-                  <h3 className="font-display text-base font-bold text-white">
-                    Sao Lưu &amp; Khôi Phục Web
-                  </h3>
-                  <p className="text-xs text-slate-400">
-                    Lưu toàn bộ dữ liệu thay đổi trên web thành tệp .json dự phòng
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setBackupModalOpen(false)}
-                aria-label="Đóng hộp thoại Sao Lưu"
-                className="rounded-lg p-1 text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <input
-              ref={backupFileInputRef}
-              type="file"
-              accept="application/json,.json"
-              onChange={(e) => void handleRestoreBackupFile(e)}
-              className="hidden"
-            />
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <button
-                type="button"
-                disabled={backupBusy !== null}
-                onClick={() => void handleExportBackup()}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-emerald-400/70 bg-emerald-500/20 px-4 py-2.5 text-xs font-bold text-emerald-100 hover:bg-emerald-500/30 cursor-pointer disabled:opacity-50"
-              >
-                {backupBusy === 'export' ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Download className="h-4 w-4 shrink-0" />
-                )}
-                <span>Tải Bản Sao Lưu</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={backupBusy !== null}
-                onClick={() => backupFileInputRef.current?.click()}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-sky-400/70 bg-sky-500/20 px-4 py-2.5 text-xs font-bold text-sky-100 hover:bg-sky-500/30 cursor-pointer disabled:opacity-50"
-              >
-                {backupBusy === 'restore' ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Upload className="h-4 w-4 shrink-0" />
-                )}
-                <span>Khôi Phục Từ Tệp</span>
-              </button>
-            </div>
-
-            {backupError && (
-              <div className="rounded-xl border border-red-500/50 bg-red-950/50 px-3.5 py-2.5 text-xs text-red-200">
-                {backupError}
-              </div>
-            )}
-
-            {backupSuccess && (
-              <div className="flex items-start gap-2 rounded-xl border border-emerald-500/50 bg-emerald-950/50 px-3.5 py-2.5 text-xs font-semibold text-emerald-200">
-                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
-                <span>{backupSuccess}</span>
-              </div>
-            )}
           </div>
         </div>
       )}

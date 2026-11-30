@@ -1515,12 +1515,6 @@ export default function App() {
             onOpenAuthGate={(mode) => setAddAccountMode(mode)}
             onOpenMembers={isAdmin ? () => navigateTo('members') : undefined}
             onRecoverToken={recoverAuthToken}
-            onBackupRestored={async () => {
-              await Promise.all([
-                fetchState(authToken, currentUser),
-                fetchUserProfile(authToken, currentUser),
-              ]);
-            }}
             onLogout={handleLogout}
             onBack={() => navigateTo('announcement')}
           />
