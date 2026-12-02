@@ -1208,7 +1208,7 @@ export default function App() {
                     className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-pink-400/70 bg-pink-500/15 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm font-bold text-pink-200 transition-colors hover:bg-pink-500/25 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Heart className="h-4 w-4 shrink-0 text-pink-400 fill-pink-500/30" />
-                    <span>Donate</span>
+                    <span>Nạp Linh Thạch</span>
                   </button>
                   <button
                     type="button"
@@ -1230,7 +1230,7 @@ export default function App() {
                 {isGuestSupportPage
                   ? 'Hỗ Trợ Roblox'
                   : isGuestDonatePage
-                  ? 'Trang Donate'
+                  ? 'Nạp Linh Thạch'
                   : isGuestReviewsPage
                   ? 'Đánh Giá Website'
                   : 'Đăng Nhập Tài Khoản'}
@@ -1323,7 +1323,7 @@ export default function App() {
               {page === 'support'
                 ? 'Support'
                 : page === 'donate'
-                ? 'Donate'
+                ? 'Nạp Linh Thạch'
                 : page === 'reviews'
                 ? 'Đánh Giá'
                 : page === 'codes'
@@ -1357,7 +1357,7 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 rounded-xl border border-pink-400/70 bg-pink-500/15 px-2.5 lg:px-3.5 py-2 text-xs lg:text-sm font-bold text-pink-200 transition-colors hover:bg-pink-500/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink-400"
               >
                 <Heart className="h-4 w-4 shrink-0 text-pink-400 fill-pink-500/30" />
-                <span>Donate</span>
+                <span>Nạp Linh Thạch</span>
               </button>
             )}
             {page !== 'support' && (
@@ -1424,7 +1424,7 @@ export default function App() {
               </span>
             ) : page === 'donate' ? (
               <span className="text-white underline underline-offset-8 decoration-pink-400 whitespace-nowrap shrink-0">
-                Trang Donate &amp; Ủng Hộ
+                Nạp Linh Thạch
               </span>
             ) : page === 'reviews' ? (
               <span className="text-white underline underline-offset-8 decoration-emerald-400 whitespace-nowrap shrink-0">
@@ -1624,7 +1624,7 @@ export default function App() {
             }`}
           >
             <Heart className="h-5 w-5 shrink-0 text-pink-400 fill-pink-500/30" />
-            <span className="whitespace-nowrap">Donate</span>
+            <span className="whitespace-nowrap">Nạp Linh Thạch</span>
           </button>
 
           <button

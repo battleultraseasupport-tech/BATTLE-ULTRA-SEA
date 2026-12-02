@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { ArrowLeft, Check, Copy, Crown, Heart, QrCode, RefreshCw, ShieldCheck, Trophy, Wallet } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Crown, CreditCard, Heart, QrCode, RefreshCw, ShieldCheck, Trophy, Wallet, AlertTriangle } from 'lucide-react';
 import type { AuthUser } from '../types.ts';
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
 import { ConfirmButton } from './TactileButtons.tsx';
@@ -19,6 +19,7 @@ interface LeaderboardEntry {
 }
 
 export function DonateView({ currentUser: _currentUser, onBack }: DonateViewProps) {
+  const [activeTab, setActiveTab] = useState<'card' | 'qr'>('card');
   const [copiedPhone, setCopiedPhone] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [donateCode, setDonateCode] = useState('482910');
@@ -26,6 +27,14 @@ export function DonateView({ currentUser: _currentUser, onBack }: DonateViewProp
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [loadingLb, setLoadingLb] = useState(true);
   const [qrError, setQrError] = useState(false);
+
+  // Card recharge states
+  const [cardType, setCardType] = useState<'viettel' | 'zing' | 'garena'>('viettel');
+  const [cardAmount, setCardAmount] = useState('50000');
+  const [cardSerial, setCardSerial] = useState('');
+  const [cardPin, setCardPin] = useState('');
+  const [cardSubmitting, setCardSubmitting] = useState(false);
+  const [cardMsg, setCardMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const generateNewCode = useCallback(() => {
     const generated = String(Math.floor(100000 + Math.random() * 900000));
@@ -67,6 +76,9 @@ export function DonateView({ currentUser: _currentUser, onBack }: DonateViewProp
 
   const transferContent = `Donate-${donateCode}`;
   const parsedAmount = Number(donateAmount) || 50000;
+  const parsedCardAmount = Number(cardAmount) || 50000;
+  const linhThachEarned = Math.floor(parsedAmount / 1000);
+  const cardLinhThachEarned = Math.floor(parsedCardAmount / 1000);
 
   // VietQR dynamic QR code URL embedding real money amount & addInfo
   const dynamicVietQrUrl = `https://img.vietqr.io/image/mbbank-0374396155-compact2.png?amount=${parsedAmount}&addInfo=${encodeURIComponent(transferContent)}&accountName=ZaloPay`;
@@ -78,6 +90,44 @@ export function DonateView({ currentUser: _currentUser, onBack }: DonateViewProp
       setTimeout(() => setCopiedCode(false), 2500);
     } catch {
       // Ignore
+    }
+  };
+
+  const handleCardSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCardMsg(null);
+    if (!cardSerial.trim() || !cardPin.trim()) {
+      setCardMsg({ ok: false, text: 'Vui lòng nhập đầy đủ Số seri và Mã thẻ cào.' });
+      return;
+    }
+
+    setCardSubmitting(true);
+    try {
+      const res = await apiFetch('/api/donate/card', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cardType,
+          amount: parsedCardAmount,
+          serial: cardSerial.trim(),
+          pin: cardPin.trim(),
+        }),
+      });
+      const data = await readJsonSafe<{ ok?: boolean; message?: string; error?: string }>(res);
+      if (res.ok && data.ok) {
+        setCardMsg({
+          ok: true,
+          text: data.message || `Gửi thẻ ${cardType.toUpperCase()} thành công! Hệ thống đang xử lý và sẽ cộng ${cardLinhThachEarned} Linh Thạch.`,
+        });
+        setCardSerial('');
+        setCardPin('');
+      } else {
+        setCardMsg({ ok: false, text: data.error || 'Gửi thẻ thất bại. Vui lòng thử lại.' });
+      }
+    } catch {
+      setCardMsg({ ok: false, text: 'Lỗi kết nối máy chủ khi gửi thẻ.' });
+    } finally {
+      setCardSubmitting(false);
     }
   };
 
@@ -99,164 +149,323 @@ export function DonateView({ currentUser: _currentUser, onBack }: DonateViewProp
           </div>
           <div>
             <h1 className="font-display text-lg sm:text-xl font-bold text-white">
-              Ủng Hộ (Donate) Tiền Thật Zalo Pay
+              Nạp Linh Thạch
             </h1>
-            <p className="text-xs text-slate-400">Quét mã QR VietQR tự động điền số tiền và nội dung thật</p>
+            <p className="text-xs text-slate-400">1 linh thạch tương đương 1k VNĐ</p>
           </div>
         </div>
       </div>
 
-      {/* Main Donate Card */}
+      {/* Main Container */}
       <div className="rounded-2xl border border-pink-500/40 bg-[#0d1e36]/95 p-5 sm:p-8 shadow-2xl backdrop-blur-md space-y-6">
-        {/* Instruction Message */}
-        <div className="rounded-xl border border-amber-400/50 bg-amber-500/10 p-4 text-xs sm:text-sm leading-relaxed text-amber-200">
-          <p className="font-semibold text-white mb-1.5 flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-amber-400 shrink-0" />
-            <span>Hướng dẫn thanh toán tiền thật:</span>
-          </p>
-          Chọn số tiền bạn muốn donate bên dưới, mã QR động sẽ tự động cập nhật số tiền thật và nội dung <strong className="font-mono text-amber-300">&quot;{transferContent}&quot;</strong>. Khi bạn dùng Zalo Pay hoặc App ngân hàng quét mã, ứng dụng sẽ tự động điền sẵn số tiền và nội dung chuyển khoản thật 100%.
-        </div>
-
-        {/* Amount Selector */}
-        <div className="rounded-xl border border-pink-500/30 bg-[#071222] p-4 space-y-3">
-          <label htmlFor="donate-amount-select" className="block text-xs font-semibold text-slate-200">
-            Chọn hoặc nhập số tiền donate (VNĐ):
-          </label>
-          <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-            {['20000', '50000', '100000', '200000', '500000', '1000000'].map((val) => (
-              <button
-                key={val}
-                type="button"
-                onClick={() => setDonateAmount(val)}
-                className={`rounded-xl border px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
-                  donateAmount === val
-                    ? 'border-pink-400 bg-pink-500/20 text-pink-200'
-                    : 'border-slate-700 bg-[#0b1628] text-slate-300 hover:text-white'
-                }`}
-              >
-                {Number(val).toLocaleString('vi-VN')} đ
-              </button>
-            ))}
+        {/* Rate Banner */}
+        <div className="rounded-xl border border-amber-400/60 bg-gradient-to-r from-amber-500/20 via-amber-500/10 to-transparent p-4 text-center sm:text-left flex flex-col sm:flex-row items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300 border border-amber-400/40">
+              <Wallet className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-xs text-amber-200/80 font-semibold uppercase tracking-wider">Tỷ giá quy đổi</p>
+              <p className="text-base sm:text-lg font-black text-amber-300">1 Linh Thạch = 1.000 VNĐ</p>
+            </div>
           </div>
-          <input
-            id="donate-amount-select"
-            type="number"
-            min="1000"
-            step="1000"
-            value={donateAmount}
-            onChange={(e) => setDonateAmount(e.target.value)}
-            placeholder="Hoặc nhập số tiền tùy chỉnh..."
-            className="w-full rounded-xl border border-slate-700 bg-[#0b1628] px-4 py-2.5 font-mono text-sm text-white placeholder-slate-500 focus:border-pink-400 focus:outline-none"
-          />
+          <div className="text-xs text-slate-300 bg-[#071222]/80 px-3 py-1.5 rounded-lg border border-slate-700">
+            Nhận ngay <strong className="text-pink-300 font-mono">+{linhThachEarned}</strong> Linh Thạch khi nạp
+          </div>
         </div>
 
-        {/* Dynamic QR Code Container */}
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-700/80 bg-[#071222] p-5 sm:p-6 text-center shadow-inner">
-          <div className="relative mb-3 flex items-center justify-center w-52 sm:w-64 overflow-hidden rounded-2xl border-2 border-pink-400/50 bg-white p-3 shadow-[0_0_30px_rgba(236,72,153,0.22)]">
-            {!qrError ? (
-              <img
-                src={dynamicVietQrUrl}
-                alt="Mã QR VietQR Chuyển Khoản Thật"
-                referrerPolicy="no-referrer"
-                onError={() => setQrError(true)}
-                className="h-auto w-full object-contain rounded-xl"
-              />
-            ) : (
-              <div className="flex flex-col items-center justify-center p-6 text-slate-800">
-                <QrCode className="h-16 w-16 text-pink-500 mb-2" />
-                <span className="text-xs font-bold">Mã QR Zalo Pay / SĐT: 0374396155</span>
+        {/* Tab Switcher */}
+        <div className="grid grid-cols-2 gap-2 rounded-xl bg-[#071222] p-1.5 border border-slate-800">
+          <button
+            type="button"
+            onClick={() => setActiveTab('card')}
+            className={`flex items-center justify-center gap-2 rounded-lg py-2.5 text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+              activeTab === 'card'
+                ? 'bg-pink-600 text-white shadow-lg shadow-pink-600/30'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <CreditCard className="h-4 w-4" />
+            <span>Nạp Thẻ Cào (Zing, Garena, Viettel)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('qr')}
+            className={`flex items-center justify-center gap-2 rounded-lg py-2.5 text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+              activeTab === 'qr'
+                ? 'bg-pink-600 text-white shadow-lg shadow-pink-600/30'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <QrCode className="h-4 w-4" />
+            <span>Chuyển Khoản / QR Zalo Pay</span>
+          </button>
+        </div>
+
+        {/* TAB 1: CARD RECHARGE */}
+        {activeTab === 'card' ? (
+          <form onSubmit={handleCardSubmit} className="space-y-5 rounded-xl border border-pink-500/30 bg-[#071222] p-4 sm:p-6">
+            {/* Warning Note as requested */}
+            <div className="rounded-xl border border-red-500/60 bg-red-500/15 p-4 text-xs sm:text-sm leading-relaxed text-red-200">
+              <p className="font-bold text-white mb-1 flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
+                <span>Lưu ý quan trọng:</span>
+              </p>
+              Vui lòng kiểm tra mệnh giá và thẻ nạp, nếu nạp sai bạn mất tiền không hoàn trả.
+            </div>
+
+            {/* Card Type Selection */}
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-slate-200">
+                Chọn loại thẻ cào:
+              </label>
+              <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                {[
+                  { id: 'viettel', label: 'Viettel', color: 'from-red-600/30 to-orange-600/20 border-red-500/50 text-red-200' },
+                  { id: 'zing', label: 'Zing', color: 'from-blue-600/30 to-cyan-600/20 border-blue-500/50 text-blue-200' },
+                  { id: 'garena', label: 'Garena', color: 'from-amber-600/30 to-yellow-600/20 border-amber-500/50 text-amber-200' },
+                ].map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setCardType(item.id as any)}
+                    className={`rounded-xl border p-3 text-center transition-all cursor-pointer font-bold text-xs sm:text-sm ${
+                      cardType === item.id
+                        ? 'border-pink-400 bg-pink-500/25 text-white shadow-lg shadow-pink-500/20'
+                        : 'border-slate-700 bg-[#0b1628] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Denomination Selector */}
+            <div className="space-y-2">
+              <label htmlFor="card-amount-select" className="block text-xs font-semibold text-slate-200">
+                Chọn mệnh giá thẻ:
+              </label>
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                {['10000', '20000', '50000', '100000', '200000', '500000'].map((val) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setCardAmount(val)}
+                    className={`rounded-xl border px-2 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                      cardAmount === val
+                        ? 'border-pink-400 bg-pink-500/20 text-pink-200'
+                        : 'border-slate-700 bg-[#0b1628] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {Number(val).toLocaleString('vi-VN')} đ
+                  </button>
+                ))}
+              </div>
+              <div className="text-[11px] text-slate-400 text-right">
+                Quy đổi: <strong className="text-emerald-300 font-mono">+{cardLinhThachEarned} Linh Thạch</strong>
+              </div>
+            </div>
+
+            {/* Serial & PIN Inputs */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-200">
+                  Số Seri Thẻ:
+                </label>
+                <input
+                  type="text"
+                  value={cardSerial}
+                  onChange={(e) => setCardSerial(e.target.value)}
+                  placeholder="Nhập số seri trên thẻ..."
+                  className="w-full rounded-xl border border-slate-700 bg-[#0b1628] px-4 py-2.5 font-mono text-sm text-white placeholder-slate-500 focus:border-pink-400 focus:outline-none"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-200">
+                  Mã Thẻ (PIN):
+                </label>
+                <input
+                  type="password"
+                  value={cardPin}
+                  onChange={(e) => setCardPin(e.target.value)}
+                  placeholder="Nhập mã thẻ cào..."
+                  className="w-full rounded-xl border border-slate-700 bg-[#0b1628] px-4 py-2.5 font-mono text-sm text-white placeholder-slate-500 focus:border-pink-400 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {cardMsg && (
+              <div className={`p-3.5 rounded-xl text-xs font-medium border ${cardMsg.ok ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-200' : 'border-red-500/50 bg-red-500/10 text-red-200'}`}>
+                {cardMsg.text}
               </div>
             )}
+
+            <div className="pt-2">
+              <button
+                type="submit"
+                disabled={cardSubmitting}
+                className="w-full min-h-[46px] rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 px-6 py-3 text-sm font-bold text-white shadow-lg hover:from-pink-500 hover:to-purple-500 cursor-pointer transition-all disabled:opacity-50"
+              >
+                {cardSubmitting ? 'Đang gửi thẻ...' : `Nạp Thẻ ${cardType.toUpperCase()} Ngay`}
+              </button>
+            </div>
+          </form>
+        ) : (
+          /* TAB 2: QR BANK / ZALO PAY TRANSFER */
+          <div className="space-y-6">
+            {/* Instruction Message */}
+            <div className="rounded-xl border border-amber-400/50 bg-amber-500/10 p-4 text-xs sm:text-sm leading-relaxed text-amber-200">
+              <p className="font-semibold text-white mb-1.5 flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-amber-400 shrink-0" />
+                <span>Hướng dẫn chuyển khoản QR:</span>
+              </p>
+              Chọn số tiền bạn muốn nạp bên dưới, mã QR động sẽ tự động cập nhật số tiền và nội dung <strong className="font-mono text-amber-300">&quot;{transferContent}&quot;</strong>. Khi bạn dùng Zalo Pay hoặc App ngân hàng quét mã, ứng dụng sẽ tự động điền sẵn số tiền để nhận số Linh Thạch tương ứng.
+            </div>
+
+            {/* Amount Selector */}
+            <div className="rounded-xl border border-pink-500/30 bg-[#071222] p-4 space-y-3">
+              <label htmlFor="donate-amount-select" className="block text-xs font-semibold text-slate-200">
+                Chọn hoặc nhập số tiền nạp (VNĐ):
+              </label>
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                {['20000', '50000', '100000', '200000', '500000', '1000000'].map((val) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setDonateAmount(val)}
+                    className={`rounded-xl border px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                      donateAmount === val
+                        ? 'border-pink-400 bg-pink-500/20 text-pink-200'
+                        : 'border-slate-700 bg-[#0b1628] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {Number(val).toLocaleString('vi-VN')} đ
+                  </button>
+                ))}
+              </div>
+              <input
+                id="donate-amount-select"
+                type="number"
+                min="1000"
+                step="1000"
+                value={donateAmount}
+                onChange={(e) => setDonateAmount(e.target.value)}
+                placeholder="Hoặc nhập số tiền tùy chỉnh..."
+                className="w-full rounded-xl border border-slate-700 bg-[#0b1628] px-4 py-2.5 font-mono text-sm text-white placeholder-slate-500 focus:border-pink-400 focus:outline-none"
+              />
+            </div>
+
+            {/* Dynamic QR Code Container */}
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-700/80 bg-[#071222] p-5 sm:p-6 text-center shadow-inner">
+              <div className="relative mb-3 flex items-center justify-center w-52 sm:w-64 overflow-hidden rounded-2xl border-2 border-pink-400/50 bg-white p-3 shadow-[0_0_30px_rgba(236,72,153,0.22)]">
+                {!qrError ? (
+                  <img
+                    src={dynamicVietQrUrl}
+                    alt="Mã QR VietQR Chuyển Khoản"
+                    referrerPolicy="no-referrer"
+                    onError={() => setQrError(true)}
+                    className="h-auto w-full object-contain rounded-xl"
+                  />
+                ) : (
+                  <div className="flex flex-col items-center justify-center p-6 text-slate-800">
+                    <QrCode className="h-16 w-16 text-pink-500 mb-2" />
+                    <span className="text-xs font-bold">Mã QR Zalo Pay / SĐT: 0374396155</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="text-xs font-bold text-emerald-300 mb-1 flex items-center gap-1">
+                <span>Số tiền thanh toán:</span>
+                <span className="font-mono text-sm font-black text-white">{parsedAmount.toLocaleString('vi-VN')} VNĐ</span>
+                <span className="text-slate-400">(= {linhThachEarned} Linh Thạch)</span>
+              </div>
+
+              <div className="text-xs font-bold text-slate-300 mb-1">
+                Ngân hàng / Zalo Pay SĐT: <span className="text-amber-300 font-mono">0374396155</span>
+              </div>
+
+              {/* Phone / Account Number */}
+              <div className="mt-2 flex flex-wrap items-center justify-center gap-3 rounded-xl border border-slate-700 bg-[#0b1628] px-4 py-3">
+                <span className="text-xs text-slate-400">SĐT Zalo Pay:</span>
+                <span className="font-mono text-base sm:text-lg font-extrabold text-amber-300 tracking-wider">
+                  0374396155
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyPhone()}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-400/15 px-3 py-1 text-xs font-bold text-amber-200 hover:bg-amber-400/25 cursor-pointer shrink-0"
+                >
+                  {copiedPhone ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      <span>Đã chép</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>Sao chép SĐT</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Unique 6-digit Code for User */}
+            <div className="rounded-xl border border-cyan-400/40 bg-[#071222] p-4 text-xs space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-300 font-semibold flex items-center gap-1.5 min-w-0">
+                  <Wallet className="h-4 w-4 text-cyan-400 shrink-0" />
+                  <span className="truncate">Nội dung chuyển khoản nhúng sẵn (AddInfo):</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={generateNewCode}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/60 bg-cyan-500/15 px-3 py-1.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer shrink-0 transition-colors"
+                  title="Tạo mã 6 số mới"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+                  <span>Tạo mã mới</span>
+                </button>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 rounded-xl border border-slate-700 bg-[#0b1628] p-3.5">
+                <span className="font-mono text-xl sm:text-2xl font-black text-pink-300 tracking-[0.2em]">
+                  {transferContent}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCode()}
+                  className="inline-flex min-h-[40px] w-full sm:w-auto items-center justify-center gap-1.5 rounded-xl border border-pink-400/70 bg-pink-500/20 px-4 py-2 text-xs font-bold text-pink-200 hover:bg-pink-500/30 cursor-pointer shrink-0 shadow-sm"
+                >
+                  {copiedCode ? (
+                    <>
+                      <Check className="h-4 w-4 text-emerald-400" />
+                      <span>Đã sao chép nội dung</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-4 w-4" />
+                      <span>Sao chép nội dung chuyển khoản</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                * Khi bạn quét mã QR trên bằng Zalo Pay hoặc ứng dụng ngân hàng, số tiền <strong className="text-emerald-300">{parsedAmount.toLocaleString('vi-VN')} VNĐ</strong> và nội dung <strong className="text-slate-200 font-mono">{transferContent}</strong> sẽ được tự động điền sẵn.
+              </p>
+            </div>
           </div>
+        )}
 
-          <div className="text-xs font-bold text-emerald-300 mb-1 flex items-center gap-1">
-            <span>Số tiền thanh toán thật:</span>
-            <span className="font-mono text-sm font-black text-white">{parsedAmount.toLocaleString('vi-VN')} VNĐ</span>
-          </div>
-
-          <div className="text-xs font-bold text-slate-300 mb-1">
-            Ngân hàng / Zalo Pay SĐT: <span className="text-amber-300 font-mono">0374396155</span>
-          </div>
-
-          {/* Phone / Account Number */}
-          <div className="mt-2 flex flex-wrap items-center justify-center gap-3 rounded-xl border border-slate-700 bg-[#0b1628] px-4 py-3">
-            <span className="text-xs text-slate-400">SĐT Zalo Pay:</span>
-            <span className="font-mono text-base sm:text-lg font-extrabold text-amber-300 tracking-wider">
-              0374396155
-            </span>
-            <button
-              type="button"
-              onClick={() => void handleCopyPhone()}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-400/15 px-3 py-1 text-xs font-bold text-amber-200 hover:bg-amber-400/25 cursor-pointer shrink-0"
-            >
-              {copiedPhone ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>Đã chép</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5" />
-                  <span>Sao chép SĐT</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* Unique 6-digit Code for User */}
-        <div className="rounded-xl border border-cyan-400/40 bg-[#071222] p-4 text-xs space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-slate-300 font-semibold flex items-center gap-1.5 min-w-0">
-              <Wallet className="h-4 w-4 text-cyan-400 shrink-0" />
-              <span className="truncate">Nội dung chuyển khoản nhúng sẵn (AddInfo):</span>
-            </span>
-            <button
-              type="button"
-              onClick={generateNewCode}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/60 bg-cyan-500/15 px-3 py-1.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer shrink-0 transition-colors"
-              title="Tạo mã 6 số mới"
-            >
-              <RefreshCw className="h-3.5 w-3.5 shrink-0" />
-              <span>Tạo mã mới</span>
-            </button>
-          </div>
-
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 rounded-xl border border-slate-700 bg-[#0b1628] p-3.5">
-            <span className="font-mono text-xl sm:text-2xl font-black text-pink-300 tracking-[0.2em]">
-              {transferContent}
-            </span>
-            <button
-              type="button"
-              onClick={() => void handleCopyCode()}
-              className="inline-flex min-h-[40px] w-full sm:w-auto items-center justify-center gap-1.5 rounded-xl border border-pink-400/70 bg-pink-500/20 px-4 py-2 text-xs font-bold text-pink-200 hover:bg-pink-500/30 cursor-pointer shrink-0 shadow-sm"
-            >
-              {copiedCode ? (
-                <>
-                  <Check className="h-4 w-4 text-emerald-400" />
-                  <span>Đã sao chép nội dung</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-4 w-4" />
-                  <span>Sao chép nội dung chuyển khoản</span>
-                </>
-              )}
-            </button>
-          </div>
-
-          <p className="text-[11px] text-slate-400 leading-relaxed">
-            * Khi bạn quét mã QR trên bằng Zalo Pay hoặc ứng dụng ngân hàng, số tiền <strong className="text-emerald-300">{parsedAmount.toLocaleString('vi-VN')} VNĐ</strong> và nội dung <strong className="text-slate-200 font-mono">{transferContent}</strong> sẽ được tự động điền sẵn để thanh toán tiền thật.
-          </p>
-        </div>
-
-        {/* Top Donate Tháng Section */}
+        {/* Top Nạp Linh Thạch / Leaderboard Section */}
         <div className="rounded-2xl border border-amber-400/40 bg-[#071222] p-4 sm:p-5 space-y-3.5">
           <div className="flex items-center justify-between border-b border-slate-800 pb-3">
             <div className="flex items-center gap-2.5">
               <Trophy className="h-5 w-5 text-amber-400 shrink-0" />
               <h3 className="font-display text-sm sm:text-base font-bold text-white">
-                Bảng Xếp Hạng Top Donate Tháng
+                Bảng Xếp Hạng Top Nạp Linh Thạch Tháng
               </h3>
             </div>
             <button
@@ -271,7 +480,7 @@ export function DonateView({ currentUser: _currentUser, onBack }: DonateViewProp
           {loadingLb ? (
             <div className="py-8 text-center text-xs text-slate-400">Đang tải bảng xếp hạng...</div>
           ) : leaderboard.length === 0 ? (
-            <div className="py-8 text-center text-xs text-slate-400">Chưa có lượt donate nào trong tháng.</div>
+            <div className="py-8 text-center text-xs text-slate-400">Chưa có lượt nạp linh thạch nào trong tháng.</div>
           ) : (
             <div className="space-y-2.5">
               {leaderboard.map((item) => (
@@ -309,7 +518,7 @@ export function DonateView({ currentUser: _currentUser, onBack }: DonateViewProp
           )}
 
           <p className="text-[11px] text-slate-400 text-center pt-1">
-            Bảng xếp hạng tự động cập nhật khi người dùng hoàn tất thanh toán tiền thật qua mã QR Zalo Pay / ngân hàng.
+            Bảng xếp hạng tự động cập nhật khi người dùng nạp linh thạch thành công qua thẻ cào hoặc chuyển khoản.
           </p>
         </div>
 

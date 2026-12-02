@@ -2301,9 +2301,50 @@ export function createApiApp(): express.Express {
     return res.json({ ok: true, discordUrl: state.discordUrl });
   });
 
-  // 18. Donate Leaderboard & Reviews
+  // 18. Donate / Nạp Linh Thạch & Card Recharge
   app.get('/api/donate/leaderboard', (_req, res) => {
     return res.json([]);
+  });
+
+  app.post('/api/donate/card', (req, res) => {
+    const auth = getAuthUser(req);
+    const { cardType, amount, serial, pin } = req.body || {};
+    const cleanType = String(cardType || '').trim();
+    const cleanAmount = Number(amount) || 0;
+    const cleanSerial = String(serial || '').trim();
+    const cleanPin = String(pin || '').trim();
+
+    if (!['zing', 'garena', 'viettel'].includes(cleanType.toLowerCase())) {
+      return res.status(400).json({ error: 'Loại thẻ không hợp lệ. Vui lòng chọn Zing, Garena hoặc Viettel.' });
+    }
+    if (cleanAmount < 10000) {
+      return res.status(400).json({ error: 'Mệnh giá thẻ tối thiểu là 10.000 VNĐ.' });
+    }
+    if (!cleanSerial || !cleanPin) {
+      return res.status(400).json({ error: 'Vui lòng nhập đầy đủ Số seri và Mã thẻ.' });
+    }
+
+    const txs = readJson<any[]>('linh-thach-transactions.json', []);
+    const newTx = {
+      id: crypto.randomUUID(),
+      type: 'card_recharge',
+      cardType: cleanType.toUpperCase(),
+      amount: cleanAmount,
+      linhThachAdded: Math.floor(cleanAmount / 1000),
+      serial: cleanSerial.slice(0, 4) + '******',
+      authorIdentifier: auth?.user?.identifier || 'guest',
+      authorAuthType: auth?.user?.authType || 'guest',
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    txs.unshift(newTx);
+    writeJson('linh-thach-transactions.json', txs);
+
+    return res.json({
+      ok: true,
+      message: 'Gửi thẻ thành công! Hệ thống đang kiểm tra và nạp linh thạch vào tài khoản của bạn.',
+      transaction: newTx,
+    });
   });
 
   app.get('/api/reviews', async (_req, res) => {
