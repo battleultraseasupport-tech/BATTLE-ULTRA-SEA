@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   Bell,
   Gift,
-  Heart,
   LifeBuoy,
   Loader2,
   Menu,
@@ -25,6 +24,7 @@ import { ReviewsView } from './components/ReviewsView.tsx';
 import { SupportView, type SupportSubmitPayload } from './components/SupportView.tsx';
 import { ensureDeviceIdSynced } from './lib/device.ts';
 import { apiFetch, readJsonSafe } from './lib/http.ts';
+import { LINH_THACH_ICON_URL } from './lib/linhThach.ts';
 import type {
   AppPage,
   AuthUser,
@@ -1207,8 +1207,13 @@ export default function App() {
                     }}
                     className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-pink-400/70 bg-pink-500/15 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm font-bold text-pink-200 transition-colors hover:bg-pink-500/25 whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <Heart className="h-4 w-4 shrink-0 text-pink-400 fill-pink-500/30" />
-                    <span>Nạp Linh Thạch</span>
+                    <img
+                      src={LINH_THACH_ICON_URL}
+                      alt=""
+                      aria-hidden="true"
+                      className="h-4 w-4 shrink-0 object-contain drop-shadow-[0_0_6px_rgba(245,158,11,0.55)]"
+                    />
+                    <span>Cổng Nạp Linh Thạch</span>
                   </button>
                   <button
                     type="button"
@@ -1230,7 +1235,7 @@ export default function App() {
                 {isGuestSupportPage
                   ? 'Hỗ Trợ Roblox'
                   : isGuestDonatePage
-                  ? 'Nạp Linh Thạch'
+                  ? 'Cổng Nạp Linh Thạch'
                   : isGuestReviewsPage
                   ? 'Đánh Giá Website'
                   : 'Đăng Nhập Tài Khoản'}
@@ -1323,7 +1328,7 @@ export default function App() {
               {page === 'support'
                 ? 'Support'
                 : page === 'donate'
-                ? 'Nạp Linh Thạch'
+                ? 'Cổng Nạp Linh Thạch'
                 : page === 'reviews'
                 ? 'Đánh Giá'
                 : page === 'codes'
@@ -1356,8 +1361,13 @@ export default function App() {
                 onClick={() => navigateTo('donate')}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-pink-400/70 bg-pink-500/15 px-2.5 lg:px-3.5 py-2 text-xs lg:text-sm font-bold text-pink-200 transition-colors hover:bg-pink-500/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink-400"
               >
-                <Heart className="h-4 w-4 shrink-0 text-pink-400 fill-pink-500/30" />
-                <span>Nạp Linh Thạch</span>
+                <img
+                  src={LINH_THACH_ICON_URL}
+                  alt=""
+                  aria-hidden="true"
+                  className="h-4 w-4 shrink-0 object-contain drop-shadow-[0_0_6px_rgba(245,158,11,0.55)]"
+                />
+                <span>Cổng Nạp Linh Thạch</span>
               </button>
             )}
             {page !== 'support' && (
@@ -1424,7 +1434,7 @@ export default function App() {
               </span>
             ) : page === 'donate' ? (
               <span className="text-white underline underline-offset-8 decoration-pink-400 whitespace-nowrap shrink-0">
-                Nạp Linh Thạch
+                Cổng Nạp Linh Thạch
               </span>
             ) : page === 'reviews' ? (
               <span className="text-white underline underline-offset-8 decoration-emerald-400 whitespace-nowrap shrink-0">
@@ -1619,12 +1629,17 @@ export default function App() {
           <button
             type="button"
             onClick={() => navigateTo('donate')}
-            className={`flex-1 min-w-[58px] px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
+            className={`flex-1 min-w-[78px] px-2 flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
               page === 'donate' ? 'text-pink-300' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Heart className="h-5 w-5 shrink-0 text-pink-400 fill-pink-500/30" />
-            <span className="whitespace-nowrap">Nạp Linh Thạch</span>
+            <img
+              src={LINH_THACH_ICON_URL}
+              alt=""
+              aria-hidden="true"
+              className="h-5 w-5 shrink-0 object-contain drop-shadow-[0_0_6px_rgba(245,158,11,0.55)]"
+            />
+            <span className="whitespace-nowrap">Cổng Nạp Linh Thạch</span>
           </button>
 
           <button

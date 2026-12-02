@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { ArrowLeft, Check, Copy, Crown, CreditCard, Heart, QrCode, RefreshCw, ShieldCheck, Trophy, Wallet, AlertTriangle } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Crown, CreditCard, QrCode, RefreshCw, ShieldCheck, Trophy, Wallet, AlertTriangle } from 'lucide-react';
 import type { AuthUser } from '../types.ts';
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
+import { LINH_THACH_ICON_URL } from '../lib/linhThach.ts';
 import { ConfirmButton } from './TactileButtons.tsx';
 
 interface DonateViewProps {
@@ -144,12 +145,16 @@ export function DonateView({ currentUser: _currentUser, onBack }: DonateViewProp
           <span>Quay lại</span>
         </button>
         <div className="flex items-center gap-2.5">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-pink-400/45 bg-pink-500/15 text-pink-300 shadow-lg">
-            <Heart className="h-5 w-5 fill-pink-500/30" />
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-400/45 bg-amber-500/15 shadow-lg">
+            <img
+              src={LINH_THACH_ICON_URL}
+              alt="Linh Thạch"
+              className="h-6 w-6 object-contain drop-shadow-[0_0_8px_rgba(245,158,11,0.6)]"
+            />
           </div>
           <div>
             <h1 className="font-display text-lg sm:text-xl font-bold text-white">
-              Nạp Linh Thạch
+              Cổng Nạp Linh Thạch
             </h1>
             <p className="text-xs text-slate-400">1 linh thạch tương đương 1k VNĐ</p>
           </div>
