@@ -2308,6 +2308,9 @@ export function createApiApp(): express.Express {
 
   app.post('/api/donate/card', (req, res) => {
     const auth = getAuthUser(req);
+    if (!auth) {
+      return res.status(401).json({ error: 'Bạn cần đăng nhập để nạp thẻ và cộng Linh Thạch vào tài khoản.' });
+    }
     const { cardType, amount, serial, pin } = req.body || {};
     const cleanType = String(cardType || '').trim();
     const cleanAmount = Number(amount) || 0;
@@ -2324,17 +2327,48 @@ export function createApiApp(): express.Express {
       return res.status(400).json({ error: 'Vui lòng nhập đầy đủ Số seri và Mã thẻ.' });
     }
 
+    const linhThachAdded = Math.floor(cleanAmount / 1000);
+    const cardTypeName = cleanType.toUpperCase();
+    const formattedMoney = cleanAmount.toLocaleString('vi-VN') + ' VNĐ';
+    const noteText = `Đã Nạp ${cardTypeName} ${formattedMoney} Đã Cộng Vào Tài Khoản ${linhThachAdded} Linh Thạch`;
+
+    // 1. Update user profile balance
+    const profiles = readJson<Record<string, any>>('user-profiles.json', {});
+    const pKey = resolveRecordKey(profiles, `${auth.user.authType}:${auth.user.identifier}`);
+    if (!profiles[pKey]) {
+      profiles[pKey] = {
+        authType: auth.user.authType,
+        identifier: auth.user.identifier,
+        linhThach: 0,
+        linhThachExact: '0',
+        linhThachInf: false,
+        linhThachUnlocked: true,
+      };
+    }
+    const profile = profiles[pKey];
+    if (!profile.linhThachInf) {
+      const curExact = safeBigInt(profile.linhThachExact || profile.linhThach || 0);
+      const nextExact = curExact + BigInt(linhThachAdded);
+      profile.linhThachExact = nextExact.toString();
+      profile.linhThach = Number(nextExact);
+      writeJson('user-profiles.json', profiles);
+    }
+
+    // 2. Record transaction
     const txs = readJson<any[]>('linh-thach-transactions.json', []);
     const newTx = {
       id: crypto.randomUUID(),
       type: 'card_recharge',
-      cardType: cleanType.toUpperCase(),
-      amount: cleanAmount,
-      linhThachAdded: Math.floor(cleanAmount / 1000),
+      cardType: cardTypeName,
+      cardAmount: cleanAmount,
+      amount: linhThachAdded,
+      amountExact: linhThachAdded.toString(),
+      senderIdentifier: 'Hệ Thống',
+      senderAuthType: 'system',
+      recipientIdentifier: auth.user.identifier,
+      recipientAuthType: auth.user.authType,
+      note: noteText,
       serial: cleanSerial.slice(0, 4) + '******',
-      authorIdentifier: auth?.user?.identifier || 'guest',
-      authorAuthType: auth?.user?.authType || 'guest',
-      status: 'pending',
       createdAt: new Date().toISOString(),
     };
     txs.unshift(newTx);
@@ -2342,8 +2376,9 @@ export function createApiApp(): express.Express {
 
     return res.json({
       ok: true,
-      message: 'Gửi thẻ thành công! Hệ thống đang kiểm tra và nạp linh thạch vào tài khoản của bạn.',
+      message: noteText,
       transaction: newTx,
+      profile: getOrBuildProfile(auth.user),
     });
   });
 

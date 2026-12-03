@@ -457,9 +457,15 @@ export function ProfileView({
 
       if (txSearch.trim()) {
         const q = txSearch.trim().toLowerCase();
+        const isSys =
+          tx.senderIdentifier === 'he-thong' ||
+          tx.senderIdentifier === 'Hệ Thống' ||
+          tx.senderAuthType === 'system';
         return (
           tx.senderIdentifier.toLowerCase().includes(q) ||
-          tx.recipientIdentifier.toLowerCase().includes(q)
+          (isSys && 'hệ thống'.includes(q)) ||
+          tx.recipientIdentifier.toLowerCase().includes(q) ||
+          (tx.note ? tx.note.toLowerCase().includes(q) : false)
         );
       }
       return true;
@@ -470,9 +476,15 @@ export function ProfileView({
     return allTransactions.filter((tx) => {
       if (!txSearch.trim()) return true;
       const q = txSearch.trim().toLowerCase();
+      const isSys =
+        tx.senderIdentifier === 'he-thong' ||
+        tx.senderIdentifier === 'Hệ Thống' ||
+        tx.senderAuthType === 'system';
       return (
         tx.senderIdentifier.toLowerCase().includes(q) ||
-        tx.recipientIdentifier.toLowerCase().includes(q)
+        (isSys && 'hệ thống'.includes(q)) ||
+        tx.recipientIdentifier.toLowerCase().includes(q) ||
+        (tx.note ? tx.note.toLowerCase().includes(q) : false)
       );
     });
   }, [allTransactions, txSearch]);
@@ -1540,8 +1552,15 @@ export function ProfileView({
                         <div className="min-w-0">
                           <div className="text-xs font-bold text-white truncate">
                             {isIncoming ? (
-                              tx.senderIdentifier === 'he-thong' ? (
-                                <span className="text-amber-300">Quà May Mắn (Hệ Thống)</span>
+                              tx.type === 'card_recharge' || tx.cardType ? (
+                                <>
+                                  Từ:{' '}
+                                  <span className="text-amber-300">Hệ Thống</span>
+                                </>
+                              ) : tx.senderIdentifier === 'he-thong' ||
+                                tx.senderIdentifier === 'Hệ Thống' ||
+                                tx.senderAuthType === 'system' ? (
+                                <span className="text-amber-300">Hệ Thống</span>
                               ) : (
                                 <>
                                   Từ:{' '}
@@ -1565,6 +1584,12 @@ export function ProfileView({
                               </>
                             )}
                           </div>
+                          {(tx.note || tx.type === 'card_recharge' || tx.cardType) && (
+                            <div className="mt-0.5 text-[11px] font-semibold text-emerald-300 break-words">
+                              {tx.note ||
+                                `Đã Nạp ${tx.cardType} ${(tx.cardAmount || tx.amount * 1000).toLocaleString('vi-VN')} VNĐ Đã Cộng Vào Tài Khoản ${tx.amount} Linh Thạch`}
+                            </div>
+                          )}
                           <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-400">
                             <Clock className="h-3 w-3 shrink-0 text-slate-500" />
                             <span className="tabular-nums">{formatProfileTxDate(tx.createdAt)}</span>
@@ -1666,16 +1691,20 @@ export function ProfileView({
                     >
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                          {tx.senderIdentifier === 'he-thong' ? (
+                          {tx.senderIdentifier === 'he-thong' ||
+                          tx.senderIdentifier === 'Hệ Thống' ||
+                          tx.senderAuthType === 'system' ? (
                             <span className="font-bold text-amber-300">Hệ Thống</span>
                           ) : (
-                            <span className="font-mono font-bold text-cyan-200">
-                              {tx.senderIdentifier}
-                            </span>
+                            <>
+                              <span className="font-mono font-bold text-cyan-200">
+                                {tx.senderIdentifier}
+                              </span>
+                              <span className="text-[10px] text-slate-400">
+                                ({tx.senderAuthType === 'gmail' ? 'Gmail' : 'Roblox'})
+                              </span>
+                            </>
                           )}
-                          <span className="text-[10px] text-slate-400">
-                            ({tx.senderAuthType === 'gmail' ? 'Gmail' : 'Roblox'})
-                          </span>
                           <span className="font-bold text-slate-500">➔</span>
                           <span className="font-mono font-bold text-emerald-300">
                             {tx.recipientIdentifier}
@@ -1684,6 +1713,12 @@ export function ProfileView({
                             ({tx.recipientAuthType === 'gmail' ? 'Gmail' : 'Roblox'})
                           </span>
                         </div>
+                        {(tx.note || tx.type === 'card_recharge' || tx.cardType) && (
+                          <div className="mt-1 text-[11px] font-semibold text-emerald-300 break-words">
+                            {tx.note ||
+                              `Đã Nạp ${tx.cardType} ${(tx.cardAmount || tx.amount * 1000).toLocaleString('vi-VN')} VNĐ Đã Cộng Vào Tài Khoản ${tx.amount} Linh Thạch`}
+                          </div>
+                        )}
                         <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-400">
                           <Clock className="h-3 w-3 shrink-0 text-slate-500" />
                           <span className="tabular-nums">{formatProfileTxDate(tx.createdAt)}</span>

@@ -1543,6 +1543,9 @@ export default function App() {
         ) : page === 'donate' ? (
           <DonateView
             currentUser={currentUser}
+            authToken={authToken || ''}
+            onRecoverToken={recoverAuthToken}
+            onProfileUpdated={handleProfileUpdated}
             onBack={() => navigateTo('announcement')}
           />
         ) : page === 'reviews' ? (

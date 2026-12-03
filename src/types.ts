@@ -111,8 +111,12 @@ export interface WebReview {
 
 export interface LinhThachTransaction {
   id: string;
+  type?: string;
+  cardType?: string;
+  cardAmount?: number;
+  note?: string;
   senderIdentifier: string;
-  senderAuthType: AuthProviderType;
+  senderAuthType: AuthProviderType | 'system';
   recipientIdentifier: string;
   recipientAuthType: AuthProviderType;
   amount: number;

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { ArrowLeft, Check, Copy, Crown, CreditCard, QrCode, RefreshCw, ShieldCheck, Trophy, Wallet, AlertTriangle } from 'lucide-react';
+import { ArrowLeft, Check, Copy, CreditCard, QrCode, RefreshCw, ShieldCheck, Wallet, AlertTriangle } from 'lucide-react';
 import type { AuthUser } from '../types.ts';
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
 import { LINH_THACH_ICON_URL } from '../lib/linhThach.ts';
@@ -7,26 +7,18 @@ import { ConfirmButton } from './TactileButtons.tsx';
 
 interface DonateViewProps {
   currentUser: AuthUser | null;
+  authToken?: string;
+  onRecoverToken?: () => Promise<string | null>;
   onBack: () => void;
+  onProfileUpdated?: (profile: any) => void;
 }
 
-interface LeaderboardEntry {
-  rank: number;
-  name: string;
-  amount: string;
-  totalRaw: number;
-  badge: string;
-  color: string;
-}
-
-export function DonateView({ currentUser: _currentUser, onBack }: DonateViewProps) {
+export function DonateView({ currentUser, authToken = '', onRecoverToken, onBack, onProfileUpdated }: DonateViewProps) {
   const [activeTab, setActiveTab] = useState<'card' | 'qr'>('card');
   const [copiedPhone, setCopiedPhone] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [donateCode, setDonateCode] = useState('482910');
   const [donateAmount, setDonateAmount] = useState('50000');
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
-  const [loadingLb, setLoadingLb] = useState(true);
   const [qrError, setQrError] = useState(false);
 
   // Card recharge states
@@ -45,25 +37,6 @@ export function DonateView({ currentUser: _currentUser, onBack }: DonateViewProp
   useEffect(() => {
     generateNewCode();
   }, [generateNewCode]);
-
-  const fetchLeaderboard = async () => {
-    setLoadingLb(true);
-    try {
-      const res = await apiFetch('/api/donate/leaderboard');
-      const data = await readJsonSafe<LeaderboardEntry[]>(res);
-      if (res.ok && Array.isArray(data)) {
-        setLeaderboard(data);
-      }
-    } catch {
-      // Ignore
-    } finally {
-      setLoadingLb(false);
-    }
-  };
-
-  useEffect(() => {
-    void fetchLeaderboard();
-  }, []);
 
   const handleCopyPhone = async () => {
     try {
@@ -97,6 +70,10 @@ export function DonateView({ currentUser: _currentUser, onBack }: DonateViewProp
   const handleCardSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setCardMsg(null);
+    if (!currentUser) {
+      setCardMsg({ ok: false, text: 'Bạn cần đăng nhập để nạp thẻ và cộng Linh Thạch vào tài khoản.' });
+      return;
+    }
     if (!cardSerial.trim() || !cardPin.trim()) {
       setCardMsg({ ok: false, text: 'Vui lòng nhập đầy đủ Số seri và Mã thẻ cào.' });
       return;
@@ -104,22 +81,37 @@ export function DonateView({ currentUser: _currentUser, onBack }: DonateViewProp
 
     setCardSubmitting(true);
     try {
-      const res = await apiFetch('/api/donate/card', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          cardType,
-          amount: parsedCardAmount,
-          serial: cardSerial.trim(),
-          pin: cardPin.trim(),
-        }),
-      });
-      const data = await readJsonSafe<{ ok?: boolean; message?: string; error?: string }>(res);
+      const sendCardWithToken = (tokenValue: string) =>
+        apiFetch('/api/donate/card', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(tokenValue ? { Authorization: `Bearer ${tokenValue}` } : {}),
+          },
+          body: JSON.stringify({
+            cardType,
+            amount: parsedCardAmount,
+            serial: cardSerial.trim(),
+            pin: cardPin.trim(),
+          }),
+        });
+
+      let res = await sendCardWithToken(authToken);
+      if (res.status === 401 && onRecoverToken) {
+        const recovered = await onRecoverToken();
+        if (recovered) {
+          res = await sendCardWithToken(recovered);
+        }
+      }
+      const data = await readJsonSafe<{ ok?: boolean; message?: string; error?: string; profile?: any }>(res);
       if (res.ok && data.ok) {
         setCardMsg({
           ok: true,
           text: data.message || `Gửi thẻ ${cardType.toUpperCase()} thành công! Hệ thống đang xử lý và sẽ cộng ${cardLinhThachEarned} Linh Thạch.`,
         });
+        if (data.profile && onProfileUpdated) {
+          onProfileUpdated(data.profile);
+        }
         setCardSerial('');
         setCardPin('');
       } else {
@@ -463,69 +455,6 @@ export function DonateView({ currentUser: _currentUser, onBack }: DonateViewProp
             </div>
           </div>
         )}
-
-        {/* Top Nạp Linh Thạch / Leaderboard Section */}
-        <div className="rounded-2xl border border-amber-400/40 bg-[#071222] p-4 sm:p-5 space-y-3.5">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-            <div className="flex items-center gap-2.5">
-              <Trophy className="h-5 w-5 text-amber-400 shrink-0" />
-              <h3 className="font-display text-sm sm:text-base font-bold text-white">
-                Bảng Xếp Hạng Top Nạp Linh Thạch Tháng
-              </h3>
-            </div>
-            <button
-              type="button"
-              onClick={() => void fetchLeaderboard()}
-              className="text-xs font-semibold text-cyan-300 hover:text-cyan-200 underline cursor-pointer"
-            >
-              Làm mới
-            </button>
-          </div>
-
-          {loadingLb ? (
-            <div className="py-8 text-center text-xs text-slate-400">Đang tải bảng xếp hạng...</div>
-          ) : leaderboard.length === 0 ? (
-            <div className="py-8 text-center text-xs text-slate-400">Chưa có lượt nạp linh thạch nào trong tháng.</div>
-          ) : (
-            <div className="space-y-2.5">
-              {leaderboard.map((item) => (
-                <div
-                  key={item.rank}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-slate-700/80 bg-[#0b1628] px-3.5 py-2.5 text-xs"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg font-mono font-bold ${
-                      item.rank === 1 ? 'bg-amber-400 text-slate-950' :
-                      item.rank === 2 ? 'bg-slate-300 text-slate-950' :
-                      item.rank === 3 ? 'bg-amber-700 text-white' : 'bg-slate-800 text-slate-300'
-                    }`}>
-                      {item.rank === 1 ? <Crown className="h-4 w-4" /> : item.rank}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="font-bold text-white truncate flex items-center gap-1.5">
-                        <span className="truncate">{item.name}</span>
-                        {item.rank === 1 && <span className="text-[10px] text-amber-400 font-mono shrink-0">👑 Owner</span>}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2.5 shrink-0">
-                    <span className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold ${item.color}`}>
-                      {item.badge}
-                    </span>
-                    <span className="font-mono font-bold text-emerald-300">
-                      {item.amount}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <p className="text-[11px] text-slate-400 text-center pt-1">
-            Bảng xếp hạng tự động cập nhật khi người dùng nạp linh thạch thành công qua thẻ cào hoặc chuyển khoản.
-          </p>
-        </div>
 
         <div className="pt-2 flex justify-center">
           <ConfirmButton
