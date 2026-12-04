@@ -1269,7 +1269,11 @@ export default function App() {
               onRefreshState={() => fetchState(null)}
             />
           ) : isGuestDonatePage ? (
-            <DonateView currentUser={null} onBack={() => navigateTo('announcement')} />
+            <DonateView
+              currentUser={null}
+              initialQrMaintenance={portalState?.qrMaintenance}
+              onBack={() => navigateTo('announcement')}
+            />
           ) : isGuestReviewsPage ? (
             <ReviewsView
               currentUser={null}
@@ -1544,6 +1548,16 @@ export default function App() {
           <DonateView
             currentUser={currentUser}
             authToken={authToken || ''}
+            isAdmin={isAdmin}
+            initialQrMaintenance={portalState?.qrMaintenance}
+            onQrMaintenanceUpdated={(nextQr) => {
+              setPortalState((prev) => {
+                if (!prev) return prev;
+                const updated = { ...prev, qrMaintenance: nextQr, updatedAt: new Date().toISOString() };
+                writeCachedPortalState(updated, true);
+                return updated;
+              });
+            }}
             onRecoverToken={recoverAuthToken}
             onProfileUpdated={handleProfileUpdated}
             onBack={() => navigateTo('announcement')}

@@ -28,9 +28,16 @@ export interface GiftCodeRow {
   duration: string;
 }
 
+export interface QrMaintenanceConfig {
+  enabled: boolean;
+  message?: string;
+  updatedAt?: string;
+}
+
 export interface PortalState {
   announcement: UpdateAnnouncement;
   maintenance: MaintenanceConfig;
+  qrMaintenance?: QrMaintenanceConfig;
   support: SupportConfig;
   codes: GiftCodeRow[];
   discordUrl?: string;

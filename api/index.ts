@@ -227,6 +227,10 @@ const DEFAULT_DATA_FILES: Record<string, string> = {
         startTime: '2026-11-29T02:00:00Z',
         endTime: '2026-11-29T04:00:00Z',
       },
+      qrMaintenance: {
+        enabled: false,
+        message: 'Hệ thống nạp Chuyển Khoản / Mã QR đang bảo trì tạm thời. Vui lòng dùng Nạp Thẻ Cào hoặc quay lại sau.',
+      },
       support: {
         recipientEmail: 'battleultraseasupport@gmail.com',
         additionalRecipientEmails: ['hieuchoyyyyy@gmail.com'],
@@ -2305,6 +2309,46 @@ export function createApiApp(): express.Express {
   // 18. Donate / Nạp Linh Thạch & Card Recharge
   app.get('/api/donate/leaderboard', (_req, res) => {
     return res.json([]);
+  });
+
+  app.get('/api/donate/qr-maintenance', (_req, res) => {
+    const state = readJson<any>('portal-state.json', {});
+    const qrMaint = state.qrMaintenance || {};
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    return res.json({
+      enabled: Boolean(qrMaint.enabled),
+      message:
+        String(qrMaint.message || '').trim() ||
+        'Hệ thống nạp Chuyển Khoản / Mã QR đang bảo trì tạm thời. Vui lòng dùng Nạp Thẻ Cào hoặc quay lại sau.',
+      updatedAt: qrMaint.updatedAt || state.updatedAt || null,
+    });
+  });
+
+  app.put('/api/donate/qr-maintenance', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth || !isAdminUser(auth.user)) {
+      return res.status(403).json({ error: 'Chỉ Owner hoặc Admin mới có quyền bật/tắt bảo trì nạp mã QR.' });
+    }
+    const enabled = Boolean(req.body?.enabled);
+    const customMsg = String(req.body?.message || '').trim();
+    const state = readJson<any>('portal-state.json', {});
+    const prevMsg = String(state.qrMaintenance?.message || '').trim();
+    const nowIso = new Date().toISOString();
+    state.qrMaintenance = {
+      enabled,
+      message:
+        customMsg ||
+        prevMsg ||
+        'Hệ thống nạp Chuyển Khoản / Mã QR đang bảo trì tạm thời. Vui lòng dùng Nạp Thẻ Cào hoặc quay lại sau.',
+      updatedAt: nowIso,
+      updatedBy: auth.user.identifier,
+    };
+    state.updatedAt = nowIso;
+    writeJson('portal-state.json', state);
+    return res.json({
+      ok: true,
+      qrMaintenance: state.qrMaintenance,
+    });
   });
 
   function evaluateCardUsability(

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { ArrowLeft, Check, Clock, Copy, CreditCard, QrCode, RefreshCw, ShieldCheck, Wallet, AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
-import type { AuthUser, CardRechargeRecord } from '../types.ts';
+import { ArrowLeft, Check, Clock, Copy, CreditCard, Loader2, QrCode, RefreshCw, ShieldCheck, Wallet, AlertTriangle, CheckCircle2, XCircle, Wrench } from 'lucide-react';
+import type { AuthUser, CardRechargeRecord, QrMaintenanceConfig } from '../types.ts';
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
 import { LINH_THACH_ICON_URL } from '../lib/linhThach.ts';
 import { ConfirmButton } from './TactileButtons.tsx';
@@ -8,12 +8,27 @@ import { ConfirmButton } from './TactileButtons.tsx';
 interface DonateViewProps {
   currentUser: AuthUser | null;
   authToken?: string;
+  isAdmin?: boolean;
+  initialQrMaintenance?: QrMaintenanceConfig;
+  onQrMaintenanceUpdated?: (next: QrMaintenanceConfig) => void;
   onRecoverToken?: () => Promise<string | null>;
   onBack: () => void;
   onProfileUpdated?: (profile: any) => void;
 }
 
-export function DonateView({ currentUser, authToken = '', onRecoverToken, onBack, onProfileUpdated }: DonateViewProps) {
+const DEFAULT_QR_MAINTENANCE_MSG =
+  'Hệ thống nạp Chuyển Khoản / Mã QR đang bảo trì tạm thời. Vui lòng dùng Nạp Thẻ Cào hoặc quay lại sau.';
+
+export function DonateView({
+  currentUser,
+  authToken = '',
+  isAdmin = false,
+  initialQrMaintenance,
+  onQrMaintenanceUpdated,
+  onRecoverToken,
+  onBack,
+  onProfileUpdated,
+}: DonateViewProps) {
   const [activeTab, setActiveTab] = useState<'card' | 'qr'>('card');
   const [copiedPhone, setCopiedPhone] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -31,6 +46,26 @@ export function DonateView({ currentUser, authToken = '', onRecoverToken, onBack
   const [myCards, setMyCards] = useState<CardRechargeRecord[]>([]);
   const [loadingMyCards, setLoadingMyCards] = useState(false);
 
+  // QR Maintenance states
+  const [qrMaintenance, setQrMaintenance] = useState<QrMaintenanceConfig>({
+    enabled: Boolean(initialQrMaintenance?.enabled),
+    message: initialQrMaintenance?.message || DEFAULT_QR_MAINTENANCE_MSG,
+    updatedAt: initialQrMaintenance?.updatedAt,
+  });
+  const [qrMaintDraftMsg, setQrMaintDraftMsg] = useState(
+    initialQrMaintenance?.message || DEFAULT_QR_MAINTENANCE_MSG
+  );
+  const [qrMaintSaving, setQrMaintSaving] = useState(false);
+  const [qrMaintError, setQrMaintError] = useState<string | null>(null);
+
+  const canManageQrMaintenance = Boolean(
+    isAdmin ||
+      currentUser?.role === 'admin' ||
+      ['battleultraseasupport@gmail.com', 'battleultraseasupport', 'hieuchoyyyyy'].includes(
+        String(currentUser?.identifier || '').trim().toLowerCase()
+      )
+  );
+
   const generateNewCode = useCallback(() => {
     const generated = String(Math.floor(100000 + Math.random() * 900000));
     setDonateCode(generated);
@@ -39,6 +74,29 @@ export function DonateView({ currentUser, authToken = '', onRecoverToken, onBack
   useEffect(() => {
     generateNewCode();
   }, [generateNewCode]);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await apiFetch('/api/donate/qr-maintenance');
+        const data = await readJsonSafe<QrMaintenanceConfig>(res);
+        if (active && res.ok && typeof data.enabled === 'boolean') {
+          setQrMaintenance({
+            enabled: data.enabled,
+            message: data.message || DEFAULT_QR_MAINTENANCE_MSG,
+            updatedAt: data.updatedAt,
+          });
+          setQrMaintDraftMsg(data.message || DEFAULT_QR_MAINTENANCE_MSG);
+        }
+      } catch {
+        // Ignore
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const fetchMyCards = useCallback(async () => {
     if (!currentUser) {
@@ -99,6 +157,48 @@ export function DonateView({ currentUser, authToken = '', onRecoverToken, onBack
       setTimeout(() => setCopiedCode(false), 2500);
     } catch {
       // Ignore
+    }
+  };
+
+  const handleToggleQrMaintenance = async () => {
+    if (!canManageQrMaintenance || qrMaintSaving) return;
+    setQrMaintSaving(true);
+    setQrMaintError(null);
+    const nextEnabled = !qrMaintenance.enabled;
+    const nextMessage = qrMaintDraftMsg.trim() || DEFAULT_QR_MAINTENANCE_MSG;
+    try {
+      const sendReq = (tokenValue: string) =>
+        apiFetch('/api/donate/qr-maintenance', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(tokenValue ? { Authorization: `Bearer ${tokenValue}` } : {}),
+          },
+          body: JSON.stringify({
+            enabled: nextEnabled,
+            message: nextMessage,
+          }),
+        });
+
+      let res = await sendReq(authToken);
+      if (res.status === 401 && onRecoverToken) {
+        const recovered = await onRecoverToken();
+        if (recovered) {
+          res = await sendReq(recovered);
+        }
+      }
+      const data = await readJsonSafe<{ ok?: boolean; qrMaintenance?: QrMaintenanceConfig; error?: string }>(res);
+      if (!res.ok || !data.ok || !data.qrMaintenance) {
+        throw new Error(data.error || 'Không thể cập nhật trạng thái bảo trì nạp mã QR.');
+      }
+      setQrMaintenance(data.qrMaintenance);
+      if (onQrMaintenanceUpdated) {
+        onQrMaintenanceUpdated(data.qrMaintenance);
+      }
+    } catch (err) {
+      setQrMaintError(err instanceof Error ? err.message : 'Lỗi kết nối khi cập nhật bảo trì.');
+    } finally {
+      setQrMaintSaving(false);
     }
   };
 
@@ -435,6 +535,90 @@ export function DonateView({ currentUser, authToken = '', onRecoverToken, onBack
         ) : (
           /* TAB 2: QR BANK / ZALO PAY TRANSFER */
           <div className="space-y-6">
+            {canManageQrMaintenance && (
+              <div
+                className={`rounded-xl border p-4 space-y-3 ${
+                  qrMaintenance.enabled
+                    ? 'border-amber-400/60 bg-amber-500/15'
+                    : 'border-slate-700/80 bg-[#071222]'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 text-xs font-bold">
+                    <Wrench
+                      className={`h-4 w-4 shrink-0 ${
+                        qrMaintenance.enabled ? 'text-amber-300' : 'text-cyan-300'
+                      }`}
+                    />
+                    <span className={qrMaintenance.enabled ? 'text-amber-200' : 'text-slate-200'}>
+                      {qrMaintenance.enabled
+                        ? 'Bảo Trì Nạp Mã QR: ĐANG BẬT'
+                        : 'Nạp Mã QR: Đang Hoạt Động'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={qrMaintSaving}
+                    onClick={() => void handleToggleQrMaintenance()}
+                    className={`inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3.5 py-1.5 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                      qrMaintenance.enabled
+                        ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/30'
+                        : 'border-amber-400/70 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30'
+                    }`}
+                  >
+                    {qrMaintSaving ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Wrench className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {qrMaintSaving
+                        ? 'Đang lưu...'
+                        : qrMaintenance.enabled
+                        ? 'Tắt Bảo Trì · Mở Lại QR'
+                        : 'Bật Bảo Trì Nạp QR'}
+                    </span>
+                  </button>
+                </div>
+
+                <input
+                  type="text"
+                  value={qrMaintDraftMsg}
+                  onChange={(e) => setQrMaintDraftMsg(e.target.value)}
+                  placeholder="Nội dung thông báo khi bảo trì nạp mã QR..."
+                  className="w-full rounded-xl border border-slate-700 bg-[#0b1628] px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                />
+
+                {qrMaintError && (
+                  <p className="text-xs text-red-300 font-medium">{qrMaintError}</p>
+                )}
+              </div>
+            )}
+
+            {qrMaintenance.enabled ? (
+              <div className="rounded-2xl border border-amber-400/60 bg-amber-500/10 p-6 sm:p-8 text-center space-y-4">
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-400/50 bg-amber-500/20 text-amber-300">
+                  <Wrench className="h-7 w-7" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="text-base sm:text-lg font-extrabold text-amber-200">
+                    Đang Bảo Trì Nạp Chuyển Khoản / Mã QR
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-200 leading-relaxed max-w-md mx-auto">
+                    {qrMaintenance.message || DEFAULT_QR_MAINTENANCE_MSG}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('card')}
+                  className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-pink-400/70 bg-pink-600/80 px-5 py-2 text-xs sm:text-sm font-bold text-white hover:bg-pink-500 cursor-pointer transition-colors"
+                >
+                  <CreditCard className="h-4 w-4" />
+                  <span>Chuyển sang Nạp Thẻ Cào</span>
+                </button>
+              </div>
+            ) : (
+              <>
             {/* Instruction Message */}
             <div className="rounded-xl border border-amber-400/50 bg-amber-500/10 p-4 text-xs sm:text-sm leading-relaxed text-amber-200">
               <p className="font-semibold text-white mb-1.5 flex items-center gap-2">
@@ -577,6 +761,8 @@ export function DonateView({ currentUser, authToken = '', onRecoverToken, onBack
                 * Khi bạn quét mã QR trên bằng Zalo Pay hoặc ứng dụng ngân hàng, số tiền <strong className="text-emerald-300">{parsedAmount.toLocaleString('vi-VN')} VNĐ</strong> và nội dung <strong className="text-slate-200 font-mono">{transferContent}</strong> sẽ được tự động điền sẵn.
               </p>
             </div>
+              </>
+            )}
           </div>
         )}
 
