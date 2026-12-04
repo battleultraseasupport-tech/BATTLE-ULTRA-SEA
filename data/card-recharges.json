@@ -2,8 +2,8 @@
   {
     "id": "test-card-5000-001",
     "cardType": "VIETTEL",
-    "declaredAmount": 5000,
-    "linhThachAmount": 5,
+    "declaredAmount": 10000,
+    "linhThachAmount": 10,
     "serial": "test1",
     "pin": "test2",
     "userIdentifier": "battleultraseasupport@gmail.com",
@@ -15,7 +15,7 @@
       "formatValid": false,
       "duplicateDetected": false,
       "usableAssessment": "warning_format",
-      "detail": "Thẻ kiểm tra (Seri: test1 · Mã thẻ: test2 · Mệnh giá 5.000 VNĐ = +5 Linh Thạch)."
+      "detail": "Thẻ kiểm tra (Seri: test1 · Mã thẻ: test2 · Mệnh giá 10.000 VNĐ = +10 Linh Thạch)."
     },
     "checkedAt": "2026-12-04T01:56:00.000Z",
     "checkedBy": "Hệ Thống Tự Động",
