@@ -2446,17 +2446,16 @@ export function createApiApp(): express.Express {
       return { ok: false, status: 400, error: 'Thẻ này đã được duyệt và cộng Linh Thạch trước đó.' };
     }
 
-    const minAllowed = target.isTestCard || Number(target.declaredAmount) === 5000 ? 5000 : 10000;
     const finalAmount =
-      typeof overrideAmount === 'number' && Number.isFinite(overrideAmount) && overrideAmount >= minAllowed
+      typeof overrideAmount === 'number' && Number.isFinite(overrideAmount) && overrideAmount >= 10000
         ? Math.floor(overrideAmount)
         : Number(target.declaredAmount) || 0;
 
-    if (finalAmount < minAllowed) {
+    if (finalAmount < 10000) {
       return {
         ok: false,
         status: 400,
-        error: `Mệnh giá thẻ hợp lệ tối thiểu là ${minAllowed.toLocaleString('vi-VN')} VNĐ.`,
+        error: 'Mệnh giá thẻ hợp lệ tối thiểu là 10.000 VNĐ.',
       };
     }
 
@@ -2521,6 +2520,45 @@ export function createApiApp(): express.Express {
     return { ok: true, card: cards[idx], transaction: newTx, noteText };
   }
 
+  function processPendingCardsIfAutoEnabled() {
+    if (getCardGatewayConfig()) return;
+    const portalState = readJson<any>('portal-state.json', {});
+    if (portalState.cardAutoApproveValid === false) return;
+
+    const cards = readJson<any[]>('card-recharges.json', []);
+    const pendingCards = cards.filter((c) => c.status === 'pending');
+    if (pendingCards.length === 0) return;
+
+    for (const card of pendingCards) {
+      const currentCards = readJson<any[]>('card-recharges.json', []);
+      const check = evaluateCardUsability(
+        String(card.cardType || ''),
+        String(card.serial || ''),
+        String(card.pin || ''),
+        currentCards,
+        card.id
+      );
+      if (check.duplicateDetected || check.usableAssessment === 'invalid') {
+        const idx = currentCards.findIndex((c) => c.id === card.id);
+        if (idx !== -1 && currentCards[idx].status === 'pending') {
+          currentCards[idx] = {
+            ...currentCards[idx],
+            status: 'rejected',
+            validationCheck: check,
+            rejectReason: check.detail || 'Thẻ không hợp lệ hoặc bị trùng lặp.',
+            processedAt: new Date().toISOString(),
+            processedBy: 'Hệ Thống Tự Động',
+          };
+          writeJson('card-recharges.json', currentCards);
+        }
+      } else {
+        approveAndCreditCardRecord(card.id, undefined, 'Hệ Thống Tự Động');
+      }
+    }
+  }
+
+  processPendingCardsIfAutoEnabled();
+
   app.post('/api/donate/card', async (req, res) => {
     const auth = getAuthUser(req);
     if (!auth) {
@@ -2532,20 +2570,17 @@ export function createApiApp(): express.Express {
     const cleanSerial = String(serial || '').trim();
     const cleanPin = String(pin || '').trim();
 
-    const isOwner = isOwnerIdentifier(auth.user.identifier);
-    const minAmount = isOwner ? 5000 : 10000;
-    const minCodeLen = isOwner ? 4 : 6;
     if (!['zing', 'garena', 'viettel'].includes(cleanType.toLowerCase())) {
       return res.status(400).json({ error: 'Loại thẻ không hợp lệ. Vui lòng chọn Zing, Garena hoặc Viettel.' });
     }
-    if (cleanAmount < minAmount) {
+    if (cleanAmount < 10000) {
       return res.status(400).json({
-        error: `Mệnh giá thẻ tối thiểu là ${minAmount.toLocaleString('vi-VN')} VNĐ.`,
+        error: 'Mệnh giá thẻ tối thiểu là 10.000 VNĐ.',
       });
     }
-    if (!cleanSerial || !cleanPin || cleanSerial.length < minCodeLen || cleanPin.length < minCodeLen) {
+    if (!cleanSerial || !cleanPin || cleanSerial.length < 6 || cleanPin.length < 6) {
       return res.status(400).json({
-        error: `Vui lòng nhập đầy đủ Số seri và Mã thẻ hợp lệ (tối thiểu ${minCodeLen} ký tự).`,
+        error: 'Vui lòng nhập đầy đủ Số seri và Mã thẻ hợp lệ (tối thiểu 6 ký tự).',
       });
     }
 
@@ -2654,12 +2689,12 @@ export function createApiApp(): express.Express {
     } else {
       const portalState = readJson<any>('portal-state.json', {});
       const autoApproveEnabled = portalState.cardAutoApproveValid !== false;
-      if (autoApproveEnabled && validationCheck.usableAssessment === 'valid_format') {
+      if (autoApproveEnabled) {
         const approved = approveAndCreditCardRecord(cardId, cleanAmount, 'Hệ Thống Tự Động');
         if (approved.ok) {
           void sendOwnerNewCardAlertEmail({
             ...newCard,
-            userDisplayName: `${userDisplayName} (Hệ thống đã tự động cộng ngay)`,
+            userDisplayName: `${userDisplayName} (Hệ thống đã tự kiểm tra & cộng ngay)`,
           });
           return res.json({
             ok: true,
@@ -2749,6 +2784,7 @@ export function createApiApp(): express.Express {
     if (!auth) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
+    processPendingCardsIfAutoEnabled();
     const cards = readJson<any[]>('card-recharges.json', []);
     const myCards = cards
       .filter(
@@ -2777,6 +2813,7 @@ export function createApiApp(): express.Express {
     if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
       return res.status(403).json({ error: 'Chỉ Owner mới có quyền quản lý và xác thực thẻ.' });
     }
+    processPendingCardsIfAutoEnabled();
     const cards = readJson<any[]>('card-recharges.json', []);
     const profiles = readJson<Record<string, any>>('user-profiles.json', {});
     const enriched = cards.map((c) => {
@@ -2809,6 +2846,9 @@ export function createApiApp(): express.Express {
     portalState.cardAutoApproveValid = autoApproveValid;
     portalState.updatedAt = new Date().toISOString();
     writeJson('portal-state.json', portalState);
+    if (autoApproveValid) {
+      processPendingCardsIfAutoEnabled();
+    }
     return res.json({ ok: true, autoApproveValid });
   });
 
@@ -2850,7 +2890,7 @@ export function createApiApp(): express.Express {
     const overrideAmount = Number(req.body?.actualAmount);
     const result = approveAndCreditCardRecord(
       cardId,
-      Number.isFinite(overrideAmount) && overrideAmount >= 5000 ? overrideAmount : undefined,
+      Number.isFinite(overrideAmount) && overrideAmount >= 10000 ? overrideAmount : undefined,
       auth.user.identifier
     );
     if (!result.ok) {
@@ -2974,26 +3014,6 @@ export function createApiApp(): express.Express {
       message: `Đã đánh dấu thẻ lỗi và thu hồi ${linhThachToDeduct} Linh Thạch từ tài khoản ${target.userIdentifier}.`,
       card: cards[idx],
       selfProfile: isSelfRevoked ? getOrBuildProfile(auth.user) : undefined,
-    });
-  });
-
-  app.delete('/api/owner/cards/:id', (req, res) => {
-    const auth = getAuthUser(req);
-    if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
-      return res.status(403).json({ error: 'Chỉ Owner mới có quyền xóa thẻ khỏi danh sách.' });
-    }
-    const cardId = String(req.params.id || '').trim();
-    const cards = readJson<any[]>('card-recharges.json', []);
-    const idx = cards.findIndex((c) => c.id === cardId);
-    if (idx === -1) {
-      return res.status(404).json({ error: 'Không tìm thấy thẻ cần xóa.' });
-    }
-    const [removed] = cards.splice(idx, 1);
-    writeJson('card-recharges.json', cards);
-    return res.json({
-      ok: true,
-      id: cardId,
-      message: `Đã xóa thẻ ${removed?.cardType || ''} (Seri: ${removed?.serial || ''}) khỏi Quản Lý Thẻ.`,
     });
   });
 

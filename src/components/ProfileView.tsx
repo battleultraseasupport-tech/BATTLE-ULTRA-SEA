@@ -233,7 +233,7 @@ export function ProfileView({
   // Owner Card Management (Quản Lý Thẻ) states
   const [ownerCards, setOwnerCards] = useState<CardRechargeRecord[]>([]);
   const [cardsLoading, setCardsLoading] = useState(false);
-  const [cardFilter, setCardFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
+  const [cardFilter, setCardFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('all');
   const [cardSearch, setCardSearch] = useState('');
   const [cardActionBusyId, setCardActionBusyId] = useState<string | null>(null);
   const [cardActionError, setCardActionError] = useState<string | null>(null);
@@ -246,7 +246,6 @@ export function ProfileView({
   const [smtpConfigured, setSmtpConfigured] = useState(false);
   const [cardAutoApproveValid, setCardAutoApproveValid] = useState(true);
   const [cardSettingsSaving, setCardSettingsSaving] = useState(false);
-  const [confirmDeleteCardId, setConfirmDeleteCardId] = useState<string | null>(null);
 
   async function handleRequestDeleteOtp() {
     setDeleteLoading(true);
@@ -610,9 +609,13 @@ export function ProfileView({
       setCardAutoApproveValid(updated);
       setCardActionSuccess(
         updated
-          ? 'Đã bật chế độ Tự Động Xác Thực & Cộng Linh Thạch Ngay: thẻ đúng chuẩn được cộng lập tức, không cần chờ Owner.'
+          ? 'Đã bật Tự Động Kiểm Tra & Duyệt Tự Cộng: hệ thống tự duyệt, tự cộng Linh Thạch ngay và gửi vào Lịch Sử Giao Dịch.'
           : 'Đã chuyển sang chế độ Chờ Owner Duyệt Thủ Công trước khi cộng Linh Thạch.'
       );
+      if (updated) {
+        void loadOwnerCards();
+        void refreshTransactions();
+      }
     } catch (err) {
       setCardActionError(err instanceof Error ? err.message : 'Lỗi cập nhật chế độ duyệt thẻ.');
     } finally {
@@ -652,33 +655,6 @@ export function ProfileView({
       void refreshTransactions();
     } catch (err) {
       setCardActionError(err instanceof Error ? err.message : 'Lỗi khi thu hồi thẻ.');
-    } finally {
-      setCardActionBusyId(null);
-    }
-  };
-
-  const handleDeleteCard = async (card: CardRechargeRecord) => {
-    if (!isOwnerUser) return;
-    if (confirmDeleteCardId !== card.id) {
-      setConfirmDeleteCardId(card.id);
-      return;
-    }
-    setCardActionBusyId(card.id);
-    setCardActionError(null);
-    setCardActionSuccess(null);
-    try {
-      const res = await profileApiFetch(`/api/owner/cards/${encodeURIComponent(card.id)}`, {
-        method: 'DELETE',
-      });
-      const data = await readJsonSafe<{ ok?: boolean; message?: string; error?: string }>(res);
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || 'Không thể xóa thẻ.');
-      }
-      setOwnerCards((prev) => prev.filter((c) => c.id !== card.id));
-      setConfirmDeleteCardId(null);
-      setCardActionSuccess(data.message || 'Đã xóa thẻ khỏi danh sách Quản Lý Thẻ.');
-    } catch (err) {
-      setCardActionError(err instanceof Error ? err.message : 'Lỗi khi xóa thẻ.');
     } finally {
       setCardActionBusyId(null);
     }
@@ -2101,7 +2077,7 @@ export function ProfileView({
                 </div>
                 <p className="text-[11px] opacity-90 leading-relaxed">
                   {cardAutoApproveValid
-                    ? 'Người nạp thẻ đúng chuẩn Viettel/Zing/Garena (không trùng, không lỗi dãy số) sẽ được cộng Linh Thạch ngay lập tức kể cả khi Owner offline. Owner vẫn có thể hậu kiểm và bấm Thu Hồi LT nếu phát hiện thẻ lỗi.'
+                    ? 'Hệ thống tự động kiểm tra, tự duyệt và tự cộng Linh Thạch ngay lập tức khi có người nạp, đồng thời gửi ngay vào Lịch Sử Giao Dịch & Quản Lý Giao Dịch (không phải đợi duyệt). Owner vẫn có thể hậu kiểm và bấm Thu Hồi LT nếu thẻ lỗi.'
                     : 'Tất cả thẻ nạp đều dừng ở mục Chờ Xác Thực để Owner kiểm tra trước khi cộng Linh Thạch.'}
                 </p>
               </div>
@@ -2299,43 +2275,22 @@ export function ProfileView({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {card.status === 'approved' ? (
-                            <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/50 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              <span>Đã Duyệt · Đã Cộng</span>
-                            </span>
-                          ) : card.status === 'rejected' ? (
-                            <span className="inline-flex items-center gap-1 rounded-lg border border-red-400/50 bg-red-500/15 px-2.5 py-1 text-[11px] font-bold text-red-300">
-                              <XCircle className="h-3.5 w-3.5" />
-                              <span>Thẻ Không Dùng Được</span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200">
-                              <Clock className="h-3.5 w-3.5" />
-                              <span>Chờ Xác Thực</span>
-                            </span>
-                          )}
-
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleDeleteCard(card)}
-                            title={
-                              confirmDeleteCardId === card.id
-                                ? 'Bấm lần nữa để xác nhận xóa thẻ này'
-                                : 'Xóa thẻ khỏi danh sách'
-                            }
-                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${
-                              confirmDeleteCardId === card.id
-                                ? 'border-red-400 bg-red-600 text-white'
-                                : 'border-slate-700 bg-[#071222] text-slate-300 hover:border-red-400/70 hover:text-red-300'
-                            }`}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            <span>{confirmDeleteCardId === card.id ? 'Xác nhận xóa' : 'Xóa thẻ'}</span>
-                          </button>
-                        </div>
+                        {card.status === 'approved' ? (
+                          <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/50 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300 shrink-0">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>Đã Duyệt · Đã Cộng</span>
+                          </span>
+                        ) : card.status === 'rejected' ? (
+                          <span className="inline-flex items-center gap-1 rounded-lg border border-red-400/50 bg-red-500/15 px-2.5 py-1 text-[11px] font-bold text-red-300 shrink-0">
+                            <XCircle className="h-3.5 w-3.5" />
+                            <span>Thẻ Không Dùng Được</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 shrink-0">
+                            <Clock className="h-3.5 w-3.5" />
+                            <span>Chờ Xác Thực</span>
+                          </span>
+                        )}
                       </div>
 
                       {/* Serial & PIN inspection box */}
@@ -2470,7 +2425,7 @@ export function ProfileView({
                                 }
                                 className="w-full rounded-xl border border-slate-700 bg-[#071222] px-3 py-2 text-xs text-white focus:border-emerald-400 focus:outline-none"
                               >
-                                {[5000, 10000, 20000, 50000, 100000, 200000, 500000].map((amt) => (
+                                {[10000, 20000, 50000, 100000, 200000, 500000].map((amt) => (
                                   <option key={amt} value={String(amt)}>
                                     {amt.toLocaleString('vi-VN')} VNĐ (+{Math.floor(amt / 1000)} Linh Thạch)
                                   </option>
