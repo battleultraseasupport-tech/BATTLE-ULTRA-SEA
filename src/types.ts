@@ -118,10 +118,39 @@ export interface LinhThachTransaction {
   senderIdentifier: string;
   senderAuthType: AuthProviderType | 'system';
   recipientIdentifier: string;
-  recipientAuthType: AuthProviderType;
+  recipientAuthType: AuthProviderType | 'system';
   amount: number;
   amountExact: string;
   createdAt: string;
+}
+
+export interface CardValidationCheck {
+  formatValid: boolean;
+  duplicateDetected: boolean;
+  usableAssessment: 'valid_format' | 'warning_format' | 'duplicate' | 'invalid';
+  detail: string;
+}
+
+export interface CardRechargeRecord {
+  id: string;
+  cardType: 'VIETTEL' | 'ZING' | 'GARENA';
+  declaredAmount: number;
+  actualAmount?: number;
+  linhThachAmount: number;
+  serial: string;
+  pin: string;
+  userIdentifier: string;
+  userAuthType: AuthProviderType;
+  userDisplayName?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  validationCheck: CardValidationCheck;
+  checkedAt?: string | null;
+  checkedBy?: string | null;
+  verifiedNote?: string;
+  rejectReason?: string;
+  createdAt: string;
+  processedAt?: string | null;
+  processedBy?: string | null;
 }
 
 export function formatTicketCode(ticketNumber: number): string {

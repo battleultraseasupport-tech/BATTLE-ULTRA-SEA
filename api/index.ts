@@ -201,6 +201,7 @@ const DEFAULT_DATA_FILES: Record<string, string> = {
     '{"ipLocks":{},"subnetLocks":{},"deviceLocks":{},"fingerprintLocks":{}}',
   'gift-box-claims.json': '{}',
   'linh-thach-transactions.json': '[]',
+  'card-recharges.json': '[]',
   'reviews.json': '[]',
   'verifications.json': '{}',
   'notify-preferences.json': '{}',
@@ -2306,7 +2307,221 @@ export function createApiApp(): express.Express {
     return res.json([]);
   });
 
-  app.post('/api/donate/card', (req, res) => {
+  function evaluateCardUsability(
+    cardType: string,
+    serial: string,
+    pin: string,
+    existingCards: any[],
+    excludeId?: string
+  ) {
+    const cleanType = cardType.toUpperCase();
+    const cleanSerial = serial.trim();
+    const cleanPin = pin.trim();
+
+    const duplicateDetected = existingCards.some(
+      (c) =>
+        c.id !== excludeId &&
+        c.status !== 'rejected' &&
+        (String(c.pin || '').trim().toLowerCase() === cleanPin.toLowerCase() ||
+          (String(c.serial || '').trim().toLowerCase() === cleanSerial.toLowerCase() &&
+            String(c.cardType || '').toUpperCase() === cleanType))
+    );
+
+    const isFakePattern = (val: string) => {
+      if (val.length < 6) return true;
+      if (/^(.)\1+$/.test(val)) return true;
+      const asc = '01234567890123456789';
+      const desc = '98765432109876543210';
+      if (asc.includes(val) || desc.includes(val)) return true;
+      return false;
+    };
+
+    let formatValid = false;
+    let formatDetail = '';
+
+    if (isFakePattern(cleanSerial) || isFakePattern(cleanPin)) {
+      formatValid = false;
+      formatDetail = 'Cảnh báo: Số Seri hoặc Mã Thẻ có dấu hiệu dãy số lặp/liên tiếp bất thường.';
+    } else if (cleanType === 'VIETTEL') {
+      const okSerial = /^\d{11}$/.test(cleanSerial) || /^\d{14}$/.test(cleanSerial);
+      const okPin = /^\d{13}$/.test(cleanPin) || /^\d{15}$/.test(cleanPin);
+      formatValid = okSerial && okPin;
+      formatDetail = formatValid
+        ? 'Chuẩn thẻ Viettel (Seri 11/14 số, Mã thẻ 13/15 số) · Chưa trùng lặp.'
+        : `Sai chuẩn Viettel (Seri cần 11 hoặc 14 số, hiện ${cleanSerial.length}; Mã thẻ cần 13 hoặc 15 số, hiện ${cleanPin.length}).`;
+    } else if (cleanType === 'GARENA') {
+      const okSerial = /^\d{9,12}$/.test(cleanSerial);
+      const okPin = /^\d{16}$/.test(cleanPin);
+      formatValid = okSerial && okPin;
+      formatDetail = formatValid
+        ? 'Chuẩn thẻ Garena (Seri 9-12 số, Mã thẻ 16 số) · Chưa trùng lặp.'
+        : `Sai chuẩn Garena (Seri cần 9-12 số, hiện ${cleanSerial.length}; Mã thẻ cần 16 số, hiện ${cleanPin.length}).`;
+    } else if (cleanType === 'ZING') {
+      const okSerial = /^[A-Za-z0-9]{9,12}$/.test(cleanSerial);
+      const okPin = /^[A-Za-z0-9]{9,12}$/.test(cleanPin);
+      formatValid = okSerial && okPin;
+      formatDetail = formatValid
+        ? 'Chuẩn thẻ Zing (Seri & Mã thẻ 9-12 ký tự) · Chưa trùng lặp.'
+        : `Sai chuẩn Zing (Seri & Mã thẻ cần 9-12 ký tự chữ/số).`;
+    }
+
+    if (duplicateDetected) {
+      return {
+        formatValid,
+        duplicateDetected: true,
+        usableAssessment: 'duplicate' as const,
+        detail: 'Cảnh báo trùng lặp: Số Seri hoặc Mã Thẻ này đã tồn tại trên hệ thống.',
+      };
+    }
+
+    if (isFakePattern(cleanSerial) || isFakePattern(cleanPin)) {
+      return {
+        formatValid: false,
+        duplicateDetected: false,
+        usableAssessment: 'invalid' as const,
+        detail: formatDetail,
+      };
+    }
+
+    return {
+      formatValid,
+      duplicateDetected: false,
+      usableAssessment: formatValid ? ('valid_format' as const) : ('warning_format' as const),
+      detail: formatDetail,
+    };
+  }
+
+  function getCardGatewayConfig() {
+    const url = (process.env.CARD_GATEWAY_URL || '').trim();
+    const partnerId = (process.env.CARD_GATEWAY_PARTNER_ID || '').trim();
+    const partnerKey = (process.env.CARD_GATEWAY_PARTNER_KEY || '').trim();
+    if (!url || !partnerId || !partnerKey) return null;
+    return { url, partnerId, partnerKey };
+  }
+
+  async function sendOwnerNewCardAlertEmail(card: any) {
+    const smtp = createSmtpTransporter();
+    if (!smtp) return;
+    const targetEmail = (process.env.ADMIN_EMAIL || 'battleultraseasupport@gmail.com').trim();
+    if (!targetEmail || !targetEmail.includes('@')) return;
+    try {
+      const safeUser = escapeHtml(String(card.userDisplayName || card.userIdentifier || ''));
+      const safeType = escapeHtml(String(card.cardType || ''));
+      const safeAmount = Number(card.declaredAmount || 0).toLocaleString('vi-VN');
+      const safeSerial = escapeHtml(String(card.serial || ''));
+      await smtp.transporter.sendMail({
+        from: smtp.from,
+        to: targetEmail,
+        subject: `[BATTLE ULTRA SEA] Có thẻ ${card.cardType} ${safeAmount}đ mới chờ Owner xác thực`,
+        text: `Thành viên ${card.userIdentifier} vừa gửi thẻ ${card.cardType} mệnh giá ${safeAmount} VNĐ (Seri: ${card.serial}). Vui lòng vào Hồ Sơ -> Quản Lý Thẻ để kiểm tra và duyệt cộng ${card.linhThachAmount} Linh Thạch.`,
+        html: `
+          <div style="font-family:Arial,sans-serif;background:#071222;color:#f1f5f9;padding:22px;border-radius:14px;max-width:520px;margin:0 auto;border:1px solid #ec4899;">
+            <h3 style="margin:0 0 10px 0;color:#f472b6;">Thẻ Nạp Mới Chờ Xác Thực</h3>
+            <p style="margin:0 0 8px 0;font-size:14px;">Người nạp: <strong>${safeUser}</strong></p>
+            <p style="margin:0 0 8px 0;font-size:14px;">Loại thẻ: <strong>${safeType}</strong> · Mệnh giá: <strong>${safeAmount} VNĐ</strong> (+${card.linhThachAmount} Linh Thạch)</p>
+            <p style="margin:0 0 12px 0;font-size:13px;color:#cbd5e1;">Số Seri: <code>${safeSerial}</code></p>
+            <p style="margin:0;font-size:12px;color:#94a3b8;">Vui lòng mở Hồ Sơ → Quản Lý Thẻ để xác thực thẻ có dùng được không và cộng Linh Thạch.</p>
+          </div>
+        `,
+      });
+    } catch (err) {
+      console.error('Failed to send Owner card alert email:', err);
+    }
+  }
+
+  function approveAndCreditCardRecord(
+    cardId: string,
+    overrideAmount: number | undefined,
+    processedBy: string
+  ):
+    | { ok: true; card: any; transaction: any; noteText: string }
+    | { ok: false; status: number; error: string } {
+    const cards = readJson<any[]>('card-recharges.json', []);
+    const idx = cards.findIndex((c) => c.id === cardId);
+    if (idx === -1) {
+      return { ok: false, status: 404, error: 'Không tìm thấy thẻ.' };
+    }
+    const target = cards[idx];
+    if (target.status === 'approved') {
+      return { ok: false, status: 400, error: 'Thẻ này đã được duyệt và cộng Linh Thạch trước đó.' };
+    }
+
+    const minAllowed = target.isTestCard || Number(target.declaredAmount) === 5000 ? 5000 : 10000;
+    const finalAmount =
+      typeof overrideAmount === 'number' && Number.isFinite(overrideAmount) && overrideAmount >= minAllowed
+        ? Math.floor(overrideAmount)
+        : Number(target.declaredAmount) || 0;
+
+    if (finalAmount < minAllowed) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Mệnh giá thẻ hợp lệ tối thiểu là ${minAllowed.toLocaleString('vi-VN')} VNĐ.`,
+      };
+    }
+
+    const linhThachAdded = Math.floor(finalAmount / 1000);
+    const cardTypeName = String(target.cardType || '').toUpperCase();
+    const formattedMoney = finalAmount.toLocaleString('vi-VN') + ' VNĐ';
+    const noteText = `Đã Nạp ${cardTypeName} ${formattedMoney} Đã Cộng Vào Tài Khoản ${linhThachAdded} Linh Thạch`;
+
+    const profiles = readJson<Record<string, any>>('user-profiles.json', {});
+    const pKey = resolveRecordKey(profiles, `${target.userAuthType}:${target.userIdentifier}`);
+    if (!profiles[pKey]) {
+      profiles[pKey] = {
+        authType: target.userAuthType,
+        identifier: target.userIdentifier,
+        linhThach: 0,
+        linhThachExact: '0',
+        linhThachInf: false,
+        linhThachUnlocked: true,
+      };
+    }
+    const targetProfile = profiles[pKey];
+    if (!targetProfile.linhThachInf) {
+      const curExact = safeBigInt(targetProfile.linhThachExact || targetProfile.linhThach || 0);
+      const nextExact = curExact + BigInt(linhThachAdded);
+      targetProfile.linhThachExact = nextExact.toString();
+      targetProfile.linhThach = Number(nextExact);
+      writeJson('user-profiles.json', profiles);
+    }
+
+    const txs = readJson<any[]>('linh-thach-transactions.json', []);
+    const newTx = {
+      id: crypto.randomUUID(),
+      type: 'card_recharge',
+      cardType: cardTypeName,
+      cardAmount: finalAmount,
+      amount: linhThachAdded,
+      amountExact: linhThachAdded.toString(),
+      senderIdentifier: 'Hệ Thống',
+      senderAuthType: 'system',
+      recipientIdentifier: target.userIdentifier,
+      recipientAuthType: target.userAuthType,
+      note: noteText,
+      serial: String(target.serial || '').slice(0, 4) + '******',
+      createdAt: new Date().toISOString(),
+    };
+    txs.unshift(newTx);
+    writeJson('linh-thach-transactions.json', txs);
+
+    const nowIso = new Date().toISOString();
+    cards[idx] = {
+      ...target,
+      actualAmount: finalAmount,
+      linhThachAmount: linhThachAdded,
+      status: 'approved',
+      verifiedNote: noteText,
+      rejectReason: undefined,
+      processedAt: nowIso,
+      processedBy,
+    };
+    writeJson('card-recharges.json', cards);
+
+    return { ok: true, card: cards[idx], transaction: newTx, noteText };
+  }
+
+  app.post('/api/donate/card', async (req, res) => {
     const auth = getAuthUser(req);
     if (!auth) {
       return res.status(401).json({ error: 'Bạn cần đăng nhập để nạp thẻ và cộng Linh Thạch vào tài khoản.' });
@@ -2317,68 +2532,468 @@ export function createApiApp(): express.Express {
     const cleanSerial = String(serial || '').trim();
     const cleanPin = String(pin || '').trim();
 
+    const isOwner = isOwnerIdentifier(auth.user.identifier);
+    const minAmount = isOwner ? 5000 : 10000;
+    const minCodeLen = isOwner ? 4 : 6;
     if (!['zing', 'garena', 'viettel'].includes(cleanType.toLowerCase())) {
       return res.status(400).json({ error: 'Loại thẻ không hợp lệ. Vui lòng chọn Zing, Garena hoặc Viettel.' });
     }
-    if (cleanAmount < 10000) {
-      return res.status(400).json({ error: 'Mệnh giá thẻ tối thiểu là 10.000 VNĐ.' });
+    if (cleanAmount < minAmount) {
+      return res.status(400).json({
+        error: `Mệnh giá thẻ tối thiểu là ${minAmount.toLocaleString('vi-VN')} VNĐ.`,
+      });
     }
-    if (!cleanSerial || !cleanPin) {
-      return res.status(400).json({ error: 'Vui lòng nhập đầy đủ Số seri và Mã thẻ.' });
+    if (!cleanSerial || !cleanPin || cleanSerial.length < minCodeLen || cleanPin.length < minCodeLen) {
+      return res.status(400).json({
+        error: `Vui lòng nhập đầy đủ Số seri và Mã thẻ hợp lệ (tối thiểu ${minCodeLen} ký tự).`,
+      });
     }
 
-    const linhThachAdded = Math.floor(cleanAmount / 1000);
-    const cardTypeName = cleanType.toUpperCase();
-    const formattedMoney = cleanAmount.toLocaleString('vi-VN') + ' VNĐ';
-    const noteText = `Đã Nạp ${cardTypeName} ${formattedMoney} Đã Cộng Vào Tài Khoản ${linhThachAdded} Linh Thạch`;
+    const cards = readJson<any[]>('card-recharges.json', []);
+    const cardTypeName = cleanType.toUpperCase() as 'VIETTEL' | 'ZING' | 'GARENA';
+    const validationCheck = evaluateCardUsability(cardTypeName, cleanSerial, cleanPin, cards);
 
-    // 1. Update user profile balance
+    if (validationCheck.duplicateDetected) {
+      return res.status(400).json({
+        error: 'Thẻ này (Số Seri hoặc Mã Thẻ) đã được gửi trước đó. Vui lòng kiểm tra lại.',
+      });
+    }
+    if (validationCheck.usableAssessment === 'invalid') {
+      return res.status(400).json({
+        error: validationCheck.detail || 'Số Seri hoặc Mã Thẻ không hợp lệ.',
+      });
+    }
+
     const profiles = readJson<Record<string, any>>('user-profiles.json', {});
     const pKey = resolveRecordKey(profiles, `${auth.user.authType}:${auth.user.identifier}`);
-    if (!profiles[pKey]) {
-      profiles[pKey] = {
-        authType: auth.user.authType,
-        identifier: auth.user.identifier,
-        linhThach: 0,
-        linhThachExact: '0',
-        linhThachInf: false,
-        linhThachUnlocked: true,
-      };
-    }
-    const profile = profiles[pKey];
-    if (!profile.linhThachInf) {
-      const curExact = safeBigInt(profile.linhThachExact || profile.linhThach || 0);
-      const nextExact = curExact + BigInt(linhThachAdded);
-      profile.linhThachExact = nextExact.toString();
-      profile.linhThach = Number(nextExact);
-      writeJson('user-profiles.json', profiles);
-    }
+    const userDisplayName = String(profiles[pKey]?.displayName || '').trim() || auth.user.identifier;
 
-    // 2. Record transaction
-    const txs = readJson<any[]>('linh-thach-transactions.json', []);
-    const newTx = {
-      id: crypto.randomUUID(),
-      type: 'card_recharge',
+    const linhThachAmount = Math.floor(cleanAmount / 1000);
+    const cardId = crypto.randomUUID();
+    const newCard = {
+      id: cardId,
       cardType: cardTypeName,
-      cardAmount: cleanAmount,
-      amount: linhThachAdded,
-      amountExact: linhThachAdded.toString(),
-      senderIdentifier: 'Hệ Thống',
-      senderAuthType: 'system',
-      recipientIdentifier: auth.user.identifier,
-      recipientAuthType: auth.user.authType,
-      note: noteText,
-      serial: cleanSerial.slice(0, 4) + '******',
+      declaredAmount: cleanAmount,
+      linhThachAmount,
+      serial: cleanSerial,
+      pin: cleanPin,
+      userIdentifier: auth.user.identifier,
+      userAuthType: auth.user.authType,
+      userDisplayName,
+      status: 'pending',
+      validationCheck,
+      checkedAt: new Date().toISOString(),
+      checkedBy: 'Hệ Thống Tự Động',
       createdAt: new Date().toISOString(),
+      processedAt: null,
+      processedBy: null,
     };
-    txs.unshift(newTx);
-    writeJson('linh-thach-transactions.json', txs);
+
+    cards.unshift(newCard);
+    writeJson('card-recharges.json', cards);
+
+    // If 24/7 Card Gateway is configured, auto-verify with carrier gateway immediately
+    const gw = getCardGatewayConfig();
+    if (gw) {
+      try {
+        const sign = crypto
+          .createHash('md5')
+          .update(`${gw.partnerKey}${cleanPin}${cleanSerial}`)
+          .digest('hex');
+        const gwRes = await fetch(gw.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            telco: cardTypeName,
+            code: cleanPin,
+            serial: cleanSerial,
+            amount: cleanAmount,
+            request_id: cardId,
+            partner_id: gw.partnerId,
+            sign,
+            command: 'charging',
+          }),
+        });
+        const gwData: any = await gwRes.json().catch(() => ({}));
+        const gwStatus = Number(gwData?.status);
+
+        if (gwStatus === 1 || gwStatus === 2) {
+          const actualVal = Number(gwData?.declared_value || gwData?.value || cleanAmount) || cleanAmount;
+          const approved = approveAndCreditCardRecord(cardId, actualVal, 'Hệ Thống Gạch Thẻ 24/7');
+          if (approved.ok) {
+            return res.json({
+              ok: true,
+              pending: false,
+              message: approved.noteText,
+              profile: getOrBuildProfile(auth.user),
+              card: {
+                ...approved.card,
+                pin: cleanPin.slice(0, 3) + '******' + cleanPin.slice(-2),
+              },
+            });
+          }
+        } else if (gwStatus && gwStatus !== 99) {
+          const latestCards = readJson<any[]>('card-recharges.json', []);
+          const idx = latestCards.findIndex((c) => c.id === cardId);
+          const rejectMsg = String(gwData?.message || 'Thẻ không hợp lệ hoặc đã được sử dụng.');
+          if (idx !== -1) {
+            latestCards[idx] = {
+              ...latestCards[idx],
+              status: 'rejected',
+              rejectReason: rejectMsg,
+              processedAt: new Date().toISOString(),
+              processedBy: 'Hệ Thống Gạch Thẻ 24/7',
+            };
+            writeJson('card-recharges.json', latestCards);
+          }
+          return res.status(400).json({ error: rejectMsg });
+        }
+      } catch (err) {
+        console.error('Card gateway request failed, keeping card pending for Owner review:', err);
+      }
+    } else {
+      const portalState = readJson<any>('portal-state.json', {});
+      const autoApproveEnabled = portalState.cardAutoApproveValid !== false;
+      if (autoApproveEnabled && validationCheck.usableAssessment === 'valid_format') {
+        const approved = approveAndCreditCardRecord(cardId, cleanAmount, 'Hệ Thống Tự Động');
+        if (approved.ok) {
+          void sendOwnerNewCardAlertEmail({
+            ...newCard,
+            userDisplayName: `${userDisplayName} (Hệ thống đã tự động cộng ngay)`,
+          });
+          return res.json({
+            ok: true,
+            pending: false,
+            autoApproved: true,
+            message: approved.noteText,
+            profile: getOrBuildProfile(auth.user),
+            card: {
+              ...approved.card,
+              pin: cleanPin.slice(0, 3) + '******' + cleanPin.slice(-2),
+            },
+          });
+        }
+      }
+      void sendOwnerNewCardAlertEmail(newCard);
+    }
 
     return res.json({
       ok: true,
-      message: noteText,
-      transaction: newTx,
-      profile: getOrBuildProfile(auth.user),
+      pending: true,
+      message: gw
+        ? 'Thẻ đang được cổng gạch thẻ 24/7 kiểm tra tự động. Khi hợp lệ, Linh Thạch sẽ tự động cộng vào tài khoản của bạn.'
+        : 'Thẻ cần kiểm tra thêm định dạng hoặc đang ở chế độ duyệt thủ công — đã lưu vào hàng chờ để Owner xác thực và cộng Linh Thạch.',
+      card: {
+        ...newCard,
+        pin: cleanPin.slice(0, 3) + '******' + cleanPin.slice(-2),
+      },
+    });
+  });
+
+  // 24/7 Automatic Card Gateway Callback Webhook (works even when Owner is offline)
+  const handleCardGatewayCallback = (req: express.Request, res: express.Response) => {
+    const gw = getCardGatewayConfig();
+    if (!gw) {
+      return res.status(404).json({ error: 'Card gateway is not configured.' });
+    }
+    const payload = req.method === 'GET' ? req.query : req.body || {};
+    const statusNum = Number(payload?.status);
+    const requestId = String(payload?.request_id || '').trim();
+    const code = String(payload?.code || '').trim();
+    const serial = String(payload?.serial || '').trim();
+    const callbackSign = String(payload?.callback_sign || '').trim().toLowerCase();
+
+    const expectedSign = crypto
+      .createHash('md5')
+      .update(`${gw.partnerKey}${code}${serial}`)
+      .digest('hex')
+      .toLowerCase();
+
+    if (!callbackSign || callbackSign !== expectedSign) {
+      return res.status(403).json({ error: 'Invalid callback signature.' });
+    }
+
+    const cards = readJson<any[]>('card-recharges.json', []);
+    const target = cards.find((c) => c.id === requestId);
+    if (!target) {
+      return res.status(404).json({ error: 'Card request not found.' });
+    }
+    if (target.status === 'approved') {
+      return res.json({ ok: true, alreadyProcessed: true });
+    }
+
+    if (statusNum === 1 || statusNum === 2) {
+      const actualVal = Number(payload?.value || payload?.declared_value || target.declaredAmount) || target.declaredAmount;
+      const result = approveAndCreditCardRecord(target.id, actualVal, 'Hệ Thống Gạch Thẻ 24/7');
+      return res.json({ ok: result.ok });
+    }
+
+    const idx = cards.findIndex((c) => c.id === target.id);
+    if (idx !== -1) {
+      cards[idx] = {
+        ...cards[idx],
+        status: 'rejected',
+        rejectReason: String(payload?.message || 'Thẻ sai hoặc không dùng được (từ cổng 24/7).'),
+        processedAt: new Date().toISOString(),
+        processedBy: 'Hệ Thống Gạch Thẻ 24/7',
+      };
+      writeJson('card-recharges.json', cards);
+    }
+    return res.json({ ok: true, rejected: true });
+  };
+  app.post('/api/donate/card/callback', handleCardGatewayCallback);
+  app.get('/api/donate/card/callback', handleCardGatewayCallback);
+
+  app.get('/api/donate/cards/my', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+    const cards = readJson<any[]>('card-recharges.json', []);
+    const myCards = cards
+      .filter(
+        (c) =>
+          String(c.userIdentifier || '').trim().toLowerCase() ===
+            auth.user.identifier.trim().toLowerCase() &&
+          c.userAuthType === auth.user.authType
+      )
+      .map((c) => {
+        const rawPin = String(c.pin || '');
+        const maskedPin =
+          rawPin.length > 5
+            ? rawPin.slice(0, 3) + '******' + rawPin.slice(-2)
+            : '******';
+        return {
+          ...c,
+          pin: maskedPin,
+        };
+      });
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    return res.json({ ok: true, cards: myCards });
+  });
+
+  app.get('/api/owner/cards', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Chỉ Owner mới có quyền quản lý và xác thực thẻ.' });
+    }
+    const cards = readJson<any[]>('card-recharges.json', []);
+    const profiles = readJson<Record<string, any>>('user-profiles.json', {});
+    const enriched = cards.map((c) => {
+      const pKey = resolveRecordKey(profiles, `${c.userAuthType}:${c.userIdentifier}`);
+      return {
+        ...c,
+        userDisplayName:
+          String(profiles[pKey]?.displayName || c.userDisplayName || '').trim() ||
+          c.userIdentifier,
+      };
+    });
+    const portalState = readJson<any>('portal-state.json', {});
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    return res.json({
+      ok: true,
+      cards: enriched,
+      gatewayConfigured: Boolean(getCardGatewayConfig()),
+      smtpConfigured: Boolean(createSmtpTransporter()),
+      autoApproveValid: portalState.cardAutoApproveValid !== false,
+    });
+  });
+
+  app.put('/api/owner/cards/settings', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Chỉ Owner mới có quyền thay đổi chế độ duyệt thẻ.' });
+    }
+    const autoApproveValid = Boolean(req.body?.autoApproveValid);
+    const portalState = readJson<any>('portal-state.json', {});
+    portalState.cardAutoApproveValid = autoApproveValid;
+    portalState.updatedAt = new Date().toISOString();
+    writeJson('portal-state.json', portalState);
+    return res.json({ ok: true, autoApproveValid });
+  });
+
+  app.post('/api/owner/cards/:id/verify-check', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Chỉ Owner mới có quyền kiểm tra xác thực thẻ.' });
+    }
+    const cardId = String(req.params.id || '').trim();
+    const cards = readJson<any[]>('card-recharges.json', []);
+    const idx = cards.findIndex((c) => c.id === cardId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Không tìm thấy thẻ cần kiểm tra.' });
+    }
+    const target = cards[idx];
+    const validationCheck = evaluateCardUsability(
+      String(target.cardType || ''),
+      String(target.serial || ''),
+      String(target.pin || ''),
+      cards,
+      target.id
+    );
+    cards[idx] = {
+      ...target,
+      validationCheck,
+      checkedAt: new Date().toISOString(),
+      checkedBy: auth.user.identifier,
+    };
+    writeJson('card-recharges.json', cards);
+    return res.json({ ok: true, card: cards[idx] });
+  });
+
+  app.post('/api/owner/cards/:id/approve', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Chỉ Owner mới có quyền duyệt cộng Linh Thạch thẻ.' });
+    }
+    const cardId = String(req.params.id || '').trim();
+    const overrideAmount = Number(req.body?.actualAmount);
+    const result = approveAndCreditCardRecord(
+      cardId,
+      Number.isFinite(overrideAmount) && overrideAmount >= 5000 ? overrideAmount : undefined,
+      auth.user.identifier
+    );
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+
+    const isSelfApproved =
+      String(result.card.userIdentifier || '').trim().toLowerCase() ===
+        auth.user.identifier.trim().toLowerCase() &&
+      result.card.userAuthType === auth.user.authType;
+
+    return res.json({
+      ok: true,
+      message: result.noteText,
+      card: result.card,
+      transaction: result.transaction,
+      selfProfile: isSelfApproved ? getOrBuildProfile(auth.user) : undefined,
+    });
+  });
+
+  app.post('/api/owner/cards/:id/reject', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Chỉ Owner mới có quyền từ chối thẻ.' });
+    }
+    const cardId = String(req.params.id || '').trim();
+    const cards = readJson<any[]>('card-recharges.json', []);
+    const idx = cards.findIndex((c) => c.id === cardId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Không tìm thấy thẻ.' });
+    }
+    const target = cards[idx];
+    if (target.status === 'approved') {
+      return res.status(400).json({ error: 'Thẻ này đã được duyệt cộng Linh Thạch rồi, không thể từ chối.' });
+    }
+    const reason =
+      String(req.body?.reason || '').trim() ||
+      'Thẻ không dùng được / sai mệnh giá / mã thẻ đã sử dụng.';
+    cards[idx] = {
+      ...target,
+      status: 'rejected',
+      rejectReason: reason,
+      processedAt: new Date().toISOString(),
+      processedBy: auth.user.identifier,
+    };
+    writeJson('card-recharges.json', cards);
+    return res.json({
+      ok: true,
+      message: 'Đã đánh dấu thẻ không dùng được và không cộng Linh Thạch.',
+      card: cards[idx],
+    });
+  });
+
+  app.post('/api/owner/cards/:id/revoke', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Chỉ Owner mới có quyền thu hồi Linh Thạch thẻ lỗi.' });
+    }
+    const cardId = String(req.params.id || '').trim();
+    const cards = readJson<any[]>('card-recharges.json', []);
+    const idx = cards.findIndex((c) => c.id === cardId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Không tìm thấy thẻ.' });
+    }
+    const target = cards[idx];
+    if (target.status !== 'approved') {
+      return res.status(400).json({ error: 'Chỉ có thể thu hồi thẻ đang ở trạng thái Đã Duyệt / Đã Cộng.' });
+    }
+
+    const reason =
+      String(req.body?.reason || '').trim() ||
+      'Thẻ giả / đã sử dụng / không hợp lệ sau khi Owner hậu kiểm.';
+    const linhThachToDeduct = Math.max(0, Number(target.linhThachAmount) || 0);
+
+    if (linhThachToDeduct > 0) {
+      const profiles = readJson<Record<string, any>>('user-profiles.json', {});
+      const pKey = resolveRecordKey(profiles, `${target.userAuthType}:${target.userIdentifier}`);
+      if (profiles[pKey] && !profiles[pKey].linhThachInf) {
+        const curExact = safeBigInt(profiles[pKey].linhThachExact || profiles[pKey].linhThach || 0);
+        const deductBig = BigInt(linhThachToDeduct);
+        const nextExact = curExact > deductBig ? curExact - deductBig : 0n;
+        profiles[pKey].linhThachExact = nextExact.toString();
+        profiles[pKey].linhThach = Number(nextExact);
+        writeJson('user-profiles.json', profiles);
+      }
+
+      const txs = readJson<any[]>('linh-thach-transactions.json', []);
+      txs.unshift({
+        id: crypto.randomUUID(),
+        type: 'card_revoke',
+        cardType: String(target.cardType || '').toUpperCase(),
+        amount: linhThachToDeduct,
+        amountExact: linhThachToDeduct.toString(),
+        senderIdentifier: target.userIdentifier,
+        senderAuthType: target.userAuthType,
+        recipientIdentifier: 'Hệ Thống',
+        recipientAuthType: 'system',
+        note: `Thu Hồi ${linhThachToDeduct} Linh Thạch Do Thẻ ${String(target.cardType || '').toUpperCase()} Không Dùng Được (${reason})`,
+        serial: String(target.serial || '').slice(0, 4) + '******',
+        createdAt: new Date().toISOString(),
+      });
+      writeJson('linh-thach-transactions.json', txs);
+    }
+
+    cards[idx] = {
+      ...target,
+      status: 'rejected',
+      rejectReason: reason,
+      revokedAt: new Date().toISOString(),
+      processedBy: auth.user.identifier,
+    };
+    writeJson('card-recharges.json', cards);
+
+    const isSelfRevoked =
+      String(target.userIdentifier || '').trim().toLowerCase() ===
+        auth.user.identifier.trim().toLowerCase() &&
+      target.userAuthType === auth.user.authType;
+
+    return res.json({
+      ok: true,
+      message: `Đã đánh dấu thẻ lỗi và thu hồi ${linhThachToDeduct} Linh Thạch từ tài khoản ${target.userIdentifier}.`,
+      card: cards[idx],
+      selfProfile: isSelfRevoked ? getOrBuildProfile(auth.user) : undefined,
+    });
+  });
+
+  app.delete('/api/owner/cards/:id', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Chỉ Owner mới có quyền xóa thẻ khỏi danh sách.' });
+    }
+    const cardId = String(req.params.id || '').trim();
+    const cards = readJson<any[]>('card-recharges.json', []);
+    const idx = cards.findIndex((c) => c.id === cardId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Không tìm thấy thẻ cần xóa.' });
+    }
+    const [removed] = cards.splice(idx, 1);
+    writeJson('card-recharges.json', cards);
+    return res.json({
+      ok: true,
+      id: cardId,
+      message: `Đã xóa thẻ ${removed?.cardType || ''} (Seri: ${removed?.serial || ''}) khỏi Quản Lý Thẻ.`,
     });
   });
 

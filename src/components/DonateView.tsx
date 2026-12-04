@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { ArrowLeft, Check, Copy, CreditCard, QrCode, RefreshCw, ShieldCheck, Wallet, AlertTriangle } from 'lucide-react';
-import type { AuthUser } from '../types.ts';
+import { ArrowLeft, Check, Clock, Copy, CreditCard, QrCode, RefreshCw, ShieldCheck, Wallet, AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
+import type { AuthUser, CardRechargeRecord } from '../types.ts';
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
 import { LINH_THACH_ICON_URL } from '../lib/linhThach.ts';
 import { ConfirmButton } from './TactileButtons.tsx';
@@ -28,6 +28,8 @@ export function DonateView({ currentUser, authToken = '', onRecoverToken, onBack
   const [cardPin, setCardPin] = useState('');
   const [cardSubmitting, setCardSubmitting] = useState(false);
   const [cardMsg, setCardMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [myCards, setMyCards] = useState<CardRechargeRecord[]>([]);
+  const [loadingMyCards, setLoadingMyCards] = useState(false);
 
   const generateNewCode = useCallback(() => {
     const generated = String(Math.floor(100000 + Math.random() * 900000));
@@ -37,6 +39,39 @@ export function DonateView({ currentUser, authToken = '', onRecoverToken, onBack
   useEffect(() => {
     generateNewCode();
   }, [generateNewCode]);
+
+  const fetchMyCards = useCallback(async () => {
+    if (!currentUser) {
+      setMyCards([]);
+      return;
+    }
+    setLoadingMyCards(true);
+    try {
+      const sendReq = (tokenValue: string) =>
+        apiFetch('/api/donate/cards/my', {
+          headers: tokenValue ? { Authorization: `Bearer ${tokenValue}` } : {},
+        });
+      let res = await sendReq(authToken);
+      if (res.status === 401 && onRecoverToken) {
+        const recovered = await onRecoverToken();
+        if (recovered) {
+          res = await sendReq(recovered);
+        }
+      }
+      const data = await readJsonSafe<{ ok?: boolean; cards?: CardRechargeRecord[] }>(res);
+      if (res.ok && Array.isArray(data.cards)) {
+        setMyCards(data.cards);
+      }
+    } catch {
+      // Ignore
+    } finally {
+      setLoadingMyCards(false);
+    }
+  }, [currentUser, authToken, onRecoverToken]);
+
+  useEffect(() => {
+    void fetchMyCards();
+  }, [fetchMyCards]);
 
   const handleCopyPhone = async () => {
     try {
@@ -103,17 +138,20 @@ export function DonateView({ currentUser, authToken = '', onRecoverToken, onBack
           res = await sendCardWithToken(recovered);
         }
       }
-      const data = await readJsonSafe<{ ok?: boolean; message?: string; error?: string; profile?: any }>(res);
+      const data = await readJsonSafe<{ ok?: boolean; pending?: boolean; message?: string; profile?: any; error?: string }>(res);
       if (res.ok && data.ok) {
         setCardMsg({
           ok: true,
-          text: data.message || `Gửi thẻ ${cardType.toUpperCase()} thành công! Hệ thống đang xử lý và sẽ cộng ${cardLinhThachEarned} Linh Thạch.`,
+          text:
+            data.message ||
+            `Đã gửi thẻ ${cardType.toUpperCase()} thành công! Thẻ đang chờ Owner xác thực có dùng được không trước khi cộng +${cardLinhThachEarned} Linh Thạch.`,
         });
         if (data.profile && onProfileUpdated) {
           onProfileUpdated(data.profile);
         }
         setCardSerial('');
         setCardPin('');
+        void fetchMyCards();
       } else {
         setCardMsg({ ok: false, text: data.error || 'Gửi thẻ thất bại. Vui lòng thử lại.' });
       }
@@ -304,9 +342,95 @@ export function DonateView({ currentUser, authToken = '', onRecoverToken, onBack
                 disabled={cardSubmitting}
                 className="w-full min-h-[46px] rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 px-6 py-3 text-sm font-bold text-white shadow-lg hover:from-pink-500 hover:to-purple-500 cursor-pointer transition-all disabled:opacity-50"
               >
-                {cardSubmitting ? 'Đang gửi thẻ...' : `Nạp Thẻ ${cardType.toUpperCase()} Ngay`}
+                {cardSubmitting ? 'Đang xác thực & nạp thẻ...' : `Nạp Thẻ ${cardType.toUpperCase()} (+${cardLinhThachEarned} Linh Thạch)`}
               </button>
+              <p className="mt-2 text-center text-[11px] text-slate-400">
+                Hệ thống tự động kiểm tra chuẩn thẻ {cardType.toUpperCase()} và cộng ngay Linh Thạch vào tài khoản khi thẻ hợp lệ (không cần chờ).
+              </p>
             </div>
+
+            {currentUser && (
+              <div className="mt-4 border-t border-slate-800 pt-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-200">
+                    Thẻ bạn đã gửi ({myCards.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void fetchMyCards()}
+                    className="text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 underline cursor-pointer"
+                  >
+                    Làm mới
+                  </button>
+                </div>
+
+                {loadingMyCards ? (
+                  <div className="py-4 text-center text-xs text-slate-400">Đang tải danh sách thẻ...</div>
+                ) : myCards.length === 0 ? (
+                  <div className="rounded-xl border border-slate-800 bg-[#0b1628] p-3 text-center text-xs text-slate-400">
+                    Bạn chưa gửi thẻ cào nào.
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
+                    {myCards.map((c) => {
+                      const shownAmount = c.actualAmount || c.declaredAmount;
+                      return (
+                        <div
+                          key={c.id}
+                          className="rounded-xl border border-slate-700/80 bg-[#0b1628] p-3 text-xs space-y-1"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 font-bold">
+                              <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-amber-300">
+                                {c.cardType}
+                              </span>
+                              <span className="font-mono text-white">
+                                {shownAmount.toLocaleString('vi-VN')} VNĐ
+                              </span>
+                              <span className="text-slate-400 font-normal">
+                                (+{c.linhThachAmount} Linh Thạch)
+                              </span>
+                            </div>
+
+                            {c.status === 'approved' ? (
+                              <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/50 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-300">
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                <span>Hợp lệ · Đã cộng</span>
+                              </span>
+                            ) : c.status === 'rejected' ? (
+                              <span className="inline-flex items-center gap-1 rounded-lg border border-red-400/50 bg-red-500/15 px-2 py-0.5 text-[11px] font-bold text-red-300">
+                                <XCircle className="h-3.5 w-3.5" />
+                                <span>Không dùng được</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-200">
+                                <Clock className="h-3.5 w-3.5" />
+                                <span>Chờ xác thực</span>
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="text-[11px] text-slate-400 font-mono">
+                            Seri: {c.serial} · PIN: {c.pin}
+                          </div>
+
+                          {c.status === 'approved' && c.verifiedNote && (
+                            <div className="text-[11px] font-semibold text-emerald-300">
+                              {c.verifiedNote}
+                            </div>
+                          )}
+                          {c.status === 'rejected' && c.rejectReason && (
+                            <div className="text-[11px] text-red-300">
+                              Lý do: {c.rejectReason}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </form>
         ) : (
           /* TAB 2: QR BANK / ZALO PAY TRANSFER */

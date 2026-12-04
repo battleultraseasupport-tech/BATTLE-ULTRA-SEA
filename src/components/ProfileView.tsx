@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownLeft,
   ArrowLeft,
   ArrowLeftRight,
@@ -8,6 +9,8 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Copy,
+  CreditCard,
   Eye,
   EyeOff,
   Gamepad2,
@@ -26,6 +29,7 @@ import {
   UserPlus,
   Users,
   X,
+  XCircle,
   Trash2,
   ShieldCheck,
 } from 'lucide-react';
@@ -41,6 +45,7 @@ import {
 } from '../lib/linhThach.ts';
 import type {
   AuthUser,
+  CardRechargeRecord,
   LinhThachTransaction,
   UserProfile,
   VerificationRecord,
@@ -85,7 +90,13 @@ interface ProfileViewProps {
   onBack: () => void;
 }
 
-type AccountSection = 'menu' | 'transactions' | 'manage-transactions' | 'accounts' | 'password';
+type AccountSection =
+  | 'menu'
+  | 'transactions'
+  | 'manage-transactions'
+  | 'manage-cards'
+  | 'accounts'
+  | 'password';
 
 async function resizeAvatarFileToDataUrl(file: File): Promise<string> {
   if (!file.type.startsWith('image/')) {
@@ -218,6 +229,24 @@ export function ProfileView({
   const [verifySuccess, setVerifySuccess] = useState<string | null>(null);
   const [verificationRecords, setVerificationRecords] = useState<VerificationRecord[]>([]);
   const [verifyListLoading, setVerifyListLoading] = useState(false);
+
+  // Owner Card Management (Quản Lý Thẻ) states
+  const [ownerCards, setOwnerCards] = useState<CardRechargeRecord[]>([]);
+  const [cardsLoading, setCardsLoading] = useState(false);
+  const [cardFilter, setCardFilter] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending');
+  const [cardSearch, setCardSearch] = useState('');
+  const [cardActionBusyId, setCardActionBusyId] = useState<string | null>(null);
+  const [cardActionError, setCardActionError] = useState<string | null>(null);
+  const [cardActionSuccess, setCardActionSuccess] = useState<string | null>(null);
+  const [revealedCardPins, setRevealedCardPins] = useState<Record<string, boolean>>({});
+  const [copiedCardField, setCopiedCardField] = useState<string | null>(null);
+  const [cardActualAmounts, setCardActualAmounts] = useState<Record<string, string>>({});
+  const [cardRejectReasons, setCardRejectReasons] = useState<Record<string, string>>({});
+  const [cardGatewayConfigured, setCardGatewayConfigured] = useState(false);
+  const [smtpConfigured, setSmtpConfigured] = useState(false);
+  const [cardAutoApproveValid, setCardAutoApproveValid] = useState(true);
+  const [cardSettingsSaving, setCardSettingsSaving] = useState(false);
+  const [confirmDeleteCardId, setConfirmDeleteCardId] = useState<string | null>(null);
 
   async function handleRequestDeleteOtp() {
     setDeleteLoading(true);
@@ -436,9 +465,255 @@ export function ProfileView({
     }
   };
 
+  const loadOwnerCards = async () => {
+    if (!isOwnerUser) return;
+    setCardsLoading(true);
+    try {
+      const res = await profileApiFetch('/api/owner/cards');
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        cards?: CardRechargeRecord[];
+        gatewayConfigured?: boolean;
+        smtpConfigured?: boolean;
+        autoApproveValid?: boolean;
+        error?: string;
+      }>(res);
+      if (res.ok && Array.isArray(data.cards)) {
+        setOwnerCards(data.cards);
+        setCardGatewayConfigured(Boolean(data.gatewayConfigured));
+        setSmtpConfigured(Boolean(data.smtpConfigured));
+        setCardAutoApproveValid(data.autoApproveValid !== false);
+      } else if (!res.ok) {
+        setCardActionError(data.error || 'Không thể tải danh sách thẻ nạp.');
+      }
+    } catch {
+      setCardActionError('Lỗi kết nối máy chủ khi tải danh sách thẻ.');
+    } finally {
+      setCardsLoading(false);
+    }
+  };
+
   useEffect(() => {
     void refreshTransactions();
-  }, [authToken, currentUser.identifier, currentUser.authType, isAdminUser]);
+    if (isOwnerUser) {
+      void loadOwnerCards();
+    }
+  }, [authToken, currentUser.identifier, currentUser.authType, isAdminUser, isOwnerUser]);
+
+  const handleVerifyCheckCard = async (cardId: string) => {
+    if (!isOwnerUser) return;
+    setCardActionBusyId(cardId);
+    setCardActionError(null);
+    setCardActionSuccess(null);
+    try {
+      const res = await profileApiFetch(`/api/owner/cards/${encodeURIComponent(cardId)}/verify-check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = await readJsonSafe<{ ok?: boolean; card?: CardRechargeRecord; error?: string }>(res);
+      if (!res.ok || !data.card) {
+        throw new Error(data.error || 'Không thể kiểm tra thẻ.');
+      }
+      setOwnerCards((prev) => prev.map((c) => (c.id === cardId ? data.card! : c)));
+      setCardActionSuccess(`Đã kiểm tra định dạng & trùng lặp cho thẻ ${data.card.cardType}: ${data.card.validationCheck.detail}`);
+    } catch (err) {
+      setCardActionError(err instanceof Error ? err.message : 'Lỗi kiểm tra thẻ.');
+    } finally {
+      setCardActionBusyId(null);
+    }
+  };
+
+  const handleApproveCard = async (card: CardRechargeRecord) => {
+    if (!isOwnerUser) return;
+    setCardActionBusyId(card.id);
+    setCardActionError(null);
+    setCardActionSuccess(null);
+    try {
+      const selectedAmount = Number(cardActualAmounts[card.id] || card.declaredAmount) || card.declaredAmount;
+      const res = await profileApiFetch(`/api/owner/cards/${encodeURIComponent(card.id)}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actualAmount: selectedAmount }),
+      });
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        message?: string;
+        card?: CardRechargeRecord;
+        selfProfile?: UserProfile;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.ok || !data.card) {
+        throw new Error(data.error || 'Không thể duyệt cộng Linh Thạch.');
+      }
+      setOwnerCards((prev) => prev.map((c) => (c.id === card.id ? data.card! : c)));
+      setCardActionSuccess(data.message || 'Đã xác thực thẻ dùng được và cộng Linh Thạch thành công!');
+      if (data.selfProfile) {
+        onProfileUpdated(data.selfProfile);
+      }
+      void refreshTransactions();
+    } catch (err) {
+      setCardActionError(err instanceof Error ? err.message : 'Lỗi khi duyệt thẻ.');
+    } finally {
+      setCardActionBusyId(null);
+    }
+  };
+
+  const handleRejectCard = async (card: CardRechargeRecord) => {
+    if (!isOwnerUser) return;
+    setCardActionBusyId(card.id);
+    setCardActionError(null);
+    setCardActionSuccess(null);
+    try {
+      const reason =
+        (cardRejectReasons[card.id] || '').trim() ||
+        'Thẻ không dùng được / sai mệnh giá / mã thẻ đã sử dụng.';
+      const res = await profileApiFetch(`/api/owner/cards/${encodeURIComponent(card.id)}/reject`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      });
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        message?: string;
+        card?: CardRechargeRecord;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.ok || !data.card) {
+        throw new Error(data.error || 'Không thể từ chối thẻ.');
+      }
+      setOwnerCards((prev) => prev.map((c) => (c.id === card.id ? data.card! : c)));
+      setCardActionSuccess(data.message || 'Đã đánh dấu thẻ không dùng được và không cộng Linh Thạch.');
+    } catch (err) {
+      setCardActionError(err instanceof Error ? err.message : 'Lỗi khi từ chối thẻ.');
+    } finally {
+      setCardActionBusyId(null);
+    }
+  };
+
+  const handleToggleCardAutoApprove = async () => {
+    if (!isOwnerUser || cardSettingsSaving) return;
+    const nextValue = !cardAutoApproveValid;
+    setCardSettingsSaving(true);
+    setCardActionError(null);
+    setCardActionSuccess(null);
+    try {
+      const res = await profileApiFetch('/api/owner/cards/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ autoApproveValid: nextValue }),
+      });
+      const data = await readJsonSafe<{ ok?: boolean; autoApproveValid?: boolean; error?: string }>(res);
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Không thể cập nhật chế độ duyệt thẻ.');
+      }
+      const updated = Boolean(data.autoApproveValid);
+      setCardAutoApproveValid(updated);
+      setCardActionSuccess(
+        updated
+          ? 'Đã bật chế độ Tự Động Xác Thực & Cộng Linh Thạch Ngay: thẻ đúng chuẩn được cộng lập tức, không cần chờ Owner.'
+          : 'Đã chuyển sang chế độ Chờ Owner Duyệt Thủ Công trước khi cộng Linh Thạch.'
+      );
+    } catch (err) {
+      setCardActionError(err instanceof Error ? err.message : 'Lỗi cập nhật chế độ duyệt thẻ.');
+    } finally {
+      setCardSettingsSaving(false);
+    }
+  };
+
+  const handleRevokeCard = async (card: CardRechargeRecord) => {
+    if (!isOwnerUser) return;
+    setCardActionBusyId(card.id);
+    setCardActionError(null);
+    setCardActionSuccess(null);
+    try {
+      const reason =
+        (cardRejectReasons[card.id] || '').trim() ||
+        'Thẻ giả / đã sử dụng / không hợp lệ sau khi Owner hậu kiểm.';
+      const res = await profileApiFetch(`/api/owner/cards/${encodeURIComponent(card.id)}/revoke`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      });
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        message?: string;
+        card?: CardRechargeRecord;
+        selfProfile?: UserProfile;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.ok || !data.card) {
+        throw new Error(data.error || 'Không thể thu hồi thẻ lỗi.');
+      }
+      setOwnerCards((prev) => prev.map((c) => (c.id === card.id ? data.card! : c)));
+      setCardActionSuccess(data.message || 'Đã thu hồi Linh Thạch từ thẻ lỗi.');
+      if (data.selfProfile) {
+        onProfileUpdated(data.selfProfile);
+      }
+      void refreshTransactions();
+    } catch (err) {
+      setCardActionError(err instanceof Error ? err.message : 'Lỗi khi thu hồi thẻ.');
+    } finally {
+      setCardActionBusyId(null);
+    }
+  };
+
+  const handleDeleteCard = async (card: CardRechargeRecord) => {
+    if (!isOwnerUser) return;
+    if (confirmDeleteCardId !== card.id) {
+      setConfirmDeleteCardId(card.id);
+      return;
+    }
+    setCardActionBusyId(card.id);
+    setCardActionError(null);
+    setCardActionSuccess(null);
+    try {
+      const res = await profileApiFetch(`/api/owner/cards/${encodeURIComponent(card.id)}`, {
+        method: 'DELETE',
+      });
+      const data = await readJsonSafe<{ ok?: boolean; message?: string; error?: string }>(res);
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Không thể xóa thẻ.');
+      }
+      setOwnerCards((prev) => prev.filter((c) => c.id !== card.id));
+      setConfirmDeleteCardId(null);
+      setCardActionSuccess(data.message || 'Đã xóa thẻ khỏi danh sách Quản Lý Thẻ.');
+    } catch (err) {
+      setCardActionError(err instanceof Error ? err.message : 'Lỗi khi xóa thẻ.');
+    } finally {
+      setCardActionBusyId(null);
+    }
+  };
+
+  const handleCopyCardText = async (fieldId: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedCardField(fieldId);
+      setTimeout(() => setCopiedCardField((prev) => (prev === fieldId ? null : prev)), 2000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const pendingCardsCount = useMemo(
+    () => ownerCards.filter((c) => c.status === 'pending').length,
+    [ownerCards]
+  );
+
+  const filteredOwnerCards = useMemo(() => {
+    return ownerCards.filter((c) => {
+      if (cardFilter !== 'all' && c.status !== cardFilter) return false;
+      if (cardSearch.trim()) {
+        const q = cardSearch.trim().toLowerCase();
+        return (
+          c.userIdentifier.toLowerCase().includes(q) ||
+          (c.userDisplayName || '').toLowerCase().includes(q) ||
+          c.cardType.toLowerCase().includes(q) ||
+          c.serial.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [ownerCards, cardFilter, cardSearch]);
 
   const myNormId = currentUser.identifier.trim().toLowerCase();
   const myAuthType = currentUser.authType;
@@ -1340,29 +1615,52 @@ export function ProfileView({
                   </button>
                 )}
 
-                {/* Nút Xác Minh Tích Xanh: Chỉ hiển thị cho mỗi Owner */}
+                {/* Nút Quản Lý Thẻ & Xác Minh Tích Xanh: Chỉ hiển thị cho mỗi Owner */}
                 {isOwnerUser && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setVerifyTargetInput('');
-                      setVerifyError(null);
-                      setVerifySuccess(null);
-                      setVerifyModalOpen(true);
-                      void loadOwnerVerifications();
-                    }}
-                    className="flex w-full items-center justify-between rounded-xl border border-sky-400/50 bg-sky-500/15 px-4 py-3.5 text-left text-sm font-semibold text-sky-100 transition-colors hover:border-sky-300 hover:bg-sky-500/25 cursor-pointer"
-                  >
-                    <span className="inline-flex items-center gap-2.5">
-                      <ShieldCheck className="h-4 w-4 text-sky-300 shrink-0" />
-                      <span>Xác Minh</span>
-                    </span>
-                    <img
-                      src={TICH_XANH_BADGE_URL}
-                      alt="Tích Xanh"
-                      className="h-6 w-6 object-contain shrink-0"
-                    />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCardActionError(null);
+                        setCardActionSuccess(null);
+                        setCardFilter('pending');
+                        setCardSearch('');
+                        setSection('manage-cards');
+                        void loadOwnerCards();
+                      }}
+                      className="flex w-full items-center justify-between rounded-xl border border-pink-400/50 bg-pink-500/15 px-4 py-3.5 text-left text-sm font-semibold text-pink-100 transition-colors hover:border-pink-300 hover:bg-pink-500/25 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <CreditCard className="h-4 w-4 text-pink-300 shrink-0" />
+                        <span>Quản Lý Thẻ</span>
+                      </span>
+                      <span className="rounded-md bg-slate-800 px-2 py-0.5 text-xs font-mono text-pink-200">
+                        {pendingCardsCount > 0 ? `${pendingCardsCount} chờ duyệt` : ownerCards.length}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVerifyTargetInput('');
+                        setVerifyError(null);
+                        setVerifySuccess(null);
+                        setVerifyModalOpen(true);
+                        void loadOwnerVerifications();
+                      }}
+                      className="flex w-full items-center justify-between rounded-xl border border-sky-400/50 bg-sky-500/15 px-4 py-3.5 text-left text-sm font-semibold text-sky-100 transition-colors hover:border-sky-300 hover:bg-sky-500/25 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <ShieldCheck className="h-4 w-4 text-sky-300 shrink-0" />
+                        <span>Xác Minh</span>
+                      </span>
+                      <img
+                        src={TICH_XANH_BADGE_URL}
+                        alt="Tích Xanh"
+                        className="h-6 w-6 object-contain shrink-0"
+                      />
+                    </button>
+                  </>
                 )}
               </>
             )}
@@ -1572,6 +1870,10 @@ export function ProfileView({
                                   </span>
                                 </>
                               )
+                            ) : tx.recipientAuthType === 'system' || tx.recipientIdentifier === 'Hệ Thống' ? (
+                              <>
+                                Đến: <span className="text-amber-300">Hệ Thống</span>
+                              </>
                             ) : (
                               <>
                                 Đến:{' '}
@@ -1706,12 +2008,18 @@ export function ProfileView({
                             </>
                           )}
                           <span className="font-bold text-slate-500">➔</span>
-                          <span className="font-mono font-bold text-emerald-300">
-                            {tx.recipientIdentifier}
-                          </span>
-                          <span className="text-[10px] text-slate-400">
-                            ({tx.recipientAuthType === 'gmail' ? 'Gmail' : 'Roblox'})
-                          </span>
+                          {tx.recipientAuthType === 'system' || tx.recipientIdentifier === 'Hệ Thống' ? (
+                            <span className="font-bold text-amber-300">Hệ Thống</span>
+                          ) : (
+                            <>
+                              <span className="font-mono font-bold text-emerald-300">
+                                {tx.recipientIdentifier}
+                              </span>
+                              <span className="text-[10px] text-slate-400">
+                                ({tx.recipientAuthType === 'gmail' ? 'Gmail' : 'Roblox'})
+                              </span>
+                            </>
+                          )}
                         </div>
                         {(tx.note || tx.type === 'card_recharge' || tx.cardType) && (
                           <div className="mt-1 text-[11px] font-semibold text-emerald-300 break-words">
@@ -1736,6 +2044,524 @@ export function ProfileView({
                           className="h-4 w-4 object-contain shrink-0"
                         />
                       </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Section: Quản Lý & Xác Thực Thẻ Cào (Chỉ dành riêng cho Owner) */}
+        {isOwnerUser && section === 'manage-cards' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setSection('menu')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#071222] px-3 py-1.5 text-xs font-bold text-slate-200 hover:border-pink-400/60 hover:text-pink-200 cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>Quay lại</span>
+              </button>
+              <div className="flex items-center gap-2">
+                <span className="text-xs sm:text-sm font-bold text-pink-200">
+                  Quản Lý &amp; Xác Thực Thẻ (Owner)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void loadOwnerCards()}
+                  className="text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 underline cursor-pointer"
+                >
+                  Làm mới
+                </button>
+              </div>
+            </div>
+
+            <div
+              className={`rounded-xl border p-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                cardAutoApproveValid
+                  ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-100'
+                  : 'border-amber-400/45 bg-amber-500/10 text-amber-100'
+              }`}
+            >
+              <div className="space-y-1">
+                <div className="flex items-center gap-1.5 font-bold text-xs sm:text-sm">
+                  {cardAutoApproveValid ? (
+                    <>
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                      <span>Tự Động Xác Thực &amp; Cộng Linh Thạch Ngay (Đang Bật)</span>
+                    </>
+                  ) : (
+                    <>
+                      <Clock className="h-4 w-4 text-amber-300 shrink-0" />
+                      <span>Chế Độ Chờ Owner Duyệt Thủ Công (Đang Bật)</span>
+                    </>
+                  )}
+                </div>
+                <p className="text-[11px] opacity-90 leading-relaxed">
+                  {cardAutoApproveValid
+                    ? 'Người nạp thẻ đúng chuẩn Viettel/Zing/Garena (không trùng, không lỗi dãy số) sẽ được cộng Linh Thạch ngay lập tức kể cả khi Owner offline. Owner vẫn có thể hậu kiểm và bấm Thu Hồi LT nếu phát hiện thẻ lỗi.'
+                    : 'Tất cả thẻ nạp đều dừng ở mục Chờ Xác Thực để Owner kiểm tra trước khi cộng Linh Thạch.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={cardSettingsSaving}
+                onClick={() => void handleToggleCardAutoApprove()}
+                className={`inline-flex min-h-[38px] shrink-0 items-center justify-center rounded-xl border px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                  cardAutoApproveValid
+                    ? 'border-amber-400/60 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30'
+                    : 'border-emerald-400/60 bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/30'
+                }`}
+              >
+                {cardSettingsSaving
+                  ? 'Đang lưu...'
+                  : cardAutoApproveValid
+                  ? 'Đổi sang Chờ Duyệt Thủ Công'
+                  : 'Bật Tự Động Cộng Ngay'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+              <div
+                className={`flex items-start gap-2 rounded-xl border px-3 py-2 ${
+                  cardGatewayConfigured || cardAutoApproveValid
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                    : 'border-cyan-500/35 bg-cyan-950/30 text-cyan-100'
+                }`}
+              >
+                {cardGatewayConfigured || cardAutoApproveValid ? (
+                  <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+                ) : (
+                  <Clock className="h-4 w-4 text-cyan-300 shrink-0 mt-0.5" />
+                )}
+                <div>
+                  <p className="font-bold">
+                    {cardGatewayConfigured
+                      ? 'Cổng Gạch Thẻ 24/7: Đã kết nối'
+                      : cardAutoApproveValid
+                      ? 'Xử Lý Khi Owner Off: Tự Cộng Ngay'
+                      : 'Xử Lý Khi Owner Off: Lưu Hàng Chờ'}
+                  </p>
+                  <p className="text-[10px] opacity-85 mt-0.5 leading-snug">
+                    {cardGatewayConfigured
+                      ? 'Thẻ được nhà mạng xác thực và cộng Linh Thạch tự động 24/7.'
+                      : cardAutoApproveValid
+                      ? 'Hệ thống kiểm tra định dạng thẻ chuẩn & cộng Linh Thạch ngay (0 giây chờ).'
+                      : 'Thẻ nạp lúc bạn offline được lưu an toàn tại tab Chờ Xác Thực.'}
+                  </p>
+                </div>
+              </div>
+
+              <div
+                className={`flex items-start gap-2 rounded-xl border px-3 py-2 ${
+                  smtpConfigured
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                    : 'border-slate-700 bg-[#071222]/80 text-slate-300'
+                }`}
+              >
+                <Mail
+                  className={`h-4 w-4 shrink-0 mt-0.5 ${
+                    smtpConfigured ? 'text-emerald-400' : 'text-slate-400'
+                  }`}
+                />
+                <div>
+                  <p className="font-bold">
+                    {smtpConfigured
+                      ? 'Thông báo Gmail khi có thẻ mới: Đang bật'
+                      : 'Thông báo Gmail khi có thẻ mới: Chưa bật SMTP'}
+                  </p>
+                  <p className="text-[10px] opacity-85 mt-0.5 leading-snug">
+                    {smtpConfigured
+                      ? 'Mỗi khi có người nạp thẻ mới, hệ thống gửi email báo ngay về Gmail Owner.'
+                      : 'Lịch sử thẻ vẫn lưu đầy đủ trong Quản Lý Thẻ để Owner hậu kiểm.'}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {cardActionError && (
+              <div className="rounded-xl border border-red-500/50 bg-red-950/50 px-3.5 py-2.5 text-xs text-red-200">
+                {cardActionError}
+              </div>
+            )}
+
+            {cardActionSuccess && (
+              <div className="flex items-start gap-2 rounded-xl border border-emerald-500/50 bg-emerald-950/50 px-3.5 py-2.5 text-xs font-semibold text-emerald-200">
+                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+                <span>{cardActionSuccess}</span>
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar sm:pb-0">
+                {[
+                  { id: 'pending', label: 'Chờ Xác Thực', count: ownerCards.filter((c) => c.status === 'pending').length },
+                  { id: 'approved', label: 'Đã Cộng LT', count: ownerCards.filter((c) => c.status === 'approved').length },
+                  { id: 'rejected', label: 'Thẻ Lỗi', count: ownerCards.filter((c) => c.status === 'rejected').length },
+                  { id: 'all', label: 'Tất Cả', count: ownerCards.length },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setCardFilter(tab.id as any)}
+                    className={`inline-flex min-h-[36px] shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-bold transition-colors cursor-pointer ${
+                      cardFilter === tab.id
+                        ? 'border-pink-400 bg-pink-500/20 text-pink-200'
+                        : 'border-slate-700/80 bg-[#0d1e36] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span className="rounded bg-slate-800 px-1.5 py-0.2 text-[10px] font-mono">
+                      {tab.count}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative flex-1 sm:max-w-[210px]">
+                <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={cardSearch}
+                  onChange={(e) => setCardSearch(e.target.value)}
+                  placeholder="Tìm tài khoản, seri..."
+                  className="w-full rounded-xl border border-slate-700/80 bg-[#071222] py-1.5 pl-8 pr-7 text-xs text-white placeholder-slate-500 focus:border-pink-400 focus:outline-none"
+                />
+                {cardSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setCardSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-3 max-h-[520px] overflow-y-auto pr-0.5">
+              {cardsLoading ? (
+                <div className="flex items-center justify-center py-12 text-slate-400 gap-2">
+                  <Loader2 className="h-5 w-5 animate-spin text-pink-400" />
+                  <span className="text-xs">Đang tải danh sách thẻ cào...</span>
+                </div>
+              ) : filteredOwnerCards.length === 0 ? (
+                <div className="rounded-xl border border-slate-700/60 bg-[#071222] p-8 text-center text-xs text-slate-400">
+                  Không có thẻ nào trong mục này.
+                </div>
+              ) : (
+                filteredOwnerCards.map((card) => {
+                  const isBusy = cardActionBusyId === card.id;
+                  const pinVisible = Boolean(revealedCardPins[card.id]);
+                  const selectedAmount = Number(cardActualAmounts[card.id] || card.declaredAmount) || card.declaredAmount;
+                  const expectedLinhThach = Math.floor(selectedAmount / 1000);
+                  const assessment = card.validationCheck?.usableAssessment;
+
+                  return (
+                    <div
+                      key={card.id}
+                      className={`rounded-xl border p-4 space-y-3 ${
+                        card.status === 'approved'
+                          ? 'border-emerald-500/40 bg-[#091e24]'
+                          : card.status === 'rejected'
+                          ? 'border-red-500/40 bg-[#1c1018]'
+                          : 'border-pink-500/45 bg-[#0d1e36]'
+                      }`}
+                    >
+                      {/* Top row: user + card info + status */}
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="rounded-md bg-pink-500/20 border border-pink-400/40 px-2 py-0.5 font-bold text-pink-200">
+                              {card.cardType}
+                            </span>
+                            <span className="font-mono font-extrabold text-amber-300 text-sm">
+                              {(card.actualAmount || card.declaredAmount).toLocaleString('vi-VN')} VNĐ
+                            </span>
+                            <span className="text-emerald-300 font-bold">
+                              (+{card.linhThachAmount} Linh Thạch)
+                            </span>
+                          </div>
+                          <div className="mt-1 text-xs text-slate-300">
+                            Người nạp:{' '}
+                            <span className="font-bold text-white">{card.userDisplayName || card.userIdentifier}</span>{' '}
+                            <span className="font-mono text-cyan-300">({card.userIdentifier}</span>
+                            <span className="text-slate-400">
+                              {' '}
+                              · {card.userAuthType === 'gmail' ? 'Gmail' : 'Roblox'})
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-400">
+                            <Clock className="h-3 w-3 shrink-0" />
+                            <span className="tabular-nums">{formatProfileTxDate(card.createdAt)}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {card.status === 'approved' ? (
+                            <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/50 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              <span>Đã Duyệt · Đã Cộng</span>
+                            </span>
+                          ) : card.status === 'rejected' ? (
+                            <span className="inline-flex items-center gap-1 rounded-lg border border-red-400/50 bg-red-500/15 px-2.5 py-1 text-[11px] font-bold text-red-300">
+                              <XCircle className="h-3.5 w-3.5" />
+                              <span>Thẻ Không Dùng Được</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200">
+                              <Clock className="h-3.5 w-3.5" />
+                              <span>Chờ Xác Thực</span>
+                            </span>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleDeleteCard(card)}
+                            title={
+                              confirmDeleteCardId === card.id
+                                ? 'Bấm lần nữa để xác nhận xóa thẻ này'
+                                : 'Xóa thẻ khỏi danh sách'
+                            }
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                              confirmDeleteCardId === card.id
+                                ? 'border-red-400 bg-red-600 text-white'
+                                : 'border-slate-700 bg-[#071222] text-slate-300 hover:border-red-400/70 hover:text-red-300'
+                            }`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>{confirmDeleteCardId === card.id ? 'Xác nhận xóa' : 'Xóa thẻ'}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Serial & PIN inspection box */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-xl border border-slate-700/80 bg-[#071222] p-3 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-[10px] uppercase tracking-wider text-slate-400 block">
+                              Số Seri
+                            </span>
+                            <span className="font-mono font-bold text-white break-all">{card.serial}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyCardText(`serial-${card.id}`, card.serial)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0b1628] px-2 py-1 text-[11px] font-semibold text-cyan-200 hover:border-cyan-400 cursor-pointer shrink-0"
+                          >
+                            {copiedCardField === `serial-${card.id}` ? (
+                              <>
+                                <Check className="h-3 w-3 text-emerald-400" />
+                                <span>Đã chép</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                <span>Chép</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-[10px] uppercase tracking-wider text-slate-400 block">
+                              Mã Thẻ (PIN)
+                            </span>
+                            <span className="font-mono font-bold text-amber-200 break-all">
+                              {pinVisible ? card.pin : '•'.repeat(Math.max(8, card.pin.length))}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRevealedCardPins((prev) => ({
+                                  ...prev,
+                                  [card.id]: !prev[card.id],
+                                }))
+                              }
+                              aria-label={pinVisible ? 'Ẩn mã thẻ' : 'Hiện mã thẻ'}
+                              className="inline-flex items-center justify-center rounded-lg border border-slate-700 bg-[#0b1628] p-1.5 text-slate-300 hover:text-white cursor-pointer"
+                            >
+                              {pinVisible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyCardText(`pin-${card.id}`, card.pin)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0b1628] px-2 py-1 text-[11px] font-semibold text-amber-200 hover:border-amber-400 cursor-pointer"
+                            >
+                              {copiedCardField === `pin-${card.id}` ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-400" />
+                                  <span>Đã chép</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" />
+                                  <span>Chép</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* System Usability Check Result */}
+                      <div
+                        className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs ${
+                          assessment === 'valid_format'
+                            ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
+                            : assessment === 'duplicate' || assessment === 'invalid'
+                            ? 'border-red-500/40 bg-red-950/30 text-red-200'
+                            : 'border-amber-500/40 bg-amber-950/30 text-amber-200'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          {assessment === 'valid_format' ? (
+                            <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+                          ) : (
+                            <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-bold">
+                              Kiểm tra hệ thống:{' '}
+                              {assessment === 'valid_format'
+                                ? 'Chuẩn định dạng · Có thể xác thực'
+                                : assessment === 'duplicate'
+                                ? 'Cảnh báo trùng thẻ'
+                                : assessment === 'invalid'
+                                ? 'Dãy số bất thường / không hợp lệ'
+                                : 'Cần kiểm tra kỹ định dạng'}
+                            </div>
+                            <div className="text-[11px] opacity-90">{card.validationCheck?.detail}</div>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleVerifyCheckCard(card.id)}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-cyan-400/60 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer shrink-0 disabled:opacity-50"
+                        >
+                          {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                          <span>Kiểm Tra Thẻ</span>
+                        </button>
+                      </div>
+
+                      {/* Owner Approval / Rejection Controls */}
+                      {card.status !== 'approved' && (
+                        <div className="space-y-2.5 border-t border-slate-700/60 pt-3">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                                Xác nhận mệnh giá thực tế:
+                              </label>
+                              <select
+                                value={String(selectedAmount)}
+                                onChange={(e) =>
+                                  setCardActualAmounts((prev) => ({
+                                    ...prev,
+                                    [card.id]: e.target.value,
+                                  }))
+                                }
+                                className="w-full rounded-xl border border-slate-700 bg-[#071222] px-3 py-2 text-xs text-white focus:border-emerald-400 focus:outline-none"
+                              >
+                                {[5000, 10000, 20000, 50000, 100000, 200000, 500000].map((amt) => (
+                                  <option key={amt} value={String(amt)}>
+                                    {amt.toLocaleString('vi-VN')} VNĐ (+{Math.floor(amt / 1000)} Linh Thạch)
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                                Lý do nếu thẻ lỗi (tùy chọn):
+                              </label>
+                              <input
+                                type="text"
+                                value={cardRejectReasons[card.id] || ''}
+                                onChange={(e) =>
+                                  setCardRejectReasons((prev) => ({
+                                    ...prev,
+                                    [card.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="VD: Thẻ đã sử dụng / sai mệnh giá..."
+                                className="w-full rounded-xl border border-slate-700 bg-[#071222] px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-red-400 focus:outline-none"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleApproveCard(card)}
+                              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-emerald-400/70 bg-emerald-500/20 px-4 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-500/30 cursor-pointer disabled:opacity-50"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="h-4 w-4 text-emerald-300" />
+                              )}
+                              <span>Dùng Được · Cộng +{expectedLinhThach} Linh Thạch</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleRejectCard(card)}
+                              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-red-400/60 bg-red-500/15 px-4 py-2 text-xs font-bold text-red-200 hover:bg-red-500/25 cursor-pointer disabled:opacity-50"
+                            >
+                              <XCircle className="h-4 w-4 text-red-400" />
+                              <span>Không Dùng Được · Từ Chối</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {card.status === 'approved' && (
+                        <div className="space-y-2 border-t border-slate-700/60 pt-2.5">
+                          {card.verifiedNote && (
+                            <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-3 py-2 text-[11px] font-semibold text-emerald-300">
+                              {card.verifiedNote} (Xử lý: {card.processedBy || 'Hệ Thống Tự Động'})
+                            </div>
+                          )}
+                          <div className="flex flex-col sm:flex-row gap-2">
+                            <input
+                              type="text"
+                              value={cardRejectReasons[card.id] || ''}
+                              onChange={(e) =>
+                                setCardRejectReasons((prev) => ({
+                                  ...prev,
+                                  [card.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Lý do nếu phát hiện thẻ giả / đã dùng..."
+                              className="flex-1 rounded-xl border border-slate-700 bg-[#071222] px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-red-400 focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleRevokeCard(card)}
+                              className="inline-flex min-h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-red-400/60 bg-red-500/15 px-3 py-1.5 text-[11px] font-bold text-red-200 hover:bg-red-500/25 cursor-pointer disabled:opacity-50"
+                            >
+                              {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <XCircle className="h-3.5 w-3.5 text-red-400" />}
+                              <span>Thẻ Lỗi · Thu Hồi {card.linhThachAmount} LT</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {card.status === 'rejected' && card.rejectReason && (
+                        <div className="rounded-lg border border-red-500/30 bg-red-950/30 px-3 py-2 text-[11px] text-red-300">
+                          Lý do từ chối: {card.rejectReason}
+                        </div>
+                      )}
                     </div>
                   );
                 })
