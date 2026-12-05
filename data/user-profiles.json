@@ -9,5 +9,18 @@
     "linhThachUnlocked": true,
     "giftBoxClaimed": false,
     "updatedAt": "2026-11-29T08:40:18.948Z"
+  },
+  "gmail:mrtuanmrtuan500@gmail.com": {
+    "key": "gmail:mrtuanmrtuan500@gmail.com",
+    "displayName": "",
+    "avatarUrl": "",
+    "linhThach": 0,
+    "linhThachExact": "0",
+    "linhThachInf": false,
+    "linhThachUnlocked": false,
+    "giftBoxClaimed": false,
+    "verified": false,
+    "verifiedAt": null,
+    "updatedAt": "2026-12-05T06:20:03.887Z"
   }
 }
