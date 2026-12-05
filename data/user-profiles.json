@@ -10,8 +10,8 @@
     "giftBoxClaimed": false,
     "updatedAt": "2026-11-29T08:40:18.948Z"
   },
-  "gmail:mrtuanmrtuan500@gmail.com": {
-    "key": "gmail:mrtuanmrtuan500@gmail.com",
+  "gmail:mrtuanmrtuan500gmail.com": {
+    "key": "gmail:mrtuanmrtuan500gmail.com",
     "displayName": "",
     "avatarUrl": "",
     "linhThach": 0,
@@ -21,6 +21,6 @@
     "giftBoxClaimed": false,
     "verified": false,
     "verifiedAt": null,
-    "updatedAt": "2026-12-05T06:20:03.887Z"
+    "updatedAt": "2026-12-05T06:25:04.275Z"
   }
 }
