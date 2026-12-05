@@ -3320,6 +3320,84 @@ export function createApiApp(): express.Express {
   app.put('/api/admin/users/role', handleUpdateRole);
   app.post('/api/admin/users/role', handleUpdateRole);
 
+  app.post('/api/owner/recover-account', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Chỉ Owner mới có quyền khôi phục tài khoản.' });
+    }
+
+    const { email, password } = req.body || {};
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const rawPassword = String(password ?? '');
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Vui lòng nhập địa chỉ Gmail hợp lệ.' });
+    }
+    if (rawPassword.length < 6) {
+      return res.status(400).json({ error: 'Mật khẩu phải có ít nhất 6 ký tự.' });
+    }
+
+    const users = readJson<StoredUser[]>('users.json', []);
+    const existing = users.find(
+      (u) => u.authType === 'gmail' && u.identifier.toLowerCase() === cleanEmail
+    );
+
+    if (existing?.banned) {
+      return res.status(400).json({
+        error: 'Tài khoản này đang bị Ban. Vui lòng Unban trong danh sách thành viên trước.',
+      });
+    }
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = hashPassword(rawPassword, salt);
+    const nowIso = new Date().toISOString();
+    let created = false;
+
+    if (existing) {
+      existing.salt = salt;
+      existing.hash = hash;
+      delete existing.sessionToken;
+    } else {
+      created = true;
+      users.push({
+        identifier: cleanEmail,
+        authType: 'gmail',
+        salt,
+        hash,
+        role: isOwnerIdentifier(cleanEmail) ? 'admin' : 'user',
+        banned: false,
+        createdAt: nowIso,
+      });
+    }
+    writeJson('users.json', users);
+
+    const profiles = readJson<Record<string, any>>('user-profiles.json', {});
+    const targetIdentifier = existing ? existing.identifier : cleanEmail;
+    const pKey = resolveRecordKey(profiles, `gmail:${targetIdentifier}`);
+    if (!profiles[pKey]) {
+      profiles[pKey] = {
+        key: `gmail:${targetIdentifier}`,
+        displayName: '',
+        avatarUrl: '',
+        linhThach: 100,
+        linhThachExact: '100',
+        linhThachInf: false,
+        linhThachUnlocked: true,
+        giftBoxClaimed: false,
+        verified: false,
+        verifiedAt: null,
+        updatedAt: nowIso,
+      };
+      writeJson('user-profiles.json', profiles);
+    }
+
+    return res.json({
+      ok: true,
+      created,
+      identifier: targetIdentifier,
+    });
+  });
+
   const handleBanUser: express.RequestHandler = (req, res) => {
     const auth = getAuthUser(req);
     if (!auth || (!isAdminUser(auth.user) && auth.user.role !== 'manager')) {

@@ -21,6 +21,7 @@ import {
   Link2,
   Lock,
   Unlock,
+  RotateCcw,
 } from 'lucide-react';
 import type { AuthProviderType, AuthUser, UserRole } from '../types.ts';
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
@@ -157,6 +158,14 @@ export function MembersView({
   const [compareErrorMsg, setCompareErrorMsg] = useState<string | null>(null);
   const [copiedHash, setCopiedHash] = useState(false);
 
+  // Recover Account (Owner only) modal state
+  const [recoverModalOpen, setRecoverModalOpen] = useState(false);
+  const [recoverEmail, setRecoverEmail] = useState('');
+  const [recoverPassword, setRecoverPassword] = useState('');
+  const [showRecoverPassword, setShowRecoverPassword] = useState(false);
+  const [recoverBusy, setRecoverBusy] = useState(false);
+  const [recoverErrorMsg, setRecoverErrorMsg] = useState<string | null>(null);
+
   const memberApiFetch = async (path: string, init: RequestInit = {}): Promise<Response> => {
     const sendWithToken = (tokenValue: string) => {
       const headers = new Headers(init.headers);
@@ -227,6 +236,67 @@ export function MembersView({
     setCompareResult(null);
     setCompareCandidateHash(null);
     setCompareErrorMsg(null);
+  };
+
+  const openRecoverModal = () => {
+    setRecoverModalOpen(true);
+    setRecoverEmail('');
+    setRecoverPassword('');
+    setShowRecoverPassword(false);
+    setRecoverErrorMsg(null);
+  };
+
+  const handleConfirmRecoverAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isCallerOwner) return;
+    const cleanEmail = recoverEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setRecoverErrorMsg('Vui lòng nhập địa chỉ Gmail hợp lệ.');
+      return;
+    }
+    if (recoverPassword.length < 6) {
+      setRecoverErrorMsg('Mật khẩu phải có ít nhất 6 ký tự.');
+      return;
+    }
+
+    setRecoverBusy(true);
+    setRecoverErrorMsg(null);
+    try {
+      const res = await memberApiFetch('/api/owner/recover-account', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          email: cleanEmail,
+          password: recoverPassword,
+        }),
+      });
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        created?: boolean;
+        identifier?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Không thể khôi phục tài khoản.');
+      }
+      const targetEmail = data.identifier || cleanEmail;
+      setRecoverModalOpen(false);
+      setRecoverEmail('');
+      setRecoverPassword('');
+      setFeedbackMsg(
+        data.created
+          ? `Đã khôi phục (tạo lại) tài khoản ${targetEmail}. Người dùng có thể đăng nhập ngay.`
+          : `Đã khôi phục và cập nhật mật khẩu cho tài khoản ${targetEmail}. Người dùng có thể đăng nhập ngay.`
+      );
+      await fetchMembers({ silent: true });
+      setTimeout(() => setFeedbackMsg(null), 5000);
+    } catch (err) {
+      setRecoverErrorMsg(err instanceof Error ? err.message : 'Lỗi khôi phục tài khoản.');
+    } finally {
+      setRecoverBusy(false);
+    }
   };
 
   const handleCheckLoginInfo = async (e: React.FormEvent) => {
@@ -793,24 +863,38 @@ export function MembersView({
           </div>
         </div>
 
-        {canResetAccounts && (
+        {(canResetAccounts || isCallerOwner) && (
           <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
-            <button
-              type="button"
-              onClick={openResetModal}
-              className="inline-flex min-h-[44px] flex-1 sm:flex-initial items-center justify-center gap-2 rounded-xl border border-amber-400/70 bg-amber-400/15 px-4 py-2.5 text-xs font-bold text-amber-200 hover:bg-amber-400/25 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-sm"
-            >
-              <KeyRound className="h-4 w-4 text-amber-300 shrink-0" />
-              <span>Reset Tài Khoản</span>
-            </button>
-            <button
-              type="button"
-              onClick={openCheckModal}
-              className="inline-flex min-h-[44px] flex-1 sm:flex-initial items-center justify-center gap-2 rounded-xl border border-cyan-400/70 bg-cyan-500/15 px-4 py-2.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-sm"
-            >
-              <Search className="h-4 w-4 text-cyan-300 shrink-0" />
-              <span>Check Thông Tin Đăng Nhập</span>
-            </button>
+            {isCallerOwner && (
+              <button
+                type="button"
+                onClick={openRecoverModal}
+                className="inline-flex min-h-[44px] flex-1 sm:flex-initial items-center justify-center gap-2 rounded-xl border border-emerald-400/70 bg-emerald-500/15 px-4 py-2.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-sm"
+              >
+                <RotateCcw className="h-4 w-4 text-emerald-300 shrink-0" />
+                <span>Khôi Phục Tài Khoản</span>
+              </button>
+            )}
+            {canResetAccounts && (
+              <>
+                <button
+                  type="button"
+                  onClick={openResetModal}
+                  className="inline-flex min-h-[44px] flex-1 sm:flex-initial items-center justify-center gap-2 rounded-xl border border-amber-400/70 bg-amber-400/15 px-4 py-2.5 text-xs font-bold text-amber-200 hover:bg-amber-400/25 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-sm"
+                >
+                  <KeyRound className="h-4 w-4 text-amber-300 shrink-0" />
+                  <span>Reset Tài Khoản</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={openCheckModal}
+                  className="inline-flex min-h-[44px] flex-1 sm:flex-initial items-center justify-center gap-2 rounded-xl border border-cyan-400/70 bg-cyan-500/15 px-4 py-2.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-sm"
+                >
+                  <Search className="h-4 w-4 text-cyan-300 shrink-0" />
+                  <span>Check Thông Tin Đăng Nhập</span>
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -1953,6 +2037,112 @@ export function MembersView({
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Recover Account Modal (Owner only) */}
+      {isCallerOwner && recoverModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3.5 sm:p-4 backdrop-blur-sm">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-emerald-400/45 bg-[#0b1628] p-4 sm:p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between gap-3 border-b border-slate-800 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-400/50 bg-emerald-500/15 text-emerald-300">
+                  <RotateCcw className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-base font-bold text-white">
+                    Khôi Phục Tài Khoản
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Cấp lại quyền đăng nhập cho Gmail bị mất tài khoản hoặc kẹt trùng IP
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRecoverModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Đóng"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {recoverErrorMsg && (
+              <div className="mb-4 rounded-xl border border-red-500/50 bg-red-950/50 px-3.5 py-2.5 text-xs text-red-200">
+                {recoverErrorMsg}
+              </div>
+            )}
+
+            <form onSubmit={handleConfirmRecoverAccount} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="recover-account-email"
+                  className="mb-1.5 block text-xs font-semibold text-slate-200"
+                >
+                  Gmail tài khoản cần khôi phục
+                </label>
+                <input
+                  id="recover-account-email"
+                  type="email"
+                  autoFocus
+                  value={recoverEmail}
+                  onChange={(e) => setRecoverEmail(e.target.value)}
+                  placeholder="VD: player@gmail.com"
+                  className="w-full rounded-xl border border-slate-700 bg-[#071222] px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-400 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="recover-account-password"
+                  className="mb-1.5 block text-xs font-semibold text-slate-200"
+                >
+                  Mật khẩu đăng nhập mới
+                </label>
+                <div className="flex items-center overflow-hidden rounded-xl border border-slate-700 bg-[#071222] focus-within:border-emerald-400">
+                  <input
+                    id="recover-account-password"
+                    type={showRecoverPassword ? 'text' : 'password'}
+                    value={recoverPassword}
+                    onChange={(e) => setRecoverPassword(e.target.value)}
+                    placeholder="Nhập mật khẩu (tối thiểu 6 ký tự)..."
+                    className="w-full bg-transparent px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowRecoverPassword((prev) => !prev)}
+                    aria-label={showRecoverPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                    className="px-3.5 py-2.5 text-slate-400 hover:text-slate-200 cursor-pointer"
+                  >
+                    {showRecoverPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <p className="rounded-xl border border-slate-800 bg-[#071222] p-3 text-[11px] leading-relaxed text-slate-400">
+                Nếu Gmail này bị mất dữ liệu hoặc bị chặn tạo lại do trùng IP/thiết bị, hệ thống sẽ tạo lại tài khoản và đặt mật khẩu mới để người dùng đăng nhập được ngay.
+              </p>
+
+              <div className="flex items-center justify-end gap-3 pt-1">
+                <DeclineButton
+                  label="Hủy"
+                  onClick={() => setRecoverModalOpen(false)}
+                  className="px-4 py-2 text-xs"
+                />
+                <ConfirmButton
+                  type="submit"
+                  label="Xác Nhận"
+                  state={recoverBusy ? 'loading' : 'idle'}
+                  className="px-5 py-2 text-xs"
+                />
+              </div>
+            </form>
           </div>
         </div>
       )}
