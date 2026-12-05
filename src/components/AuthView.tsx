@@ -340,11 +340,8 @@ export function AuthView({
         setErrorMsg('Tên tài khoản Roblox phải từ 3–32 ký tự (chữ, số hoặc dấu _).');
         return;
       }
-    } else if (mode !== 'login' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanId)) {
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanId)) {
       setErrorMsg('Vui lòng nhập địa chỉ Gmail hợp lệ.');
-      return;
-    } else if (!cleanId) {
-      setErrorMsg('Vui lòng nhập thông tin Gmail đăng nhập.');
       return;
     }
 
@@ -786,8 +783,7 @@ export function AuthView({
                 ) : (
                   <input
                     id="auth-identifier"
-                    type={mode === 'login' ? 'text' : 'email'}
-                    inputMode="email"
+                    type="email"
                     autoFocus
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}

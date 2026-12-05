@@ -9,12 +9,13 @@
     "createdAt": "2026-11-25T12:02:51.586Z"
   },
   {
-    "identifier": "mrtuanmrtuan500gmail.com",
+    "identifier": "mrtuanmrtuan500@gmail.com",
     "authType": "gmail",
-    "salt": "7af03550dce5edce83af6357c350a93a",
-    "hash": "30049e08763cb75273df3ba2f3008cbb089a8379c6b1a178389367e60dcc7646efd61cfebc80b9ff39626027706b41ac80bbef3baf8b3cde43487a49f6efa2c8",
+    "salt": "ad1b927b26eb80b8c5b4798537bebb8a",
+    "hash": "4b7af6cb6d7622a6f82f73e79ab988c2f47cb2842b5fcb7453d3760e167c3a68da98b02ade6df95f19513a3856c1d446b3ad738bd2f4a4a7468113af5b713830",
     "role": "user",
     "banned": false,
-    "createdAt": "2026-12-05T06:25:04.275Z"
+    "createdAt": "2026-12-05T06:36:40.067Z",
+    "sessionToken": "eyJpZGVudGlmaWVyIjoibXJ0dWFubXJ0dWFuNTAwQGdtYWlsLmNvbSIsImF1dGhUeXBlIjoiZ21haWwiLCJpYXQiOjE3OTY0NTI2MTgyNjJ9.lTcDT1IGvSEwbGDpzVg-rQ_zxnceASJxlYJwcMPqJq4"
   }
 ]
