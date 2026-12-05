@@ -830,6 +830,35 @@ export function createApiApp(): express.Express {
   const app = express();
   app.set('trust proxy', 1);
 
+  const allowedOrigins = new Set(
+    (process.env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+  );
+  if (allowedOrigins.size > 0) {
+    app.use((req, res, next) => {
+      const originHeader =
+        typeof req.headers.origin === 'string'
+          ? req.headers.origin.trim().replace(/\/+$/, '')
+          : '';
+      if (originHeader && allowedOrigins.has(originHeader)) {
+        res.setHeader('Access-Control-Allow-Origin', originHeader);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Authorization, X-Requested-With, X-Device-Id, X-Device-Fingerprint'
+        );
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+        if (req.method === 'OPTIONS') {
+          return res.status(204).end();
+        }
+      }
+      return next();
+    });
+  }
+
   // Wrap async route handlers so rejected Promises are forwarded to Express error middleware
   for (const method of ['get', 'post', 'put', 'patch', 'delete'] as const) {
     const orig = (app as any)[method].bind(app);
@@ -899,11 +928,18 @@ export function createApiApp(): express.Express {
     next();
   });
 
+  function isHttpsRequest(req: express.Request): boolean {
+    if (req.secure) return true;
+    const rawProto = req.headers['x-forwarded-proto'];
+    const firstProto = (Array.isArray(rawProto) ? rawProto[0] : rawProto || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    return firstProto === 'https';
+  }
+
   function setSessionCookie(res: express.Response, req: express.Request, token: string) {
-    const isHttps =
-      req.secure ||
-      req.headers['x-forwarded-proto'] === 'https' ||
-      process.env.NODE_ENV === 'production';
+    const isHttps = isHttpsRequest(req);
     const attrs = isHttps
       ? `Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${7 * 24 * 3600}`
       : `Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 24 * 3600}`;
@@ -911,10 +947,7 @@ export function createApiApp(): express.Express {
   }
 
   function clearSessionCookie(res: express.Response, req: express.Request) {
-    const isHttps =
-      req.secure ||
-      req.headers['x-forwarded-proto'] === 'https' ||
-      process.env.NODE_ENV === 'production';
+    const isHttps = isHttpsRequest(req);
     const attrs = isHttps
       ? 'Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0'
       : 'Path=/; HttpOnly; SameSite=Lax; Max-Age=0';
