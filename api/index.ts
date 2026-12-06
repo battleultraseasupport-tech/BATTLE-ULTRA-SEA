@@ -728,7 +728,7 @@ async function processPendingVerifications(): Promise<void> {
                 linhThach: 100,
                 linhThachExact: '100',
                 linhThachInf: false,
-                linhThachUnlocked: true,
+                linhThachUnlocked: isOwnerIdentifier(rec.identifier),
                 giftBoxClaimed: false,
               };
             }
@@ -1005,7 +1005,7 @@ export function createApiApp(): express.Express {
       linhThach: 100,
       linhThachExact: '100',
       linhThachInf: false,
-      linhThachUnlocked: true,
+      linhThachUnlocked: isOwnerIdentifier(user.identifier),
       giftBoxClaimed: false,
     };
     const verRec = verifications[vKey];
@@ -1299,7 +1299,7 @@ export function createApiApp(): express.Express {
       linhThach: 100,
       linhThachExact: '100',
       linhThachInf: false,
-      linhThachUnlocked: true,
+      linhThachUnlocked: isOwnerIdentifier(cleanEmail),
       giftBoxClaimed: false,
       verified: false,
       verifiedAt: null,
@@ -1365,7 +1365,7 @@ export function createApiApp(): express.Express {
       linhThach: 100,
       linhThachExact: '100',
       linhThachInf: false,
-      linhThachUnlocked: true,
+      linhThachUnlocked: isOwnerIdentifier(cleanId),
       giftBoxClaimed: false,
       verified: false,
       verifiedAt: null,
@@ -2550,7 +2550,7 @@ export function createApiApp(): express.Express {
         linhThach: 0,
         linhThachExact: '0',
         linhThachInf: false,
-        linhThachUnlocked: true,
+        linhThachUnlocked: isOwnerIdentifier(target.userIdentifier),
       };
     }
     const targetProfile = profiles[pKey];
@@ -3178,7 +3178,7 @@ export function createApiApp(): express.Express {
         banned: Boolean(u.banned),
         bannedAt: u.bannedAt || null,
         bannedBy: u.bannedBy || null,
-        linhThachUnlocked: p.linhThachUnlocked !== false,
+        linhThachUnlocked: isOwnerIdentifier(u.identifier) || Boolean(p.linhThachUnlocked),
         linhThach: p.linhThach ?? 0,
         linhThachExact: p.linhThachExact ?? '0',
         linhThachInf: Boolean(p.linhThachInf),
@@ -3382,7 +3382,7 @@ export function createApiApp(): express.Express {
         linhThach: 100,
         linhThachExact: '100',
         linhThachInf: false,
-        linhThachUnlocked: true,
+        linhThachUnlocked: isOwnerIdentifier(targetIdentifier),
         giftBoxClaimed: false,
         verified: false,
         verifiedAt: null,
