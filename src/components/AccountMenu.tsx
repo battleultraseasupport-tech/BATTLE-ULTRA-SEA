@@ -57,6 +57,8 @@ export function AccountMenu({
   const [pwOtpStep, setPwOtpStep] = useState(false);
   const [pwOtpCode, setPwOtpCode] = useState('');
   const [pwOtpToken, setPwOtpToken] = useState('');
+  const [pwMockOtp, setPwMockOtp] = useState<string | null>(null);
+  const [pwEmailSent, setPwEmailSent] = useState(true);
   const [pwLoading, setPwLoading] = useState(false);
   const [pwError, setPwError] = useState<string | null>(null);
   const [pwSuccess, setPwSuccess] = useState<string | null>(null);
@@ -76,6 +78,8 @@ export function AccountMenu({
     setPwOtpStep(false);
     setPwOtpCode('');
     setPwOtpToken('');
+    setPwMockOtp(null);
+    setPwEmailSent(true);
     setPwCaptchaOpen(false);
     setPwError(null);
     setPwSuccess(null);
@@ -159,11 +163,18 @@ export function AccountMenu({
             humanToken: verifiedToken,
           }),
         });
-        const data = await readJsonSafe<{ error?: string; otpToken?: string }>(res);
+        const data = await readJsonSafe<{
+          error?: string;
+          otpToken?: string;
+          emailSent?: boolean;
+          mockOtp?: string;
+        }>(res);
         if (!res.ok) {
           throw new Error(data.error || 'Không thể gửi mã OTP đổi mật khẩu.');
         }
         setPwOtpToken(data.otpToken || '');
+        setPwMockOtp(data.mockOtp || null);
+        setPwEmailSent(Boolean(data.emailSent));
         setPwOtpCode('');
         setPwOtpStep(true);
       } else {
@@ -225,6 +236,8 @@ export function AccountMenu({
       setPwOtpStep(false);
       setPwOtpCode('');
       setPwOtpToken('');
+      setPwMockOtp(null);
+      setPwEmailSent(true);
       setCurrentPassword('');
       setNewPassword('');
       setConfirmNewPassword('');
@@ -272,11 +285,18 @@ export function AccountMenu({
           otpToken: pwOtpToken,
         }),
       });
-      const data = await readJsonSafe<{ error?: string; otpToken?: string }>(res);
+      const data = await readJsonSafe<{
+        error?: string;
+        otpToken?: string;
+        emailSent?: boolean;
+        mockOtp?: string;
+      }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Không thể gửi lại mã OTP.');
       }
       setPwOtpToken(data.otpToken || '');
+      setPwMockOtp(data.mockOtp || null);
+      setPwEmailSent(Boolean(data.emailSent));
       setPwOtpCode('');
     } catch (err) {
       setPwError(err instanceof Error ? err.message : 'Lỗi gửi lại mã OTP.');
@@ -538,11 +558,28 @@ export function AccountMenu({
 
               {isGmail && pwOtpStep ? (
                 <form onSubmit={handleVerifyPasswordOtpForm} className="space-y-3">
-                  <p className="text-xs leading-relaxed text-slate-300">
-                    Mã OTP 6 số đã được gửi tới{' '}
-                    <strong className="font-mono text-amber-300">{currentUser.identifier}</strong>.
-                    Nhập mã để hoàn tất đổi mật khẩu.
-                  </p>
+                  {pwEmailSent ? (
+                    <p className="text-xs leading-relaxed text-slate-300">
+                      Mã OTP 6 số đã được gửi tới{' '}
+                      <strong className="font-mono text-amber-300">{currentUser.identifier}</strong>.
+                      Nhập mã để hoàn tất đổi mật khẩu.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      <p className="text-xs leading-relaxed text-slate-300">
+                        Máy chủ chưa cấu hình SMTP gửi Gmail thực tế tới{' '}
+                        <strong className="font-mono text-amber-300">{currentUser.identifier}</strong>. Dùng mã OTP xác nhận bên dưới:
+                      </p>
+                      {pwMockOtp && (
+                        <div className="rounded-lg border border-amber-400/50 bg-amber-950/40 p-2 text-center font-mono text-xs text-amber-200">
+                          Mã OTP xác nhận:{' '}
+                          <strong className="text-sm tracking-widest text-amber-300 select-all">
+                            {pwMockOtp}
+                          </strong>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div>
                     <label
                       htmlFor="change-pw-otp-code"

@@ -162,6 +162,9 @@ interface StoredUser {
   bannedAt?: string | null;
   bannedBy?: string | null;
   sessionToken?: string;
+  registeredIp?: string;
+  registeredSubnet?: string;
+  lastLoginIp?: string;
   createdAt: string;
 }
 
@@ -517,13 +520,23 @@ function verifySignedToken(
   }
 }
 
+function normalizeIp(rawIp: string): string {
+  const trimmed = String(rawIp || '').trim();
+  if (!trimmed) return '127.0.0.1';
+  if (trimmed === '::1' || trimmed === '::ffff:127.0.0.1') return '127.0.0.1';
+  if (trimmed.toLowerCase().startsWith('::ffff:')) {
+    return trimmed.slice(7);
+  }
+  return trimmed;
+}
+
 function getClientIp(req: express.Request): string {
   const xForwarded = req.headers['x-forwarded-for'];
   if (typeof xForwarded === 'string') {
     const parts = xForwarded.split(',');
-    return parts[0].trim();
+    return normalizeIp(parts[0] || '');
   }
-  return req.socket?.remoteAddress || '127.0.0.1';
+  return normalizeIp(req.socket?.remoteAddress || '127.0.0.1');
 }
 
 function getSubnet(ip: string): string {
@@ -562,18 +575,36 @@ function buildSafePublicDisplayName(
 
 function createSmtpTransporter() {
   const smtpUser = (process.env.SMTP_USER || '').trim();
-  const smtpPass = (process.env.SMTP_PASS || '').trim();
-  if (!smtpUser || !smtpPass) {
+  const rawSmtpPass = (process.env.SMTP_PASS || '').trim();
+  if (!smtpUser || !rawSmtpPass) {
     return null;
   }
   const host = (process.env.SMTP_HOST || 'smtp.gmail.com').trim();
   const port = Number(process.env.SMTP_PORT) || 465;
+  const secureEnv = (process.env.SMTP_SECURE || '').trim().toLowerCase();
+  const secure =
+    secureEnv === 'true' ? true : secureEnv === 'false' ? false : port === 465;
+  const compactPass = rawSmtpPass.replace(/\s+/g, '');
+  const smtpPass =
+    host.toLowerCase().includes('gmail.com') && compactPass.length === 16
+      ? compactPass
+      : rawSmtpPass;
+  const rawFrom = (process.env.SMTP_FROM || '').trim();
+  const from = rawFrom || `BATTLE ULTRA SEA <${smtpUser}>`;
+
   return {
-    from: (process.env.SMTP_FROM || smtpUser).trim(),
+    smtpUser,
+    host,
+    port,
+    from,
     transporter: nodemailer.createTransport({
       host,
       port,
-      secure: port === 465,
+      secure,
+      requireTLS: !secure && port === 587,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
       auth: {
         user: smtpUser,
         pass: smtpPass,
@@ -667,15 +698,16 @@ async function sendOtpEmail(
   subject: string,
   otp: string,
   purposeText: string
-): Promise<boolean> {
+): Promise<{ sent: boolean; configured: boolean; error?: string }> {
   const smtp = createSmtpTransporter();
   if (!smtp) {
     console.log(`[OTP EMAIL -> ${recipientEmail}] ${subject}: ${otp}`);
-    return false;
+    return { sent: false, configured: false };
   }
   try {
     await smtp.transporter.sendMail({
       from: smtp.from,
+      replyTo: smtp.smtpUser,
       to: recipientEmail,
       subject,
       text: `${purposeText}\nMã OTP của bạn là: ${otp}\nMã có hiệu lực trong 5 phút.`,
@@ -690,10 +722,38 @@ async function sendOtpEmail(
         </div>
       `,
     });
-    return true;
-  } catch (err) {
-    console.error('Failed to send OTP email:', err);
-    return false;
+    return { sent: true, configured: true };
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    const msg = String(err?.message || '');
+    const responseCode = Number(err?.responseCode || 0);
+    console.error('Failed to send OTP email:', { code, responseCode, message: msg });
+    let errorMsg =
+      'Không thể gửi mã OTP qua SMTP. Vui lòng kiểm tra lại SMTP_USER và Mật khẩu ứng dụng (SMTP_PASS).';
+    if (
+      code === 'EAUTH' ||
+      responseCode === 535 ||
+      responseCode === 534 ||
+      /Invalid login|Username and Password not accepted|Application-specific password required/i.test(
+        msg
+      )
+    ) {
+      errorMsg =
+        'Gmail từ chối đăng nhập SMTP (EAUTH): hãy kiểm tra lại SMTP_USER và dùng Mật khẩu ứng dụng Gmail 16 ký tự (App Password) sau khi bật xác minh 2 bước.';
+    } else if (
+      code === 'ETIMEDOUT' ||
+      code === 'ECONNECTION' ||
+      code === 'ECONNREFUSED' ||
+      code === 'ESOCKET' ||
+      /ECONNREFUSED|ETIMEDOUT|ENOTFOUND/i.test(msg)
+    ) {
+      errorMsg = `Không thể kết nối máy chủ SMTP (${smtp.host}:${smtp.port}). Vui lòng kiểm tra lại SMTP_HOST và SMTP_PORT.`;
+    }
+    return {
+      sent: false,
+      configured: true,
+      error: errorMsg,
+    };
   }
 }
 
@@ -788,17 +848,83 @@ if (!process.env.VERCEL) {
   }
 }
 
-// In-memory OTP, Captcha, Reset-link stores
+// In-memory OTP, Captcha, Reset-link stores + stateless HMAC token helpers for serverless compatibility
 const otpStore = new Map<string, { otp: string; expiresAt: number; data?: any }>();
-const captchaStore = new Map<
-  string,
-  { step: 1 | 2; shapeId: string; targetAngle: number; startAngle: number; expiresAt: number }
->();
-const humanTokenStore = new Map<string, number>();
+const usedStatelessJtis = new Map<string, number>();
 const resetLinkStore = new Map<
   string,
   { identifier: string; authType: 'gmail' | 'roblox'; expiresAt: string }
 >();
+
+function markJtiUsed(jti: string, exp: number) {
+  const now = Date.now();
+  if (usedStatelessJtis.size > 4000) {
+    for (const [k, expiry] of usedStatelessJtis.entries()) {
+      if (now > expiry) usedStatelessJtis.delete(k);
+    }
+  }
+  usedStatelessJtis.set(jti, exp);
+}
+
+function signStatelessToken(kind: string, payload: Record<string, unknown>, ttlMs: number): string {
+  const jti = crypto.randomBytes(12).toString('hex');
+  const fullPayload = { kind, ...payload, jti, exp: Date.now() + ttlMs };
+  const encoded = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SIGNING_SECRET).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyStatelessToken<T extends { kind: string; jti: string; exp: number }>(
+  expectedKind: string,
+  token: string
+): T | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [encoded, sig] = parts;
+    const expectedSig = crypto
+      .createHmac('sha256', SIGNING_SECRET)
+      .update(encoded)
+      .digest('base64url');
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return null;
+    }
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    if (
+      !parsed ||
+      parsed.kind !== expectedKind ||
+      typeof parsed.jti !== 'string' ||
+      typeof parsed.exp !== 'number' ||
+      Date.now() > parsed.exp ||
+      usedStatelessJtis.has(parsed.jti)
+    ) {
+      return null;
+    }
+    return parsed as T;
+  } catch {
+    return null;
+  }
+}
+
+function computeOtpDigest(otp: string, saltOrKey: string): string {
+  return crypto
+    .createHmac('sha256', SIGNING_SECRET)
+    .update(`${saltOrKey}:${otp}`)
+    .digest('hex');
+}
+
+function verifyOtpDigest(otp: string, saltOrKey: string, expectedDigest: string): boolean {
+  try {
+    const actual = Buffer.from(computeOtpDigest(otp, saltOrKey), 'hex');
+    const expected = Buffer.from(expectedDigest, 'hex');
+    if (actual.length !== expected.length) return false;
+    return crypto.timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
 
 function createCaptchaStep(step: 1 | 2, excludeShape?: string) {
   const pool = excludeShape
@@ -808,14 +934,11 @@ function createCaptchaStep(step: 1 | 2, excludeShape?: string) {
   const targetAngle = CAPTCHA_ANGLES[Math.floor(Math.random() * CAPTCHA_ANGLES.length)];
   const startChoices = CAPTCHA_ANGLES.filter((a) => a !== targetAngle);
   const startAngle = startChoices[Math.floor(Math.random() * startChoices.length)];
-  const challengeToken = crypto.randomBytes(16).toString('hex');
-  captchaStore.set(challengeToken, {
-    step,
-    shapeId,
-    targetAngle,
-    startAngle,
-    expiresAt: Date.now() + 5 * 60 * 1000,
-  });
+  const challengeToken = signStatelessToken(
+    'captcha',
+    { step, shapeId, targetAngle, startAngle },
+    5 * 60 * 1000
+  );
   return {
     step,
     totalSteps: 2,
@@ -1020,7 +1143,36 @@ export function createApiApp(): express.Express {
     };
   }
 
-  function checkDuplicateRegistrationLock(req: express.Request): {
+  function resolveLegacyLockProvider(
+    identifier: string,
+    users: StoredUser[]
+  ): 'gmail' | 'roblox' {
+    const lower = String(identifier || '').trim().toLowerCase();
+    const matched = users.find((u) => u.identifier.toLowerCase() === lower);
+    if (matched) return matched.authType;
+    return lower.includes('@') ? 'gmail' : 'roblox';
+  }
+
+  function hasProviderLockMatch(
+    mapObj: Record<string, string> | undefined,
+    rawKey: string,
+    provider: 'gmail' | 'roblox',
+    users: StoredUser[]
+  ): string | null {
+    if (!mapObj || !rawKey) return null;
+    const prefixed = mapObj[`${provider}:${rawKey}`];
+    if (prefixed) return prefixed;
+    const legacy = mapObj[rawKey];
+    if (legacy && resolveLegacyLockProvider(legacy, users) === provider) {
+      return legacy;
+    }
+    return null;
+  }
+
+  function checkDuplicateRegistrationLock(
+    req: express.Request,
+    provider: 'gmail' | 'roblox' = 'gmail'
+  ): {
     blocked: boolean;
     reason: string;
     ip: string;
@@ -1038,41 +1190,42 @@ export function createApiApp(): express.Express {
     });
 
     const users = readJson<StoredUser[]>('users.json', []);
-    const hasNonOwnerUser = users.some((u) => !isOwnerIdentifier(u.identifier));
-    if (!hasNonOwnerUser && users.length === 0) {
+    const providerLabel = provider === 'roblox' ? 'Roblox' : 'Gmail';
+    const hasNonOwnerProviderUser = users.some(
+      (u) => u.authType === provider && !isOwnerIdentifier(u.identifier)
+    );
+    if (!hasNonOwnerProviderUser && users.length === 0) {
       return { blocked: false, reason: '', ip, subnet };
     }
 
-    if (locks.ipLocks?.[ip]) {
+    if (hasProviderLockMatch(locks.ipLocks, ip, provider, users)) {
       return {
         blocked: true,
-        reason:
-          'Địa chỉ IP này đã đăng ký một tài khoản trước đó. Hệ thống chặn tạo tài khoản thứ 2 (nick 2).',
+        reason: `Địa chỉ IP này đã đăng ký 1 tài khoản ${providerLabel} trước đó. Mỗi IP mạng và thiết bị chỉ được tạo tối đa 1 tài khoản ${providerLabel}.`,
         ip,
         subnet,
       };
     }
-    if (locks.subnetLocks?.[subnet]) {
+    if (hasProviderLockMatch(locks.subnetLocks, subnet, provider, users)) {
       return {
         blocked: true,
-        reason:
-          'Dải mạng (subnet) này đã đăng ký tài khoản. Không thể tạo thêm tài khoản từ cùng mạng.',
+        reason: `Dải mạng (subnet) này đã đăng ký 1 tài khoản ${providerLabel}. Không thể tạo tài khoản ${providerLabel} thứ 2 từ cùng mạng.`,
         ip,
         subnet,
       };
     }
-    if (deviceId && locks.deviceLocks?.[deviceId]) {
+    if (deviceId && hasProviderLockMatch(locks.deviceLocks, deviceId, provider, users)) {
       return {
         blocked: true,
-        reason: 'Thiết bị này đã được sử dụng để đăng ký tài khoản.',
+        reason: `Thiết bị này đã được sử dụng để đăng ký 1 tài khoản ${providerLabel}. Mỗi thiết bị chỉ được tạo tối đa 1 ${providerLabel}.`,
         ip,
         subnet,
       };
     }
-    if (fingerprint && locks.fingerprintLocks?.[fingerprint]) {
+    if (fingerprint && hasProviderLockMatch(locks.fingerprintLocks, fingerprint, provider, users)) {
       return {
         blocked: true,
-        reason: 'Dấu vân tay thiết bị (Fingerprint) này đã có tài khoản trên hệ thống.',
+        reason: `Dấu vân tay thiết bị (Fingerprint) này đã đăng ký 1 tài khoản ${providerLabel} trên hệ thống.`,
         ip,
         subnet,
       };
@@ -1080,7 +1233,11 @@ export function createApiApp(): express.Express {
     return { blocked: false, reason: '', ip, subnet };
   }
 
-  function recordRegistrationLock(req: express.Request, identifier: string) {
+  function recordRegistrationLock(
+    req: express.Request,
+    identifier: string,
+    provider: 'gmail' | 'roblox'
+  ) {
     if (isOwnerIdentifier(identifier)) return;
     const ip = getClientIp(req);
     const subnet = getSubnet(ip);
@@ -1092,11 +1249,88 @@ export function createApiApp(): express.Express {
       deviceLocks: {} as Record<string, string>,
       fingerprintLocks: {} as Record<string, string>,
     });
-    locks.ipLocks[ip] = identifier;
-    locks.subnetLocks[subnet] = identifier;
-    if (deviceId) locks.deviceLocks[deviceId] = identifier;
-    if (fingerprint) locks.fingerprintLocks[fingerprint] = identifier;
+    locks.ipLocks[`${provider}:${ip}`] = identifier;
+    locks.subnetLocks[`${provider}:${subnet}`] = identifier;
+    if (deviceId) locks.deviceLocks[`${provider}:${deviceId}`] = identifier;
+    if (fingerprint) locks.fingerprintLocks[`${provider}:${fingerprint}`] = identifier;
     writeJson('registration-locks.json', locks);
+  }
+
+  function findLockedIpForUser(user: StoredUser): string | null {
+    const locks = readJson('registration-locks.json', {
+      ipLocks: {} as Record<string, string>,
+    });
+    const lowerId = user.identifier.toLowerCase();
+    const prefix = `${user.authType}:`;
+    for (const [key, val] of Object.entries(locks.ipLocks || {})) {
+      if (String(val || '').toLowerCase() !== lowerId) continue;
+      if (key.startsWith(prefix)) {
+        return normalizeIp(key.slice(prefix.length));
+      }
+      if (!key.startsWith('gmail:') && !key.startsWith('roblox:')) {
+        return normalizeIp(key);
+      }
+    }
+    return null;
+  }
+
+  function verifyChangePasswordIpMatch(
+    req: express.Request,
+    user: StoredUser,
+    users: StoredUser[]
+  ): { allowed: boolean; currentIp: string; expectedIp: string | null; reason?: string } {
+    const currentIp = getClientIp(req);
+    if (isOwnerIdentifier(user.identifier)) {
+      const expectedOwnerIp = user.lastLoginIp || user.registeredIp || null;
+      if (!expectedOwnerIp) {
+        user.lastLoginIp = currentIp;
+        writeJson('users.json', users);
+        return { allowed: true, currentIp, expectedIp: currentIp };
+      }
+      if (normalizeIp(expectedOwnerIp) !== currentIp) {
+        return {
+          allowed: false,
+          currentIp,
+          expectedIp: normalizeIp(expectedOwnerIp),
+          reason:
+            'Chỉ thiết bị/IP trùng khớp với phiên đăng nhập của tài khoản mới được gửi OTP và đổi mật khẩu.',
+        };
+      }
+      return { allowed: true, currentIp, expectedIp: normalizeIp(expectedOwnerIp) };
+    }
+
+    let expectedIp = user.registeredIp ? normalizeIp(user.registeredIp) : null;
+    if (!expectedIp) {
+      expectedIp = findLockedIpForUser(user);
+      if (expectedIp) {
+        user.registeredIp = expectedIp;
+        user.registeredSubnet = getSubnet(expectedIp);
+        writeJson('users.json', users);
+      }
+    }
+    if (!expectedIp && user.lastLoginIp) {
+      expectedIp = normalizeIp(user.lastLoginIp);
+      user.registeredIp = expectedIp;
+      user.registeredSubnet = getSubnet(expectedIp);
+      writeJson('users.json', users);
+    }
+    if (!expectedIp) {
+      user.registeredIp = currentIp;
+      user.registeredSubnet = getSubnet(currentIp);
+      user.lastLoginIp = currentIp;
+      writeJson('users.json', users);
+      return { allowed: true, currentIp, expectedIp: currentIp };
+    }
+    if (expectedIp !== currentIp) {
+      return {
+        allowed: false,
+        currentIp,
+        expectedIp,
+        reason:
+          'Chỉ IP mạng trùng với IP đã đăng ký tài khoản mới được phép gửi mã OTP và đổi mật khẩu.',
+      };
+    }
+    return { allowed: true, currentIp, expectedIp };
   }
 
   // 1. Auth Status
@@ -1109,7 +1343,8 @@ export function createApiApp(): express.Express {
     const robloxOwnerConfigured = users.some(
       (u) => u.authType === 'roblox' && isOwnerIdentifier(u.identifier)
     );
-    const regLock = checkDuplicateRegistrationLock(req);
+    const gmailLock = checkDuplicateRegistrationLock(req, 'gmail');
+    const robloxLock = checkDuplicateRegistrationLock(req, 'roblox');
 
     const auth = getAuthUser(req);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -1120,8 +1355,12 @@ export function createApiApp(): express.Express {
         token: null,
         gmailOwnerConfigured,
         robloxOwnerConfigured,
-        registerBlocked: regLock.blocked,
-        registerBlockedReason: regLock.reason || null,
+        registerBlocked: gmailLock.blocked,
+        registerBlockedReason: gmailLock.reason || null,
+        gmailRegisterBlocked: gmailLock.blocked,
+        gmailRegisterBlockedReason: gmailLock.reason || null,
+        robloxRegisterBlocked: robloxLock.blocked,
+        robloxRegisterBlockedReason: robloxLock.reason || null,
       });
     }
 
@@ -1154,19 +1393,32 @@ export function createApiApp(): express.Express {
       profile,
       gmailOwnerConfigured,
       robloxOwnerConfigured,
-      registerBlocked: regLock.blocked,
-      registerBlockedReason: regLock.reason || null,
+      registerBlocked: gmailLock.blocked,
+      registerBlockedReason: gmailLock.reason || null,
+      gmailRegisterBlocked: gmailLock.blocked,
+      gmailRegisterBlockedReason: gmailLock.reason || null,
+      robloxRegisterBlocked: robloxLock.blocked,
+      robloxRegisterBlockedReason: robloxLock.reason || null,
     });
   });
 
   // 2. Register Check
   app.get('/api/auth/register/check', (req, res) => {
-    const regLock = checkDuplicateRegistrationLock(req);
+    const provider: 'gmail' | 'roblox' =
+      req.query.authType === 'roblox' ? 'roblox' : 'gmail';
+    const gmailLock = checkDuplicateRegistrationLock(req, 'gmail');
+    const robloxLock = checkDuplicateRegistrationLock(req, 'roblox');
+    const activeLock = provider === 'roblox' ? robloxLock : gmailLock;
     return res.json({
-      blocked: regLock.blocked,
-      reason: regLock.reason || null,
-      ip: regLock.ip,
-      subnet: regLock.subnet,
+      authType: provider,
+      blocked: activeLock.blocked,
+      reason: activeLock.reason || null,
+      gmailBlocked: gmailLock.blocked,
+      gmailBlockedReason: gmailLock.reason || null,
+      robloxBlocked: robloxLock.blocked,
+      robloxBlockedReason: robloxLock.reason || null,
+      ip: activeLock.ip,
+      subnet: activeLock.subnet,
     });
   });
 
@@ -1178,22 +1430,31 @@ export function createApiApp(): express.Express {
 
   app.post('/api/auth/captcha/verify', (req, res) => {
     const { challengeToken, angle } = req.body || {};
-    const record = typeof challengeToken === 'string' ? captchaStore.get(challengeToken) : null;
-    if (!record || Date.now() > record.expiresAt) {
+    const record =
+      typeof challengeToken === 'string'
+        ? verifyStatelessToken<{
+            kind: string;
+            jti: string;
+            exp: number;
+            step: 1 | 2;
+            shapeId: string;
+            targetAngle: number;
+            startAngle: number;
+          }>('captcha', challengeToken)
+        : null;
+    if (!record) {
       return res.status(400).json({ error: 'Thử thách xác minh đã hết hạn. Vui lòng thử lại.' });
     }
+    markJtiUsed(record.jti, record.exp);
     const normalized = ((Number(angle) % 360) + 360) % 360;
     if (normalized !== record.targetAngle) {
-      captchaStore.delete(challengeToken);
       return res.status(400).json({ error: 'Hướng ảnh bên phải chưa giống bên trái. Vui lòng thử lại.' });
     }
-    captchaStore.delete(challengeToken);
     if (record.step === 1) {
       const nextChallenge = createCaptchaStep(2, record.shapeId);
       return res.json({ ok: true, stepComplete: 1, nextChallenge });
     }
-    const humanToken = crypto.randomBytes(20).toString('hex');
-    humanTokenStore.set(humanToken, Date.now() + 10 * 60 * 1000);
+    const humanToken = signStatelessToken('human', {}, 10 * 60 * 1000);
     return res.json({ ok: true, humanToken });
   });
 
@@ -1212,79 +1473,109 @@ export function createApiApp(): express.Express {
     }
 
     const users = readJson<StoredUser[]>('users.json', []);
-    if (users.some((u) => u.identifier.toLowerCase() === cleanEmail)) {
+    if (users.some((u) => u.authType === 'gmail' && u.identifier.toLowerCase() === cleanEmail)) {
       return res.status(400).json({ error: 'Gmail này đã được đăng ký.' });
     }
 
     if (!isOwnerIdentifier(cleanEmail)) {
-      const regLock = checkDuplicateRegistrationLock(req);
+      const regLock = checkDuplicateRegistrationLock(req, 'gmail');
       if (regLock.blocked) {
         return res.status(403).json({ error: regLock.reason });
       }
     }
 
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const otpToken = crypto.randomBytes(16).toString('hex');
-    otpStore.set(`register:${otpToken}`, {
-      otp,
-      expiresAt: Date.now() + 5 * 60 * 1000,
-      data: { email: cleanEmail, password: String(password) },
-    });
+    const salt = crypto.randomBytes(16).toString('hex');
+    const passwordHash = hashPassword(String(password), salt);
+    const otpDigest = computeOtpDigest(otp, salt);
+    const otpToken = signStatelessToken(
+      'register-otp',
+      { email: cleanEmail, salt, passwordHash, otpDigest },
+      5 * 60 * 1000
+    );
 
-    await sendOtpEmail(
+    const mailRes = await sendOtpEmail(
       cleanEmail,
       'Mã OTP Xác Nhận Đăng Ký BATTLE ULTRA SEA',
       otp,
       'Bạn đang thực hiện đăng ký tài khoản Gmail tại BATTLE ULTRA SEA.'
     );
+    if (mailRes.configured && !mailRes.sent) {
+      return res.status(502).json({
+        error:
+          mailRes.error ||
+          'Không thể gửi mã OTP tới Gmail. Vui lòng kiểm tra lại cấu hình SMTP.',
+      });
+    }
+
     return res.json({
       ok: true,
       success: true,
       otpToken,
-      message: 'Đã gửi mã OTP xác thực đăng ký.',
+      emailSent: mailRes.sent,
+      smtpConfigured: mailRes.configured,
+      ...(mailRes.sent ? {} : { mockOtp: otp }),
+      message: mailRes.sent
+        ? 'Đã gửi mã OTP xác thực đăng ký tới Gmail của bạn.'
+        : 'Máy chủ chưa cấu hình SMTP gửi Gmail thực tế — sử dụng mã OTP xác nhận hiển thị bên dưới.',
     });
   });
 
   // 5. Register Verify OTP (Gmail)
   app.post('/api/auth/register/verify-otp', (req, res) => {
     const { email, otp, otpToken } = req.body || {};
-    const record = otpToken ? otpStore.get(`register:${otpToken}`) : null;
-    if (!record || Date.now() > record.expiresAt) {
+    const cleanOtp = String(otp || '').trim();
+    const record =
+      typeof otpToken === 'string'
+        ? verifyStatelessToken<{
+            kind: string;
+            jti: string;
+            exp: number;
+            email: string;
+            salt: string;
+            passwordHash: string;
+            otpDigest: string;
+          }>('register-otp', otpToken)
+        : null;
+    if (!record) {
       return res.status(400).json({ error: 'Mã OTP đã hết hạn hoặc không hợp lệ.' });
     }
-    if (record.otp !== String(otp || '').trim()) {
+    if (!verifyOtpDigest(cleanOtp, record.salt, record.otpDigest)) {
       return res.status(400).json({ error: 'Mã OTP không chính xác.' });
     }
-    const cleanEmail = String(email || record.data?.email || '').trim().toLowerCase();
-    if (!cleanEmail || cleanEmail !== record.data?.email) {
+    const cleanEmail = String(email || record.email || '').trim().toLowerCase();
+    if (!cleanEmail || cleanEmail !== record.email) {
       return res.status(400).json({ error: 'Email xác nhận không khớp.' });
     }
 
     const users = readJson<StoredUser[]>('users.json', []);
-    if (users.some((u) => u.identifier.toLowerCase() === cleanEmail)) {
+    if (users.some((u) => u.authType === 'gmail' && u.identifier.toLowerCase() === cleanEmail)) {
       return res.status(400).json({ error: 'Tài khoản này đã tồn tại trên hệ thống.' });
     }
 
     if (!isOwnerIdentifier(cleanEmail)) {
-      const regLock = checkDuplicateRegistrationLock(req);
+      const regLock = checkDuplicateRegistrationLock(req, 'gmail');
       if (regLock.blocked) {
         return res.status(403).json({ error: regLock.reason });
       }
     }
 
-    otpStore.delete(`register:${otpToken}`);
-    const salt = crypto.randomBytes(16).toString('hex');
-    const hash = hashPassword(record.data.password, salt);
+    markJtiUsed(record.jti, record.exp);
     const role: StoredUser['role'] =
       users.length === 0 || isOwnerIdentifier(cleanEmail) ? 'admin' : 'user';
+    const regIp = getClientIp(req);
+    const regSubnet = getSubnet(regIp);
 
     const newUser: StoredUser = {
       identifier: cleanEmail,
       authType: 'gmail',
-      salt,
-      hash,
+      salt: record.salt,
+      hash: record.passwordHash,
       role,
       banned: false,
+      registeredIp: regIp,
+      registeredSubnet: regSubnet,
+      lastLoginIp: regIp,
       createdAt: new Date().toISOString(),
     };
     users.push(newUser);
@@ -1306,7 +1597,7 @@ export function createApiApp(): express.Express {
       updatedAt: new Date().toISOString(),
     };
     writeJson('user-profiles.json', profiles);
-    recordRegistrationLock(req, cleanEmail);
+    recordRegistrationLock(req, cleanEmail, 'gmail');
 
     const accountProof = crypto.randomBytes(16).toString('hex');
     return res.json({ ok: true, success: true, accountProof });
@@ -1331,7 +1622,7 @@ export function createApiApp(): express.Express {
     }
 
     if (!isOwnerIdentifier(cleanId)) {
-      const regLock = checkDuplicateRegistrationLock(req);
+      const regLock = checkDuplicateRegistrationLock(req, provider);
       if (regLock.blocked) {
         return res.status(403).json({ error: regLock.reason });
       }
@@ -1342,6 +1633,8 @@ export function createApiApp(): express.Express {
     const role: StoredUser['role'] =
       users.length === 0 || isOwnerIdentifier(cleanId) ? 'admin' : 'user';
     const token = signSessionToken({ identifier: cleanId, authType: provider, iat: Date.now() });
+    const regIp = getClientIp(req);
+    const regSubnet = getSubnet(regIp);
 
     const newUser: StoredUser = {
       identifier: cleanId,
@@ -1351,6 +1644,9 @@ export function createApiApp(): express.Express {
       role,
       banned: false,
       sessionToken: token,
+      registeredIp: regIp,
+      registeredSubnet: regSubnet,
+      lastLoginIp: regIp,
       createdAt: new Date().toISOString(),
     };
     users.push(newUser);
@@ -1372,7 +1668,7 @@ export function createApiApp(): express.Express {
       updatedAt: new Date().toISOString(),
     };
     writeJson('user-profiles.json', profiles);
-    recordRegistrationLock(req, cleanId);
+    recordRegistrationLock(req, cleanId, provider);
 
     setSessionCookie(res, req, token);
     return res.json({
@@ -1407,6 +1703,8 @@ export function createApiApp(): express.Express {
     const salt = crypto.randomBytes(16).toString('hex');
     const hash = hashPassword(String(password), salt);
     const token = signSessionToken({ identifier: cleanId, authType: provider, iat: Date.now() });
+    const regIp = getClientIp(req);
+    const regSubnet = getSubnet(regIp);
 
     const ownerUser: StoredUser = {
       identifier: cleanId,
@@ -1416,6 +1714,9 @@ export function createApiApp(): express.Express {
       role: 'admin',
       banned: false,
       sessionToken: token,
+      registeredIp: regIp,
+      registeredSubnet: regSubnet,
+      lastLoginIp: regIp,
       createdAt: new Date().toISOString(),
     };
     users.push(ownerUser);
@@ -1482,7 +1783,14 @@ export function createApiApp(): express.Express {
       authType: user.authType,
       iat: Date.now(),
     });
+    const loginIp = getClientIp(req);
     user.sessionToken = token;
+    user.lastLoginIp = loginIp;
+    if (!user.registeredIp) {
+      const lockIp = findLockedIpForUser(user);
+      user.registeredIp = lockIp || loginIp;
+      user.registeredSubnet = getSubnet(user.registeredIp);
+    }
     writeJson('users.json', users);
 
     setSessionCookie(res, req, token);
@@ -1554,23 +1862,47 @@ export function createApiApp(): express.Express {
       return res.status(401).json({ error: 'Chưa đăng nhập.' });
     }
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const salt = crypto.randomBytes(16).toString('hex');
+    const otpDigest = computeOtpDigest(otp, salt);
+    const otpToken = signStatelessToken(
+      'delete-otp',
+      {
+        authType: auth.user.authType,
+        identifier: auth.user.identifier,
+        salt,
+        otpDigest,
+      },
+      5 * 60 * 1000
+    );
     otpStore.set(`delete:${auth.user.authType}:${auth.user.identifier}`, {
       otp,
       expiresAt: Date.now() + 5 * 60 * 1000,
     });
     let emailSent = false;
     if (auth.user.authType === 'gmail') {
-      emailSent = await sendOtpEmail(
+      const mailRes = await sendOtpEmail(
         auth.user.identifier,
         'Mã OTP Xóa Tài Khoản BATTLE ULTRA SEA',
         otp,
         'Bạn đang yêu cầu xóa vĩnh viễn tài khoản của mình.'
       );
+      if (mailRes.configured && !mailRes.sent) {
+        return res.status(502).json({
+          error:
+            mailRes.error ||
+            'Không thể gửi mã OTP xóa tài khoản qua SMTP. Vui lòng kiểm tra lại cấu hình.',
+        });
+      }
+      emailSent = mailRes.sent;
     }
     return res.json({
       ok: true,
       success: true,
-      message: 'Đã gửi mã OTP xóa tài khoản.',
+      otpToken,
+      emailSent,
+      message: emailSent
+        ? 'Đã gửi mã OTP xóa tài khoản tới Gmail.'
+        : 'Máy chủ chưa cấu hình SMTP — sử dụng mã OTP thử nghiệm hiển thị bên dưới.',
       ...(emailSent ? {} : { mockOtp: otp }),
     });
   });
@@ -1580,13 +1912,37 @@ export function createApiApp(): express.Express {
     if (!auth) {
       return res.status(401).json({ error: 'Chưa đăng nhập.' });
     }
-    const { otp } = req.body || {};
-    const key = `delete:${auth.user.authType}:${auth.user.identifier}`;
-    const record = otpStore.get(key);
-    if (!record || Date.now() > record.expiresAt || record.otp !== String(otp || '').trim()) {
-      return res.status(400).json({ error: 'Mã OTP không chính xác hoặc đã hết hạn.' });
+    const { otp, otpToken } = req.body || {};
+    const cleanOtp = String(otp || '').trim();
+    const statelessRecord =
+      typeof otpToken === 'string'
+        ? verifyStatelessToken<{
+            kind: string;
+            jti: string;
+            exp: number;
+            authType: string;
+            identifier: string;
+            salt: string;
+            otpDigest: string;
+          }>('delete-otp', otpToken)
+        : null;
+    if (statelessRecord) {
+      if (
+        statelessRecord.authType !== auth.user.authType ||
+        statelessRecord.identifier.toLowerCase() !== auth.user.identifier.toLowerCase() ||
+        !verifyOtpDigest(cleanOtp, statelessRecord.salt, statelessRecord.otpDigest)
+      ) {
+        return res.status(400).json({ error: 'Mã OTP không chính xác hoặc đã hết hạn.' });
+      }
+      markJtiUsed(statelessRecord.jti, statelessRecord.exp);
+    } else {
+      const key = `delete:${auth.user.authType}:${auth.user.identifier}`;
+      const record = otpStore.get(key);
+      if (!record || Date.now() > record.expiresAt || record.otp !== cleanOtp) {
+        return res.status(400).json({ error: 'Mã OTP không chính xác hoặc đã hết hạn.' });
+      }
+      otpStore.delete(key);
     }
-    otpStore.delete(key);
 
     let users = readJson<StoredUser[]>('users.json', []);
     users = users.filter(
@@ -1642,12 +1998,25 @@ export function createApiApp(): express.Express {
     });
   });
 
-  // 11. Change Password (with optional OTP)
+  // 11. Change Password (requires matching IP; same IP allowed for OTP & password change)
   app.post('/api/auth/change-password/request-otp', async (req, res) => {
     const auth = getAuthUser(req);
     if (!auth) return res.status(401).json({ error: 'Unauthorized' });
+    const users = readJson<StoredUser[]>('users.json', []);
+    const targetUser = users.find(
+      (u) =>
+        u.authType === auth.user.authType &&
+        u.identifier.toLowerCase() === auth.user.identifier.toLowerCase()
+    );
+    if (!targetUser) return res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+
+    const ipCheck = verifyChangePasswordIpMatch(req, targetUser, users);
+    if (!ipCheck.allowed) {
+      return res.status(403).json({ error: ipCheck.reason });
+    }
+
     const { currentPassword, newPassword, confirmNewPassword } = req.body || {};
-    if (!verifyPasswordHash(String(currentPassword || ''), auth.user.salt, auth.user.hash)) {
+    if (!verifyPasswordHash(String(currentPassword || ''), targetUser.salt, targetUser.hash)) {
       return res.status(400).json({ error: 'Mật khẩu hiện tại không đúng.' });
     }
     if (!newPassword || String(newPassword).length < 6) {
@@ -1658,39 +2027,53 @@ export function createApiApp(): express.Express {
     }
 
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const otpToken = crypto.randomBytes(16).toString('hex');
-    otpStore.set(`pw:${otpToken}`, {
-      otp,
-      expiresAt: Date.now() + 5 * 60 * 1000,
-      data: {
-        identifier: auth.user.identifier,
-        authType: auth.user.authType,
-        newPassword: String(newPassword),
+    const salt = crypto.randomBytes(16).toString('hex');
+    const newPasswordHash = hashPassword(String(newPassword), salt);
+    const otpDigest = computeOtpDigest(otp, salt);
+    const otpToken = signStatelessToken(
+      'pw-otp',
+      {
+        identifier: targetUser.identifier,
+        authType: targetUser.authType,
+        salt,
+        newPasswordHash,
+        otpDigest,
       },
-    });
-    if (auth.user.authType === 'gmail') {
-      await sendOtpEmail(
-        auth.user.identifier,
+      5 * 60 * 1000
+    );
+
+    let emailSent = false;
+    let smtpConfigured = false;
+    if (targetUser.authType === 'gmail') {
+      const mailRes = await sendOtpEmail(
+        targetUser.identifier,
         'Mã OTP Đổi Mật Khẩu BATTLE ULTRA SEA',
         otp,
         'Bạn đang yêu cầu đổi mật khẩu tài khoản.'
       );
+      smtpConfigured = mailRes.configured;
+      if (mailRes.configured && !mailRes.sent) {
+        return res.status(502).json({
+          error:
+            mailRes.error ||
+            'Không thể gửi mã OTP đổi mật khẩu tới Gmail. Vui lòng kiểm tra lại cấu hình SMTP.',
+        });
+      }
+      emailSent = mailRes.sent;
     }
-    return res.json({ ok: true, otpToken });
+
+    return res.json({
+      ok: true,
+      otpToken,
+      emailSent,
+      smtpConfigured,
+      ...(emailSent ? {} : { mockOtp: otp }),
+    });
   });
 
   app.post('/api/auth/change-password/verify-otp', (req, res) => {
     const auth = getAuthUser(req);
     if (!auth) return res.status(401).json({ error: 'Unauthorized' });
-    const { otp, otpToken } = req.body || {};
-    const record = otpToken ? otpStore.get(`pw:${otpToken}`) : null;
-    if (!record || Date.now() > record.expiresAt || record.otp !== String(otp || '').trim()) {
-      return res.status(400).json({ error: 'Mã OTP không chính xác hoặc đã hết hạn.' });
-    }
-    if (record.data?.identifier.toLowerCase() !== auth.user.identifier.toLowerCase()) {
-      return res.status(403).json({ error: 'Forbidden' });
-    }
-    otpStore.delete(`pw:${otpToken}`);
     const users = readJson<StoredUser[]>('users.json', []);
     const target = users.find(
       (u) =>
@@ -1698,9 +2081,43 @@ export function createApiApp(): express.Express {
         u.identifier.toLowerCase() === auth.user.identifier.toLowerCase()
     );
     if (!target) return res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
-    const salt = crypto.randomBytes(16).toString('hex');
-    target.salt = salt;
-    target.hash = hashPassword(record.data.newPassword, salt);
+
+    const ipCheck = verifyChangePasswordIpMatch(req, target, users);
+    if (!ipCheck.allowed) {
+      return res.status(403).json({ error: ipCheck.reason });
+    }
+
+    const { otp, otpToken } = req.body || {};
+    const cleanOtp = String(otp || '').trim();
+    const record =
+      typeof otpToken === 'string'
+        ? verifyStatelessToken<{
+            kind: string;
+            jti: string;
+            exp: number;
+            identifier: string;
+            authType: 'gmail' | 'roblox';
+            salt: string;
+            newPasswordHash: string;
+            otpDigest: string;
+          }>('pw-otp', otpToken)
+        : null;
+    if (!record) {
+      return res.status(400).json({ error: 'Mã OTP không chính xác hoặc đã hết hạn.' });
+    }
+    if (
+      record.identifier.toLowerCase() !== auth.user.identifier.toLowerCase() ||
+      record.authType !== auth.user.authType
+    ) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    if (!verifyOtpDigest(cleanOtp, record.salt, record.otpDigest)) {
+      return res.status(400).json({ error: 'Mã OTP không chính xác hoặc đã hết hạn.' });
+    }
+    markJtiUsed(record.jti, record.exp);
+
+    target.salt = record.salt;
+    target.hash = record.newPasswordHash;
     writeJson('users.json', users);
     return res.json({ ok: true });
   });
@@ -1708,13 +2125,6 @@ export function createApiApp(): express.Express {
   app.post('/api/auth/change-password', (req, res) => {
     const auth = getAuthUser(req);
     if (!auth) return res.status(401).json({ error: 'Unauthorized' });
-    const { currentPassword, newPassword, confirmNewPassword } = req.body || {};
-    if (!verifyPasswordHash(String(currentPassword || ''), auth.user.salt, auth.user.hash)) {
-      return res.status(400).json({ error: 'Mật khẩu hiện tại không đúng.' });
-    }
-    if (!newPassword || String(newPassword).length < 6 || newPassword !== confirmNewPassword) {
-      return res.status(400).json({ error: 'Mật khẩu mới không hợp lệ.' });
-    }
     const users = readJson<StoredUser[]>('users.json', []);
     const target = users.find(
       (u) =>
@@ -1722,6 +2132,19 @@ export function createApiApp(): express.Express {
         u.identifier.toLowerCase() === auth.user.identifier.toLowerCase()
     );
     if (!target) return res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+
+    const ipCheck = verifyChangePasswordIpMatch(req, target, users);
+    if (!ipCheck.allowed) {
+      return res.status(403).json({ error: ipCheck.reason });
+    }
+
+    const { currentPassword, newPassword, confirmNewPassword } = req.body || {};
+    if (!verifyPasswordHash(String(currentPassword || ''), target.salt, target.hash)) {
+      return res.status(400).json({ error: 'Mật khẩu hiện tại không đúng.' });
+    }
+    if (!newPassword || String(newPassword).length < 6 || newPassword !== confirmNewPassword) {
+      return res.status(400).json({ error: 'Mật khẩu mới không hợp lệ.' });
+    }
     const salt = crypto.randomBytes(16).toString('hex');
     target.salt = salt;
     target.hash = hashPassword(String(newPassword), salt);
@@ -2281,29 +2704,57 @@ export function createApiApp(): express.Express {
       return res.status(400).json({ error: 'Gmail xác nhận không khớp.' });
     }
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const otpToken = crypto.randomBytes(16).toString('hex');
-    otpStore.set(`support:${otpToken}`, {
-      otp,
-      expiresAt: Date.now() + 5 * 60 * 1000,
-      data: { email: cleanEmail },
-    });
-    await sendOtpEmail(
+    const salt = crypto.randomBytes(16).toString('hex');
+    const otpDigest = computeOtpDigest(otp, salt);
+    const otpToken = signStatelessToken(
+      'support-otp',
+      { email: cleanEmail, salt, otpDigest },
+      5 * 60 * 1000
+    );
+    const mailRes = await sendOtpEmail(
       cleanEmail,
       'Mã OTP Phiếu Hỗ Trợ BATTLE ULTRA SEA',
       otp,
       'Bạn đang gửi yêu cầu hỗ trợ tại BATTLE ULTRA SEA.'
     );
-    return res.json({ ok: true, otpToken });
+    if (mailRes.configured && !mailRes.sent) {
+      return res.status(502).json({
+        error:
+          mailRes.error ||
+          'Không thể gửi mã OTP hỗ trợ tới Gmail. Vui lòng kiểm tra lại cấu hình SMTP.',
+      });
+    }
+    return res.json({
+      ok: true,
+      otpToken,
+      emailSent: mailRes.sent,
+      smtpConfigured: mailRes.configured,
+      ...(mailRes.sent ? {} : { mockOtp: otp }),
+    });
   });
 
   app.post('/api/support/submit', (req, res) => {
-    const { otp, otpToken } = req.body || {};
+    const { otp, otpToken, senderEmail } = req.body || {};
     if (otpToken) {
-      const record = otpStore.get(`support:${otpToken}`);
-      if (!record || Date.now() > record.expiresAt || record.otp !== String(otp || '').trim()) {
+      const cleanOtp = String(otp || '').trim();
+      const record =
+        typeof otpToken === 'string'
+          ? verifyStatelessToken<{
+              kind: string;
+              jti: string;
+              exp: number;
+              email: string;
+              salt: string;
+              otpDigest: string;
+            }>('support-otp', otpToken)
+          : null;
+      if (!record || !verifyOtpDigest(cleanOtp, record.salt, record.otpDigest)) {
         return res.status(400).json({ error: 'Mã OTP không chính xác hoặc đã hết hạn.' });
       }
-      otpStore.delete(`support:${otpToken}`);
+      if (senderEmail && String(senderEmail).trim().toLowerCase() !== record.email) {
+        return res.status(400).json({ error: 'Gmail gửi phiếu không khớp với mã OTP.' });
+      }
+      markJtiUsed(record.jti, record.exp);
     }
     const state = readJson<any>('portal-state.json', {});
     const ticketNum = (state.support?.nextTicketNumber || 0) + 1;
@@ -3382,6 +3833,9 @@ export function createApiApp(): express.Express {
       existing.salt = salt;
       existing.hash = hash;
       delete existing.sessionToken;
+      delete existing.registeredIp;
+      delete existing.registeredSubnet;
+      delete existing.lastLoginIp;
     } else {
       created = true;
       users.push({
@@ -3481,6 +3935,78 @@ export function createApiApp(): express.Express {
   };
   app.put('/api/admin/users/linh-thach-lock', handleLinhThachLock);
   app.post('/api/admin/users/linh-thach-lock', handleLinhThachLock);
+
+  // 19b. Owner-only SMTP status & test delivery for Gmail OTP
+  app.get('/api/owner/smtp-status', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Chỉ Owner mới có quyền xem trạng thái SMTP.' });
+    }
+    const smtp = createSmtpTransporter();
+    if (!smtp) {
+      return res.json({
+        configured: false,
+        host: (process.env.SMTP_HOST || 'smtp.gmail.com').trim(),
+        port: Number(process.env.SMTP_PORT) || 465,
+        smtpUserMasked: null,
+      });
+    }
+    const atIdx = smtp.smtpUser.indexOf('@');
+    const masked =
+      atIdx > 2
+        ? `${smtp.smtpUser.slice(0, 2)}***${smtp.smtpUser.slice(atIdx)}`
+        : smtp.smtpUser;
+    return res.json({
+      configured: true,
+      host: smtp.host,
+      port: smtp.port,
+      smtpUserMasked: masked,
+    });
+  });
+
+  app.post('/api/owner/smtp-test', async (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Chỉ Owner mới có quyền kiểm tra gửi Gmail OTP.' });
+    }
+    const rawTarget = String(req.body?.recipientEmail || '').trim().toLowerCase();
+    const fallbackOwnerEmail =
+      auth.user.authType === 'gmail'
+        ? auth.user.identifier
+        : (process.env.ADMIN_EMAIL || 'battleultraseasupport@gmail.com').trim().toLowerCase();
+    const targetEmail = rawTarget || fallbackOwnerEmail;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+      return res.status(400).json({ error: 'Địa chỉ Gmail nhận thử nghiệm không hợp lệ.' });
+    }
+
+    const testOtp = Math.floor(100000 + Math.random() * 900000).toString();
+    const mailRes = await sendOtpEmail(
+      targetEmail,
+      'Kiểm Tra Gửi Gmail OTP BATTLE ULTRA SEA',
+      testOtp,
+      'Đây là email kiểm tra cấu hình gửi mã OTP từ hệ thống BATTLE ULTRA SEA.'
+    );
+    if (!mailRes.configured) {
+      return res.status(400).json({
+        ok: false,
+        configured: false,
+        error:
+          'Máy chủ chưa có biến môi trường SMTP_USER và SMTP_PASS (Mật khẩu ứng dụng Gmail 16 ký tự). Vui lòng thêm trong Secrets / Vercel Environment Variables rồi deploy lại.',
+      });
+    }
+    if (!mailRes.sent) {
+      return res.status(502).json({
+        ok: false,
+        configured: true,
+        error: mailRes.error || 'Gửi email thử nghiệm thất bại.',
+      });
+    }
+    return res.json({
+      ok: true,
+      configured: true,
+      message: `Đã gửi email OTP thử nghiệm tới ${targetEmail}. Hãy kiểm tra Hộp thư đến (hoặc Spam).`,
+    });
+  });
 
   // 20. Owner Full Website Data Backup & Restore
   app.get('/api/owner/backup', (req, res) => {

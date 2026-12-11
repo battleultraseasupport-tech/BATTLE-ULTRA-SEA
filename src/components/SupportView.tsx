@@ -50,7 +50,7 @@ interface SupportViewProps {
 export function SupportView({
   isAdmin,
   currentUser = null,
-  authToken: _authToken,
+  authToken,
   userEmail: _userEmail,
   userRobloxName,
   supportConfig,
@@ -58,11 +58,11 @@ export function SupportView({
   onSubmitSupport,
   onRefreshState,
 }: SupportViewProps) {
-  const isOwner =
-    isAdmin ||
+  const isStrictOwner =
     currentUser?.identifier?.toLowerCase() === 'battleultraseasupport@gmail.com' ||
     currentUser?.identifier?.toLowerCase() === 'battleultraseasupport' ||
     currentUser?.identifier?.toLowerCase() === 'hieuchoyyyyy';
+  const isOwner = isAdmin || isStrictOwner;
 
   const [logoError, setLogoError] = useState(false);
 
@@ -82,6 +82,8 @@ export function SupportView({
   const [otpStep, setOtpStep] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [otpToken, setOtpToken] = useState('');
+  const [otpMockCode, setOtpMockCode] = useState<string | null>(null);
+  const [otpEmailSent, setOtpEmailSent] = useState(true);
   const [otpSending, setOtpSending] = useState(false);
   const verifyingOtpRef = useRef(false);
   const otpInputRef = useRef<HTMLInputElement | null>(null);
@@ -116,6 +118,81 @@ export function SupportView({
   const [newCategoryInput, setNewCategoryInput] = useState('');
   const [draftCategories, setDraftCategories] = useState<string[]>(supportConfig.categories);
   const [savingCategories, setSavingCategories] = useState(false);
+
+  // Owner SMTP diagnostic & test send
+  const [smtpConfigured, setSmtpConfigured] = useState<boolean | null>(null);
+  const [smtpUserMasked, setSmtpUserMasked] = useState<string | null>(null);
+  const [smtpTesting, setSmtpTesting] = useState(false);
+  const [smtpTestNotice, setSmtpTestNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!isStrictOwner) return;
+    let active = true;
+    const headers: Record<string, string> = authToken
+      ? { Authorization: `Bearer ${authToken}` }
+      : {};
+    apiFetch('/api/owner/smtp-status', { headers })
+      .then((res) =>
+        res.ok ? readJsonSafe<{ configured?: boolean; smtpUserMasked?: string | null }>(res) : null
+      )
+      .then((data) => {
+        if (!active || !data) return;
+        setSmtpConfigured(Boolean(data.configured));
+        setSmtpUserMasked(data.smtpUserMasked || null);
+      })
+      .catch(() => {
+        // Ignore non-critical check error
+      });
+    return () => {
+      active = false;
+    };
+  }, [isStrictOwner, authToken]);
+
+  const handleTestSmtpEmail = async () => {
+    if (!isStrictOwner || smtpTesting) return;
+    setSmtpTesting(true);
+    setSmtpTestNotice(null);
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      };
+      const res = await apiFetch('/api/owner/smtp-test', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          recipientEmail: supportConfig.recipientEmail || 'battleultraseasupport@gmail.com',
+        }),
+      });
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        configured?: boolean;
+        message?: string;
+        error?: string;
+      }>(res);
+      if (typeof data.configured === 'boolean') {
+        setSmtpConfigured(data.configured);
+      }
+      if (!res.ok || !data.ok) {
+        setSmtpTestNotice({
+          ok: false,
+          text: data.error || 'Không thể gửi email OTP thử nghiệm.',
+        });
+        return;
+      }
+      setSmtpTestNotice({
+        ok: true,
+        text: data.message || 'Đã gửi email OTP thử nghiệm thành công.',
+      });
+    } catch (err) {
+      setSmtpTestNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Lỗi kiểm tra gửi Gmail OTP.',
+      });
+    } finally {
+      setSmtpTesting(false);
+    }
+  };
 
   useEffect(() => {
     if (!editingEmail) {
@@ -278,11 +355,19 @@ export function SupportView({
           ...(resendOtpToken ? { resendOtpToken } : {}),
         }),
       });
-      const data = await readJsonSafe<{ ok?: boolean; otpToken?: string; error?: string }>(res);
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        otpToken?: string;
+        emailSent?: boolean;
+        mockOtp?: string;
+        error?: string;
+      }>(res);
       if (!res.ok || !data.otpToken) {
         throw new Error(data.error || 'Không thể gửi mã OTP.');
       }
       setOtpToken(data.otpToken);
+      setOtpEmailSent(data.emailSent !== false);
+      setOtpMockCode(data.emailSent === false && data.mockOtp ? data.mockOtp : null);
       setOtpCode('');
       setOtpStep(true);
     } catch (err) {
@@ -594,6 +679,47 @@ export function SupportView({
               </div>
             </div>
           )}
+
+          {isStrictOwner && (
+            <div className="mt-4 border-t border-slate-700/60 pt-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="text-xs text-slate-300">
+                  <span className="font-semibold text-slate-200">Gửi OTP qua Gmail (SMTP): </span>
+                  {smtpConfigured === null ? (
+                    <span className="text-slate-400">Đang kiểm tra...</span>
+                  ) : smtpConfigured ? (
+                    <span className="font-semibold text-emerald-300">
+                      Đã cấu hình{smtpUserMasked ? ` (${smtpUserMasked})` : ''}
+                    </span>
+                  ) : (
+                    <span className="font-semibold text-amber-300">
+                      Chưa bật — cần thêm SMTP_USER &amp; SMTP_PASS trên máy chủ để gửi về hộp thư Gmail
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={smtpTesting}
+                  onClick={() => void handleTestSmtpEmail()}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  <Mail className="h-3.5 w-3.5" />
+                  <span>{smtpTesting ? 'Đang gửi thử...' : 'Gửi thử OTP về Gmail'}</span>
+                </button>
+              </div>
+              {smtpTestNotice && (
+                <div
+                  className={`rounded-xl border px-3 py-2 text-xs ${
+                    smtpTestNotice.ok
+                      ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-200'
+                      : 'border-amber-500/40 bg-amber-950/40 text-amber-200'
+                  }`}
+                >
+                  {smtpTestNotice.text}
+                </div>
+              )}
+            </div>
+          )}
         </section>
       )}
 
@@ -625,8 +751,16 @@ export function SupportView({
             </div>
 
             <p className="text-xs leading-relaxed text-slate-300">
-              Mã OTP 6 số đã được gửi tới Gmail{' '}
-              <strong className="font-mono text-white">{senderEmail.trim()}</strong> cho yêu cầu{' '}
+              {otpEmailSent ? (
+                <>
+                  Mã OTP 6 số đã được gửi tới Gmail{' '}
+                  <strong className="font-mono text-white">{senderEmail.trim()}</strong> cho yêu cầu{' '}
+                </>
+              ) : (
+                <>
+                  Máy chủ chưa cấu hình SMTP gửi Gmail — dùng mã OTP hiển thị bên dưới để xác nhận{' '}
+                </>
+              )}
               <strong className="text-amber-300">
                 {supportType === 'Không thể đăng nhập'
                   ? `Không thể đăng nhập · ${loginAccountType === 'gmail' ? 'Gmail' : 'Roblox'} (${loginAccountIdentifier.trim()}) · ${loginIssueType}`
@@ -634,6 +768,15 @@ export function SupportView({
               </strong>
               . Vui lòng nhập mã OTP bên dưới để hoàn tất gửi phiếu hỗ trợ.
             </p>
+
+            {!otpEmailSent && otpMockCode && (
+              <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 px-4 py-2.5 text-center">
+                <span className="text-xs text-amber-200">Mã OTP xác nhận của bạn: </span>
+                <span className="font-mono text-base font-bold tracking-widest text-amber-300">
+                  {otpMockCode}
+                </span>
+              </div>
+            )}
 
             <form
               onSubmit={(e) => {

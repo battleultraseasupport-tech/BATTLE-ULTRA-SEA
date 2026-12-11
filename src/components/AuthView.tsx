@@ -55,6 +55,8 @@ export function AuthView({
   const [otpEmail, setOtpEmail] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [otpToken, setOtpToken] = useState('');
+  const [otpMockCode, setOtpMockCode] = useState<string | null>(null);
+  const [otpEmailSent, setOtpEmailSent] = useState(true);
   const [registeredProof, setRegisteredProof] = useState('');
   const verifyingOtpRef = useRef(false);
   const otpInputRef = useRef<HTMLInputElement | null>(null);
@@ -79,9 +81,12 @@ export function AuthView({
     return clean === 'battleultraseasupport@gmail.com';
   })();
 
-  const refreshRegisterCheck = async (): Promise<{ blocked: boolean; reason: string | null }> => {
+  const refreshRegisterCheck = async (
+    providerOverride?: AuthProviderType
+  ): Promise<{ blocked: boolean; reason: string | null }> => {
+    const provider = providerOverride ?? activeProvider;
     try {
-      const res = await apiFetch('/api/auth/register/check');
+      const res = await apiFetch(`/api/auth/register/check?authType=${encodeURIComponent(provider)}`);
       const data = await readJsonSafe<{ blocked?: boolean; reason?: string | null }>(res);
       if (res.ok) {
         const blocked = Boolean(data?.blocked);
@@ -104,6 +109,10 @@ export function AuthView({
         robloxOwnerConfigured?: boolean;
         registerBlocked?: boolean;
         registerBlockedReason?: string;
+        gmailRegisterBlocked?: boolean;
+        gmailRegisterBlockedReason?: string;
+        robloxRegisterBlocked?: boolean;
+        robloxRegisterBlockedReason?: string;
         error?: string;
       }>(res);
       if (!res.ok) {
@@ -112,11 +121,15 @@ export function AuthView({
       setApiStatusError(null);
       setGmailOwnerConfigured(Boolean(data?.gmailOwnerConfigured));
       setRobloxOwnerConfigured(Boolean(data?.robloxOwnerConfigured));
-      setRegisterBlocked(Boolean(data?.registerBlocked));
+      const blockedForActive = isRoblox
+        ? Boolean(data?.robloxRegisterBlocked)
+        : Boolean(data?.gmailRegisterBlocked ?? data?.registerBlocked);
+      const reasonForActive = isRoblox
+        ? data?.robloxRegisterBlockedReason
+        : data?.gmailRegisterBlockedReason ?? data?.registerBlockedReason;
+      setRegisterBlocked(blockedForActive);
       setRegisterBlockedReason(
-        typeof data?.registerBlockedReason === 'string' && data.registerBlockedReason
-          ? data.registerBlockedReason
-          : null
+        typeof reasonForActive === 'string' && reasonForActive ? reasonForActive : null
       );
     } catch (err) {
       setGmailOwnerConfigured(true);
@@ -139,7 +152,7 @@ export function AuthView({
 
   useEffect(() => {
     if (mode === 'register') {
-      void refreshRegisterCheck();
+      void refreshRegisterCheck(activeProvider);
     }
   }, [mode, activeProvider]);
 
@@ -156,6 +169,8 @@ export function AuthView({
     setOtpCode('');
     setOtpEmail('');
     setOtpToken('');
+    setOtpMockCode(null);
+    setOtpEmailSent(true);
     setRegisteredProof('');
     setIdentifier('');
     setPassword('');
@@ -170,6 +185,8 @@ export function AuthView({
     setOtpStep(false);
     setOtpCode('');
     setOtpToken('');
+    setOtpMockCode(null);
+    setOtpEmailSent(true);
     setRegisteredProof('');
     setCaptchaOpen(false);
     setErrorMsg(null);
@@ -202,6 +219,8 @@ export function AuthView({
       const data = await readJsonSafe<{
         error?: string;
         otpToken?: string;
+        emailSent?: boolean;
+        mockOtp?: string;
         needsOwnerClaim?: boolean;
       }>(res);
       if (!res.ok) {
@@ -219,6 +238,8 @@ export function AuthView({
       }
       setOtpEmail(cleanEmail);
       setOtpToken(data.otpToken || '');
+      setOtpMockCode(data.mockOtp || null);
+      setOtpEmailSent(Boolean(data.emailSent));
       setOtpCode('');
       setOtpStep(true);
     } catch (err) {
@@ -244,11 +265,11 @@ export function AuthView({
     }
     if (!skipHumanCheck) {
       if (!isTypedOwnerIdentifier) {
-        const preCheck = await refreshRegisterCheck();
+        const preCheck = await refreshRegisterCheck('gmail');
         if (preCheck.blocked) {
           setErrorMsg(
             preCheck.reason ||
-              'Thiết bị hoặc IP mạng này đã đăng ký tài khoản trước đó. Không thể đăng ký nick thứ 2.'
+              'Thiết bị hoặc IP mạng này đã đăng ký 1 tài khoản Gmail trước đó. Mỗi IP và thiết bị chỉ tạo được 1 Gmail.'
           );
           return;
         }
@@ -290,6 +311,8 @@ export function AuthView({
       setOtpStep(false);
       setOtpCode('');
       setOtpToken('');
+      setOtpMockCode(null);
+      setOtpEmailSent(true);
       setRegisteredProof(data.accountProof || '');
       setMode('login');
       setIdentifier(otpEmail);
@@ -388,11 +411,11 @@ export function AuthView({
         return;
       }
       if (!isTypedOwnerIdentifier) {
-        const preCheck = await refreshRegisterCheck();
+        const preCheck = await refreshRegisterCheck('roblox');
         if (preCheck.blocked) {
           setErrorMsg(
             preCheck.reason ||
-              'Thiết bị hoặc IP mạng này đã đăng ký tài khoản trước đó. Không thể đăng ký nick thứ 2.'
+              'Thiết bị hoặc IP mạng này đã đăng ký 1 tài khoản Roblox trước đó. Mỗi IP và thiết bị chỉ tạo được 1 Roblox.'
           );
           return;
         }
@@ -549,15 +572,32 @@ export function AuthView({
               </h1>
             </div>
 
-            <p className="mb-4 text-xs leading-relaxed text-slate-300">
-              Mã OTP 6 số đã được gửi từ{' '}
-              <strong className="font-mono text-amber-300 break-all">
-                battleultraseasupport@gmail.com
-              </strong>{' '}
-              tới Gmail{' '}
-              <strong className="font-mono text-white break-all">{otpEmail}</strong>. Nhập mã bên dưới để
-              hoàn tất đăng ký và quay lại đăng nhập.
-            </p>
+            {otpEmailSent ? (
+              <p className="mb-4 text-xs leading-relaxed text-slate-300">
+                Mã OTP 6 số đã được gửi từ{' '}
+                <strong className="font-mono text-amber-300 break-all">
+                  battleultraseasupport@gmail.com
+                </strong>{' '}
+                tới Gmail{' '}
+                <strong className="font-mono text-white break-all">{otpEmail}</strong>. Nhập mã bên dưới để
+                hoàn tất đăng ký và quay lại đăng nhập.
+              </p>
+            ) : (
+              <div className="mb-4 space-y-2.5">
+                <p className="text-xs leading-relaxed text-slate-300">
+                  Máy chủ chưa cấu hình SMTP gửi Gmail thực tế cho{' '}
+                  <strong className="font-mono text-white break-all">{otpEmail}</strong>. Dùng mã OTP xác nhận bên dưới để hoàn tất đăng ký:
+                </p>
+                {otpMockCode && (
+                  <div className="rounded-xl border border-amber-400/50 bg-amber-950/40 px-3.5 py-2.5 text-center font-mono text-xs text-amber-200">
+                    Mã OTP xác nhận:{' '}
+                    <strong className="text-base tracking-widest text-amber-300 select-all">
+                      {otpMockCode}
+                    </strong>
+                  </div>
+                )}
+              </div>
+            )}
 
             {errorMsg && (
               <div className="mb-4 rounded-xl border border-red-500/50 bg-red-950/50 px-3.5 py-2.5 text-xs text-red-200">
@@ -600,6 +640,7 @@ export function AuthView({
                 disabled={loading}
                 onClick={() => {
                   setOtpStep(false);
+                  setOtpMockCode(null);
                   setErrorMsg(null);
                 }}
                 className="text-xs font-semibold text-slate-400 hover:text-white cursor-pointer disabled:opacity-50"
@@ -718,11 +759,13 @@ export function AuthView({
                 <div className="mb-4 rounded-xl border border-red-500/60 bg-red-950/60 px-3.5 py-3 text-xs text-red-100 space-y-2">
                   <div className="flex items-start gap-2 font-bold text-red-200">
                     <ShieldCheck className="mt-0.5 h-4 w-4 text-red-400 shrink-0" />
-                    <span>Đã Chặn Đăng Ký Nick Thứ 2 (Trùng IP / Thiết Bị / Mạng)</span>
+                    <span>
+                      Đã Chặn Tạo {isRoblox ? 'Roblox' : 'Gmail'} Thứ 2 (Trùng IP / Thiết Bị / Mạng)
+                    </span>
                   </div>
                   <p className="leading-relaxed text-red-100/90">
                     {registerBlockedReason ||
-                      'Thiết bị hoặc địa chỉ IP mạng này đã tạo một tài khoản trước đó. Không thể đăng ký tài khoản thứ 2.'}
+                      `Thiết bị hoặc địa chỉ IP mạng này đã tạo 1 tài khoản ${isRoblox ? 'Roblox' : 'Gmail'} trước đó. Không thể đăng ký tài khoản ${isRoblox ? 'Roblox' : 'Gmail'} thứ 2.`}
                   </p>
                   <button
                     type="button"
@@ -738,7 +781,7 @@ export function AuthView({
                   <ShieldCheck className="mt-0.5 h-4 w-4 text-cyan-400 shrink-0" />
                   <span>
                     Hệ thống chống trùng IP mạng &amp; thiết bị: Mỗi thiết bị và mỗi IP mạng chỉ được
-                    đăng ký tối đa 1 tài khoản (không thể tạo nick thứ 2).
+                    đăng ký tối đa 1 tài khoản Gmail và 1 tài khoản Roblox (không thể tạo nick thứ 2).
                   </span>
                 </div>
               )
