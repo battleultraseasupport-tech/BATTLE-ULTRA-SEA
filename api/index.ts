@@ -2152,25 +2152,81 @@ export function createApiApp(): express.Express {
     return res.json({ ok: true });
   });
 
-  // 12. Reset Password via Link
+  // 12. Reset Password via Link (stateless across serverless instances + single-use via credential signature)
+  function computeCredentialSignature(user: StoredUser): string {
+    return crypto
+      .createHash('sha256')
+      .update(`${user.salt}:${user.hash}`)
+      .digest('hex')
+      .slice(0, 16);
+  }
+
+  function resolveResetLinkRecord(token: string): {
+    identifier: string;
+    authType: 'gmail' | 'roblox';
+    expiresAt: string;
+    jti?: string;
+    exp?: number;
+    credSig?: string;
+    legacy?: boolean;
+  } | null {
+    if (!token) return null;
+    const stateless = verifyStatelessToken<{
+      kind: string;
+      jti: string;
+      exp: number;
+      identifier: string;
+      authType: 'gmail' | 'roblox';
+      credSig: string;
+    }>('reset-link', token);
+    if (stateless && stateless.identifier && stateless.authType) {
+      return {
+        identifier: stateless.identifier,
+        authType: stateless.authType,
+        expiresAt: new Date(stateless.exp).toISOString(),
+        jti: stateless.jti,
+        exp: stateless.exp,
+        credSig: stateless.credSig,
+      };
+    }
+    const legacyRecord = resetLinkStore.get(token);
+    if (legacyRecord && Date.now() <= Date.parse(legacyRecord.expiresAt)) {
+      return { ...legacyRecord, legacy: true };
+    }
+    return null;
+  }
+
   app.get('/api/auth/reset-password/verify', (req, res) => {
     const token = String(req.query.token || '').trim();
-    const record = resetLinkStore.get(token);
-    if (!record || Date.now() > Date.parse(record.expiresAt)) {
+    const record = resolveResetLinkRecord(token);
+    if (!record) {
       return res.status(400).json({ error: 'Đường dẫn đặt lại mật khẩu không hợp lệ hoặc đã hết hạn.' });
+    }
+    const users = readJson<StoredUser[]>('users.json', []);
+    const target = users.find(
+      (u) =>
+        u.authType === record.authType &&
+        u.identifier.toLowerCase() === record.identifier.toLowerCase()
+    );
+    if (!target) {
+      return res.status(400).json({ error: 'Đường dẫn đặt lại mật khẩu không hợp lệ hoặc tài khoản không tồn tại.' });
+    }
+    if (record.credSig && computeCredentialSignature(target) !== record.credSig) {
+      return res.status(400).json({ error: 'Đường dẫn đặt lại mật khẩu đã được sử dụng hoặc không còn hiệu lực.' });
     }
     return res.json({
       ok: true,
-      identifier: record.identifier,
-      authType: record.authType,
+      identifier: target.identifier,
+      authType: target.authType,
       expiresAt: record.expiresAt,
     });
   });
 
   app.post('/api/auth/reset-password/confirm', (req, res) => {
     const { token, newPassword, confirmPassword } = req.body || {};
-    const record = token ? resetLinkStore.get(String(token)) : null;
-    if (!record || Date.now() > Date.parse(record.expiresAt)) {
+    const cleanToken = String(token || '').trim();
+    const record = resolveResetLinkRecord(cleanToken);
+    if (!record) {
       return res.status(400).json({ error: 'Đường dẫn đã hết hạn hoặc không hợp lệ.' });
     }
     if (!newPassword || String(newPassword).length < 6 || newPassword !== confirmPassword) {
@@ -2183,11 +2239,20 @@ export function createApiApp(): express.Express {
         u.identifier.toLowerCase() === record.identifier.toLowerCase()
     );
     if (!target) return res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
+    if (record.credSig && computeCredentialSignature(target) !== record.credSig) {
+      return res.status(400).json({ error: 'Đường dẫn đặt lại mật khẩu đã được sử dụng hoặc không còn hiệu lực.' });
+    }
     const salt = crypto.randomBytes(16).toString('hex');
     target.salt = salt;
     target.hash = hashPassword(String(newPassword), salt);
+    delete target.sessionToken;
     writeJson('users.json', users);
-    resetLinkStore.delete(String(token));
+    if (record.jti && record.exp) {
+      markJtiUsed(record.jti, record.exp);
+    }
+    if (record.legacy) {
+      resetLinkStore.delete(cleanToken);
+    }
     return res.json({ ok: true });
   });
 
@@ -3712,7 +3777,7 @@ export function createApiApp(): express.Express {
     return res.json({ ok: true, matched, candidateHash });
   });
 
-  app.post('/api/admin/users/create-reset-link', (req, res) => {
+  app.post('/api/admin/users/create-reset-link', async (req, res) => {
     const auth = getAuthUser(req);
     if (!auth || !isAdminUser(auth.user)) {
       return res.status(403).json({ error: 'Forbidden' });
@@ -3724,21 +3789,70 @@ export function createApiApp(): express.Express {
       (u) => (!authType || u.authType === authType) && u.identifier.toLowerCase() === cleanId
     );
     if (!target) return res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
-    const token = crypto.randomBytes(24).toString('hex');
-    const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
-    resetLinkStore.set(token, {
-      identifier: target.identifier,
-      authType: target.authType,
-      expiresAt,
-    });
-    const baseUrl = `${req.protocol}://${req.get('host')}`;
+    const ttlMs = 24 * 60 * 60 * 1000;
+    const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+    const credSig = computeCredentialSignature(target);
+    const token = signStatelessToken(
+      'reset-link',
+      {
+        identifier: target.identifier,
+        authType: target.authType,
+        credSig,
+      },
+      ttlMs
+    );
+    const proto = isHttpsRequest(req) ? 'https' : req.protocol || 'http';
+    const host = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+    const baseUrl = `${proto}://${host}`;
     const resetUrl = `${baseUrl}/#/reset-password?token=${encodeURIComponent(token)}`;
+
+    const targetEmail = String(recipientEmail || target.identifier || '').trim().toLowerCase();
+    let emailDispatched = false;
+    let emailNote = 'Chưa cấu hình SMTP nên chỉ tạo link thủ công để bạn sao chép gửi cho người chơi.';
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+      const smtp = createSmtpTransporter();
+      if (smtp) {
+        try {
+          await smtp.transporter.sendMail({
+            from: smtp.from,
+            replyTo: smtp.smtpUser,
+            to: targetEmail,
+            subject: 'Liên Kết Đặt Lại Mật Khẩu BATTLE ULTRA SEA',
+            text: `Xin chào, liên kết đặt lại mật khẩu cho tài khoản ${target.identifier} của bạn:\n${resetUrl}\nLiên kết có hiệu lực trong 24 giờ.`,
+            html: `
+              <div style="font-family:Arial,sans-serif;background:#071222;color:#f1f5f9;padding:24px;border-radius:14px;max-width:500px;margin:0 auto;border:1px solid #f59e0b;">
+                <h3 style="margin:0 0 12px 0;color:#fbbf24;">BATTLE ULTRA SEA · Đặt Lại Mật Khẩu</h3>
+                <p style="margin:0 0 14px 0;font-size:14px;color:#cbd5e1;">
+                  Nhấn vào nút bên dưới để đặt lại mật khẩu mới cho tài khoản <strong>${escapeHtml(target.identifier)}</strong>:
+                </p>
+                <div style="text-align:center;margin:18px 0;">
+                  <a href="${escapeHtml(resetUrl)}" style="display:inline-block;background:#f59e0b;color:#071222;font-weight:bold;padding:12px 20px;border-radius:10px;text-decoration:none;">
+                    Đặt Lại Mật Khẩu Ngay
+                  </a>
+                </div>
+                <p style="margin:10px 0 0 0;font-size:12px;color:#94a3b8;word-break:break-all;">
+                  Hoặc mở đường dẫn: ${escapeHtml(resetUrl)}
+                </p>
+                <p style="margin:12px 0 0 0;font-size:12px;color:#94a3b8;">Liên kết có hiệu lực trong 24 giờ.</p>
+              </div>
+            `,
+          });
+          emailDispatched = true;
+          emailNote = `Đã gửi liên kết đặt lại mật khẩu tới ${targetEmail}.`;
+        } catch (err) {
+          console.error('Failed to send reset link email:', err);
+          emailNote = 'Không thể gửi email tự động qua SMTP — bạn vẫn có thể sao chép liên kết bên dưới gửi trực tiếp.';
+        }
+      }
+    }
+
     return res.json({
       ok: true,
       resetUrl,
-      recipientEmail: recipientEmail || target.identifier,
+      recipientEmail: targetEmail,
       expiresAt,
-      emailDispatched: false,
+      emailDispatched,
+      emailNote,
     });
   });
 
