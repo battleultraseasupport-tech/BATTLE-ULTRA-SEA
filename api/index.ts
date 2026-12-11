@@ -2384,6 +2384,31 @@ export function createApiApp(): express.Express {
     });
   });
 
+  // VietQR Authentication & Token Endpoint (compatible with Vercel & server-side secrets)
+  const handleVietQrAuth: express.RequestHandler = async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    const clientId = (process.env.VIETQR_CLIENT_ID || '').trim();
+    const apiKey = (process.env.VIETQR_API_KEY || '').trim();
+    const token = (process.env.VIETQR_TOKEN || '').trim();
+
+    return res.json({
+      ok: true,
+      service: 'Battle Ultra Sea VietQR Gateway',
+      version: 'v1.0',
+      authenticated: Boolean(apiKey || token || clientId),
+      clientIdConfigured: Boolean(clientId),
+      apiKeyConfigured: Boolean(apiKey),
+      tokenProvided: Boolean(token),
+      token: token || (apiKey ? `ApiKey ${apiKey.slice(0, 6)}...` : null),
+      timestamp: new Date().toISOString(),
+    });
+  };
+
+  app.get('/vqr', handleVietQrAuth);
+  app.post('/vqr', handleVietQrAuth);
+  app.get('/api/vqr', handleVietQrAuth);
+  app.post('/api/vqr', handleVietQrAuth);
+
   function evaluateCardUsability(
     cardType: string,
     serial: string,

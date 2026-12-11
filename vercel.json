@@ -13,7 +13,11 @@
       "destination": "/api/index"
     },
     {
-      "source": "/((?!api/|assets/|src/).*)",
+      "source": "/vqr",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/((?!api/|assets/|src/|vqr).*)",
       "destination": "/index.html"
     }
   ]
