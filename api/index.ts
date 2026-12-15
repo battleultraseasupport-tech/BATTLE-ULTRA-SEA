@@ -926,7 +926,7 @@ async function generateGeminiContentWithRetry(
   ai: GoogleGenAI,
   params: { contents: any; config?: any }
 ) {
-  const candidateModels = ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-4-neon'];
+  const candidateModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
   let lastError: any = null;
   for (let i = 0; i < candidateModels.length; i++) {
     try {
@@ -2579,9 +2579,13 @@ export function createApiApp(): express.Express {
     return null;
   }
 
-  app.get('/api/auth/reset-password/verify', (req, res) => {
+  app.get('/api/auth/reset-password/verify', async (req, res) => {
     const token = String(req.query.token || '').trim();
-    const record = resolveResetLinkRecord(token);
+    let record = resolveResetLinkRecord(token);
+    if (!record && token && getRemoteKvConfig()) {
+      await ensureRemoteKvHydrated(true);
+      record = resolveResetLinkRecord(token);
+    }
     if (!record) {
       return res.status(400).json({ error: 'Đường dẫn đặt lại mật khẩu không hợp lệ hoặc đã hết hạn.' });
     }
@@ -2605,10 +2609,14 @@ export function createApiApp(): express.Express {
     });
   });
 
-  app.post('/api/auth/reset-password/confirm', (req, res) => {
+  app.post('/api/auth/reset-password/confirm', async (req, res) => {
     const { token, newPassword, confirmPassword } = req.body || {};
     const cleanToken = String(token || '').trim();
-    const record = resolveResetLinkRecord(cleanToken);
+    let record = resolveResetLinkRecord(cleanToken);
+    if (!record && cleanToken && getRemoteKvConfig()) {
+      await ensureRemoteKvHydrated(true);
+      record = resolveResetLinkRecord(cleanToken);
+    }
     if (!record) {
       return res.status(400).json({ error: 'Đường dẫn đã hết hạn hoặc không hợp lệ.' });
     }
@@ -3390,6 +3398,55 @@ ${contextSummary}`;
       });
     } catch (err: any) {
       console.error('Gemini AI support chat error:', err);
+      if (isTransientGeminiError(err)) {
+        const emailMatch = cleanMessage.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+        const inferredGmail = emailMatch ? emailMatch[0].toLowerCase() : '';
+        const inferredIssue: 'Quên mật khẩu' | 'Tài khoản bị hack' | '' =
+          cleanIssue ||
+          (/hack|chiếm|mất\s*nick|đổi\s*mật\s*khẩu/i.test(cleanMessage)
+            ? 'Tài khoản bị hack'
+            : /quên|quen|không\s*nhớ|login|đăng\s*nhập/i.test(cleanMessage)
+            ? 'Quên mật khẩu'
+            : '');
+        const inferredType: 'gmail' | 'roblox' | '' =
+          cleanType ||
+          (inferredGmail ? 'gmail' : /roblox/i.test(cleanMessage) ? 'roblox' : '');
+        const inferredId = cleanId || inferredGmail;
+
+        const matchedFallback = inferredId
+          ? users.find((u) => {
+              if (inferredType && u.authType !== inferredType) return false;
+              return u.identifier.toLowerCase() === inferredId.toLowerCase();
+            })
+          : null;
+
+        let fallbackReply: string;
+        let readyForOtp = false;
+        if (matchedFallback?.banned) {
+          fallbackReply =
+            'Tài khoản này hiện đang bị khóa nên không thể khôi phục tự động. Vui lòng liên hệ trực tiếp Owner trên Discord để được kiểm tra.';
+        } else if (inferredId && !matchedFallback) {
+          fallbackReply = `Mình chưa tìm thấy tài khoản "${inferredId}" trên hệ thống. Bạn hãy kiểm tra lại đúng tên đăng nhập / Gmail bị mất và gửi lại nhé.`;
+        } else if (matchedFallback) {
+          readyForOtp = true;
+          fallbackReply = `Mình đã ghi nhận yêu cầu ${inferredIssue || 'hỗ trợ khôi phục'} cho tài khoản ${matchedFallback.identifier}. Bạn hãy nhấn "Gửi Mã OTP Xác Thực" ngay bên dưới để xác thực đúng Gmail và kiểm tra hoàn tất nhé!`;
+        } else {
+          readyForOtp = Boolean(inferredIssue && inferredType);
+          fallbackReply =
+            'Mình đã tiếp nhận yêu cầu hỗ trợ khôi phục tài khoản của bạn. Vui lòng chọn đúng Loại tài khoản (Gmail hoặc Roblox), nhập tên tài khoản bị mất và địa chỉ Gmail rồi nhấn "Gửi Mã OTP Xác Thực" ngay bên dưới để mình kiểm tra nhé!';
+        }
+
+        return res.json({
+          ok: true,
+          reply: fallbackReply,
+          readyForOtp,
+          extractedAccountType: inferredType,
+          extractedAccountIdentifier: inferredId,
+          extractedGmail: inferredGmail,
+          extractedIssueType: inferredIssue,
+          accountFound: Boolean(matchedFallback && !matchedFallback.banned),
+        });
+      }
       const formatted = formatGeminiApiError(err);
       return res.status(formatted.status).json({ error: formatted.message });
     }
