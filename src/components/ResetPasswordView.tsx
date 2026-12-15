@@ -233,7 +233,7 @@ export function ResetPasswordView({ onBackToLogin }: ResetPasswordViewProps) {
                 </div>
                 {targetAccount.expiresAt && (
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-slate-400">Liên kết hết hạn sau 1 ngày:</span>
+                    <span className="text-slate-400">Liên kết hết hạn sau 15 phút:</span>
                     <span className="text-amber-300 font-semibold">
                       {new Date(targetAccount.expiresAt).toLocaleString('vi-VN')}
                     </span>

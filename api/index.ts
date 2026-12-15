@@ -963,7 +963,7 @@ function issueResetPasswordLink(user: StoredUser, baseUrl: string): {
   resetUrl: string;
   expiresAt: string;
 } {
-  const ttlMs = 24 * 60 * 60 * 1000;
+  const ttlMs = 15 * 60 * 1000;
   const expiresAt = new Date(Date.now() + ttlMs).toISOString();
   const credSig = computeCredentialSignature(user);
   const token = signStatelessToken(
@@ -1032,7 +1032,7 @@ async function sendResetPasswordLinkEmail(
       replyTo: smtp.smtpUser,
       to: cleanRecipient,
       subject: 'Liên Kết Đặt Lại Mật Khẩu BATTLE ULTRA SEA',
-      text: `Xin chào,\n${safeIntro}\nTài khoản: ${targetIdentifier}\nĐường dẫn đặt lại mật khẩu:\n${resetUrl}\nLiên kết có hiệu lực trong 24 giờ.`,
+      text: `Xin chào,\n${safeIntro}\nTài khoản: ${targetIdentifier}\nĐường dẫn đặt lại mật khẩu:\n${resetUrl}\nLiên kết có hiệu lực trong 15 phút.`,
       html: `
         <div style="font-family:Arial,sans-serif;background:#071222;color:#f1f5f9;padding:24px;border-radius:14px;max-width:500px;margin:0 auto;border:1px solid #f59e0b;">
           <h3 style="margin:0 0 12px 0;color:#fbbf24;">BATTLE ULTRA SEA · Khôi Phục &amp; Đặt Lại Mật Khẩu</h3>
@@ -1050,7 +1050,7 @@ async function sendResetPasswordLinkEmail(
           <p style="margin:10px 0 0 0;font-size:12px;color:#94a3b8;word-break:break-all;">
             Hoặc mở đường dẫn: ${escapeHtml(resetUrl)}
           </p>
-          <p style="margin:12px 0 0 0;font-size:12px;color:#94a3b8;">Liên kết có hiệu lực trong 24 giờ.</p>
+          <p style="margin:12px 0 0 0;font-size:12px;color:#94a3b8;">Liên kết có hiệu lực trong 15 phút.</p>
         </div>
       `,
     });

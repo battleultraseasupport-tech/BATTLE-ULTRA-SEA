@@ -1595,7 +1595,7 @@ export function MembersView({
 
                         {generatedResetLink.expiresAt && (
                           <p className="text-[11px] text-amber-200/90">
-                            Liên kết hết hạn sau 1 ngày (24 giờ):{' '}
+                            Liên kết hết hạn sau 15 phút:{' '}
                             <span className="text-white font-semibold">
                               {new Date(generatedResetLink.expiresAt).toLocaleString('vi-VN')}
                             </span>
