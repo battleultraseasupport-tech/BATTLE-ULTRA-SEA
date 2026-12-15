@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
 import nodemailer from 'nodemailer';
+import { GoogleGenAI, Type } from '@google/genai';
 
 const SEED_DATA_DIR = path.resolve(process.cwd(), 'data');
 const TMP_DATA_DIR = path.resolve(os.tmpdir(), 'battle-ultra-sea-data');
@@ -19,6 +20,9 @@ const KV_KEY_PREFIX = 'bus_db_v1:';
 const SESSION_SECRET_FILENAME = '.session-secret';
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+const FORTY_EIGHT_HOURS_MS = 48 * 60 * 60 * 1000;
+const AI_FINAL_RESET_MESSAGE =
+  'CHÚNG TÔI SẼ GỬI 1 ĐƯỜNG LINK VÀO GMAIL BẠN TRONG VÒNG 48H';
 const CAPTCHA_SHAPES = ['ship', 'anchor', 'sword', 'key'] as const;
 const CAPTCHA_ANGLES = [0, 45, 90, 135, 180, 225, 270, 315] as const;
 
@@ -182,6 +186,23 @@ interface VerificationRecord {
   grantedBy: string;
 }
 
+interface ScheduledResetRecord {
+  id: string;
+  targetIdentifier: string;
+  targetAuthType: 'gmail' | 'roblox';
+  verifiedGmail: string;
+  issueType: 'Quên mật khẩu' | 'Tài khoản bị hack';
+  baseUrl: string;
+  requestedAt: string;
+  sendAt: string;
+  status: 'pending' | 'sent' | 'failed';
+  sentAt: string | null;
+  expiresAt?: string | null;
+  attempts: number;
+  nextRetryAt?: string | null;
+  lastError?: string | null;
+}
+
 function isOwnerIdentifier(identifier?: string | null): boolean {
   if (!identifier) return false;
   return OWNER_IDENTIFIERS.has(identifier.trim().toLowerCase());
@@ -209,6 +230,7 @@ const DEFAULT_DATA_FILES: Record<string, string> = {
   'verifications.json': '{}',
   'notify-preferences.json': '{}',
   'reset-links.json': '{}',
+  'scheduled-reset-links.json': '[]',
   'portal-state.json': JSON.stringify(
     {
       announcement: {
@@ -765,8 +787,9 @@ async function processPendingVerifications(): Promise<void> {
     return processingVerificationsPromise;
   }
 
-  processingVerificationsPromise = (async () => {
+  const runPromise = (async () => {
     try {
+      await Promise.resolve();
       const verifications = readJson<Record<string, VerificationRecord>>('verifications.json', {});
       const profiles = readJson<Record<string, any>>('user-profiles.json', {});
       const nowMs = Date.now();
@@ -836,13 +859,329 @@ async function processPendingVerifications(): Promise<void> {
     }
   })();
 
-  return processingVerificationsPromise;
+  processingVerificationsPromise = runPromise;
+  return runPromise;
 }
 
-// Background scheduler checking 30-day verifications every 60 seconds (skip on serverless)
+// Background scheduler checking 30-day verifications & 48-hour auto reset links every 60 seconds (skip on serverless)
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+function isTransientGeminiError(err: any): boolean {
+  const status = Number(err?.status || 0);
+  const msg = String(err?.message || '');
+  return (
+    status === 503 ||
+    status === 429 ||
+    status === 500 ||
+    /"code":\s*(503|429|500)/i.test(msg) ||
+    /UNAVAILABLE|high demand|RESOURCE_EXHAUSTED|try again later/i.test(msg)
+  );
+}
+
+function formatGeminiApiError(err: any): { status: number; message: string } {
+  const rawMsg = String(err?.message || '');
+  let parsedStatus = typeof err?.status === 'number' && err.status >= 400 ? err.status : 502;
+  let innerMsg = rawMsg;
+  if (rawMsg.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawMsg);
+      if (typeof parsed?.error?.code === 'number') {
+        parsedStatus = parsed.error.code;
+      }
+      if (typeof parsed?.error?.message === 'string') {
+        innerMsg = parsed.error.message;
+      }
+    } catch {
+      // Keep rawMsg
+    }
+  }
+  if (parsedStatus === 503 || /UNAVAILABLE|high demand/i.test(innerMsg)) {
+    return {
+      status: 503,
+      message: 'Trợ Lý AI đang quá tải tạm thời. Vui lòng bấm thử lại sau vài giây.',
+    };
+  }
+  if (parsedStatus === 429 || /RESOURCE_EXHAUSTED|quota/i.test(innerMsg)) {
+    return {
+      status: 429,
+      message: 'Trợ Lý AI đang đạt giới hạn lượt gọi tạm thời. Vui lòng thử lại sau ít phút.',
+    };
+  }
+  return {
+    status: parsedStatus,
+    message: innerMsg || 'Không thể kết nối Trợ Lý AI Gemini. Vui lòng kiểm tra GEMINI_API_KEY.',
+  };
+}
+
+async function generateGeminiContentWithRetry(
+  ai: GoogleGenAI,
+  params: { contents: any; config?: any }
+) {
+  const candidateModels = ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-4-neon'];
+  let lastError: any = null;
+  for (let i = 0; i < candidateModels.length; i++) {
+    try {
+      return await ai.models.generateContent({
+        model: candidateModels[i],
+        contents: params.contents,
+        ...(params.config ? { config: params.config } : {}),
+      });
+    } catch (err: any) {
+      lastError = err;
+      if (!isTransientGeminiError(err) || i === candidateModels.length - 1) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 650 * (i + 1)));
+    }
+  }
+  throw lastError;
+}
+
+function computeCredentialSignature(user: StoredUser): string {
+  return crypto
+    .createHash('sha256')
+    .update(`${user.salt}:${user.hash}`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+function hashResetToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function issueResetPasswordLink(user: StoredUser, baseUrl: string): {
+  token: string;
+  resetUrl: string;
+  expiresAt: string;
+} {
+  const ttlMs = 24 * 60 * 60 * 1000;
+  const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+  const credSig = computeCredentialSignature(user);
+  const token = signStatelessToken(
+    'reset-link',
+    {
+      identifier: user.identifier,
+      authType: user.authType,
+      credSig,
+    },
+    ttlMs
+  );
+  const storedLinks = readJson<
+    Record<
+      string,
+      {
+        identifier: string;
+        authType: 'gmail' | 'roblox';
+        credSig: string;
+        expiresAt: string;
+      }
+    >
+  >('reset-links.json', {});
+  const nowMs = Date.now();
+  for (const [k, v] of Object.entries(storedLinks)) {
+    if (!v || !v.expiresAt || nowMs > Date.parse(v.expiresAt)) {
+      delete storedLinks[k];
+    }
+  }
+  storedLinks[hashResetToken(token)] = {
+    identifier: user.identifier,
+    authType: user.authType,
+    credSig,
+    expiresAt,
+  };
+  writeJson('reset-links.json', storedLinks);
+
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const resetUrl = `${cleanBase}/#/reset-password?token=${encodeURIComponent(token)}`;
+  return { token, resetUrl, expiresAt };
+}
+
+async function sendResetPasswordLinkEmail(
+  recipientEmail: string,
+  targetIdentifier: string,
+  resetUrl: string,
+  introText?: string
+): Promise<{ sent: boolean; configured: boolean; error?: string }> {
+  const cleanRecipient = recipientEmail.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanRecipient)) {
+    return { sent: false, configured: false, error: 'Địa chỉ Gmail nhận liên kết không hợp lệ.' };
+  }
+  const smtp = createSmtpTransporter();
+  if (!smtp) {
+    return {
+      sent: false,
+      configured: false,
+      error: 'Chưa cấu hình SMTP_USER / SMTP_PASS trên máy chủ.',
+    };
+  }
+  const safeIntro =
+    introText ||
+    `Nhấn vào nút bên dưới để đặt lại mật khẩu mới cho tài khoản ${targetIdentifier}:`;
+  try {
+    await smtp.transporter.sendMail({
+      from: smtp.from,
+      replyTo: smtp.smtpUser,
+      to: cleanRecipient,
+      subject: 'Liên Kết Đặt Lại Mật Khẩu BATTLE ULTRA SEA',
+      text: `Xin chào,\n${safeIntro}\nTài khoản: ${targetIdentifier}\nĐường dẫn đặt lại mật khẩu:\n${resetUrl}\nLiên kết có hiệu lực trong 24 giờ.`,
+      html: `
+        <div style="font-family:Arial,sans-serif;background:#071222;color:#f1f5f9;padding:24px;border-radius:14px;max-width:500px;margin:0 auto;border:1px solid #f59e0b;">
+          <h3 style="margin:0 0 12px 0;color:#fbbf24;">BATTLE ULTRA SEA · Khôi Phục &amp; Đặt Lại Mật Khẩu</h3>
+          <p style="margin:0 0 12px 0;font-size:14px;color:#cbd5e1;line-height:1.5;">
+            ${escapeHtml(safeIntro)}
+          </p>
+          <p style="margin:0 0 14px 0;font-size:13px;color:#94a3b8;">
+            Tài khoản bị mất: <strong style="color:#ffffff;">${escapeHtml(targetIdentifier)}</strong>
+          </p>
+          <div style="text-align:center;margin:18px 0;">
+            <a href="${escapeHtml(resetUrl)}" style="display:inline-block;background:#f59e0b;color:#071222;font-weight:bold;padding:12px 20px;border-radius:10px;text-decoration:none;">
+              Đặt Lại Mật Khẩu Ngay
+            </a>
+          </div>
+          <p style="margin:10px 0 0 0;font-size:12px;color:#94a3b8;word-break:break-all;">
+            Hoặc mở đường dẫn: ${escapeHtml(resetUrl)}
+          </p>
+          <p style="margin:12px 0 0 0;font-size:12px;color:#94a3b8;">Liên kết có hiệu lực trong 24 giờ.</p>
+        </div>
+      `,
+    });
+    return { sent: true, configured: true };
+  } catch (err: any) {
+    console.error('Failed to send reset link email:', err);
+    return {
+      sent: false,
+      configured: true,
+      error: err?.message || 'Không thể gửi email đặt lại mật khẩu qua SMTP.',
+    };
+  }
+}
+
+let processingScheduledResetsPromise: Promise<{
+  checked: number;
+  processed: number;
+  pending: number;
+  failed: number;
+}> | null = null;
+
+async function processScheduledResetLinks(): Promise<{
+  checked: number;
+  processed: number;
+  pending: number;
+  failed: number;
+}> {
+  if (processingScheduledResetsPromise) {
+    return processingScheduledResetsPromise;
+  }
+
+  const runPromise = (async () => {
+    let processed = 0;
+    try {
+      await Promise.resolve();
+      const jobs = readJson<ScheduledResetRecord[]>('scheduled-reset-links.json', []);
+      if (jobs.length === 0) {
+        return { checked: 0, processed: 0, pending: 0, failed: 0 };
+      }
+
+      const users = readJson<StoredUser[]>('users.json', []);
+      const nowMs = Date.now();
+      let changed = false;
+
+      for (const job of jobs) {
+        if (!job) continue;
+        const sendMs = Date.parse(job.sendAt);
+        if (!Number.isFinite(sendMs) || nowMs < sendMs) continue;
+
+        const shouldAttempt =
+          job.status === 'pending' ||
+          (job.status === 'failed' &&
+            (job.attempts || 0) < 6 &&
+            (!job.nextRetryAt || nowMs >= Date.parse(job.nextRetryAt)));
+        if (!shouldAttempt) continue;
+
+        try {
+          const targetUser = users.find(
+            (u) =>
+              u.authType === job.targetAuthType &&
+              u.identifier.toLowerCase() === job.targetIdentifier.toLowerCase()
+          );
+          if (!targetUser || targetUser.banned) {
+            job.status = 'failed';
+            job.attempts = (job.attempts || 0) + 1;
+            job.nextRetryAt = null;
+            job.lastError = !targetUser
+              ? 'Tài khoản không còn tồn tại trên hệ thống.'
+              : 'Tài khoản đang bị khóa nên không thể gửi liên kết khôi phục.';
+            changed = true;
+            continue;
+          }
+
+          const fallbackAppUrl = (process.env.APP_URL || 'http://localhost:3000').trim();
+          const effectiveBaseUrl =
+            job.baseUrl && /^https?:\/\//i.test(job.baseUrl) ? job.baseUrl : fallbackAppUrl;
+          const { resetUrl, expiresAt } = issueResetPasswordLink(targetUser, effectiveBaseUrl);
+          const mailRes = await sendResetPasswordLinkEmail(
+            job.verifiedGmail,
+            targetUser.identifier,
+            resetUrl,
+            'Đã đủ 48 giờ xác minh sau khi bạn xác thực mã OTP. Hệ thống tự động gửi liên kết khôi phục mật khẩu cho tài khoản bị mất của bạn:'
+          );
+
+          job.attempts = (job.attempts || 0) + 1;
+          if (mailRes.sent) {
+            job.status = 'sent';
+            job.sentAt = new Date().toISOString();
+            job.expiresAt = expiresAt;
+            job.nextRetryAt = null;
+            job.lastError = null;
+            processed++;
+          } else {
+            job.status = 'failed';
+            job.nextRetryAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+            job.lastError =
+              mailRes.error || 'Không thể gửi email đặt lại mật khẩu tự động.';
+          }
+          changed = true;
+        } catch (jobErr: any) {
+          console.error('Error processing individual scheduled reset job:', job?.id, jobErr);
+          job.status = 'failed';
+          job.attempts = (job.attempts || 0) + 1;
+          job.nextRetryAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+          job.lastError = jobErr?.message || 'Lỗi nội bộ khi xử lý liên kết khôi phục 48H.';
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        writeJson('scheduled-reset-links.json', jobs);
+      }
+      const remainingPending = jobs.filter((j) => j.status === 'pending').length;
+      const failed = jobs.filter((j) => j.status === 'failed').length;
+      return { checked: jobs.length, processed, pending: remainingPending, failed };
+    } catch (err) {
+      console.error('Error processing scheduled reset links:', err);
+      return { checked: -1, processed, pending: 0, failed: 0 };
+    } finally {
+      processingScheduledResetsPromise = null;
+    }
+  })();
+
+  processingScheduledResetsPromise = runPromise;
+  return runPromise;
+}
+
 if (!process.env.VERCEL) {
   const verificationInterval = setInterval(() => {
     void processPendingVerifications();
+    void processScheduledResetLinks();
   }, 60_000);
   if (typeof verificationInterval.unref === 'function') {
     verificationInterval.unref();
@@ -1334,9 +1673,33 @@ export function createApiApp(): express.Express {
     return { allowed: true, currentIp, expectedIp };
   }
 
+  function resolveBaseUrlFromRequest(req: express.Request): string {
+    const rawOrigin = String(req.headers.origin || '').trim();
+    if (rawOrigin) {
+      try {
+        const parsedOrigin = new URL(rawOrigin);
+        if (parsedOrigin.protocol === 'http:' || parsedOrigin.protocol === 'https:') {
+          return parsedOrigin.origin;
+        }
+      } catch {
+        // Fallback to forwarded host
+      }
+    }
+    const proto = isHttpsRequest(req) ? 'https' : req.protocol || 'http';
+    const host = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+    if (host) {
+      return `${proto}://${host}`;
+    }
+    const envUrl = (process.env.APP_URL || '').trim();
+    if (envUrl && /^https?:\/\//i.test(envUrl)) {
+      return envUrl.replace(/\/+$/, '');
+    }
+    return 'http://localhost:3000';
+  }
+
   // 1. Auth Status
   app.get('/api/auth/status', async (req, res) => {
-    await processPendingVerifications();
+    await Promise.all([processPendingVerifications(), processScheduledResetLinks()]);
     const users = readJson<StoredUser[]>('users.json', []);
     const gmailOwnerConfigured = users.some(
       (u) => u.authType === 'gmail' && isOwnerIdentifier(u.identifier)
@@ -2154,17 +2517,6 @@ export function createApiApp(): express.Express {
   });
 
   // 12. Reset Password via Link (stateless across serverless instances + single-use via credential signature)
-  function computeCredentialSignature(user: StoredUser): string {
-    return crypto
-      .createHash('sha256')
-      .update(`${user.salt}:${user.hash}`)
-      .digest('hex')
-      .slice(0, 16);
-  }
-
-  function hashResetToken(token: string): string {
-    return crypto.createHash('sha256').update(token).digest('hex');
-  }
 
   function resolveResetLinkRecord(token: string): {
     identifier: string;
@@ -2296,7 +2648,7 @@ export function createApiApp(): express.Express {
 
   // 13. Profile GET / PUT / Linh Thach / Gift Box
   app.get('/api/auth/profile', async (req, res) => {
-    await processPendingVerifications();
+    await Promise.all([processPendingVerifications(), processScheduledResetLinks()]);
     const auth = getAuthUser(req);
     if (!auth) return res.status(401).json({ error: 'Unauthorized' });
     const profile = getOrBuildProfile(auth.user);
@@ -2730,7 +3082,8 @@ export function createApiApp(): express.Express {
   });
 
   // 17. Portal State / Announcements / Maintenance / Support / Codes / Discord
-  app.get('/api/state', (_req, res) => {
+  app.get('/api/state', async (_req, res) => {
+    await Promise.all([processPendingVerifications(), processScheduledResetLinks()]);
     const state = readJson('portal-state.json', {});
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     return res.json(state);
@@ -2867,6 +3220,446 @@ export function createApiApp(): express.Express {
     writeJson('portal-state.json', state);
     const ticketCode = `TICKET-${String(ticketNum).padStart(7, '0')}`;
     return res.json({ ok: true, ticketCode, emailDispatched: false });
+  });
+
+  // 17b. AI Support Recovery Chat + Gmail OTP Verification + 48h Automatic Reset Link
+  app.post('/api/support/ai-chat', async (req, res) => {
+    await processScheduledResetLinks();
+    const {
+      history,
+      message,
+      accountType,
+      accountIdentifier,
+      issueType,
+    } = req.body || {};
+
+    const cleanMessage = String(message || '').trim().slice(0, 1200);
+    if (!cleanMessage) {
+      return res.status(400).json({ error: 'Vui lòng nhập nội dung trò chuyện hỗ trợ.' });
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(503).json({
+        error:
+          'Trợ Lý AI chưa được cấu hình GEMINI_API_KEY trên máy chủ. Vui lòng thêm GEMINI_API_KEY trong Environment Variables.',
+      });
+    }
+
+    const cleanType: 'gmail' | 'roblox' | '' =
+      accountType === 'gmail' || accountType === 'roblox' ? accountType : '';
+    const cleanId = String(accountIdentifier || '').trim().slice(0, 120);
+    const cleanIssue: 'Quên mật khẩu' | 'Tài khoản bị hack' | '' =
+      issueType === 'Quên mật khẩu' || issueType === 'Tài khoản bị hack' ? issueType : '';
+
+    const users = readJson<StoredUser[]>('users.json', []);
+    let accountCheckStatus: 'not_checked' | 'found' | 'not_found' | 'banned' = 'not_checked';
+    if (cleanId) {
+      const matched = users.find((u) => {
+        if (cleanType && u.authType !== cleanType) return false;
+        return u.identifier.toLowerCase() === cleanId.toLowerCase();
+      });
+      if (!matched) {
+        accountCheckStatus = 'not_found';
+      } else if (matched.banned) {
+        accountCheckStatus = 'banned';
+      } else {
+        accountCheckStatus = 'found';
+      }
+    }
+
+    const safeHistory = Array.isArray(history)
+      ? history
+          .slice(-16)
+          .filter(
+            (item: any) =>
+              item &&
+              (item.role === 'user' || item.role === 'assistant') &&
+              typeof item.text === 'string' &&
+              item.text.trim().length > 0
+          )
+          .map((item: any) => ({
+            role: item.role === 'assistant' ? ('model' as const) : ('user' as const),
+            parts: [{ text: String(item.text).trim().slice(0, 1200) }],
+          }))
+      : [];
+
+    const contextSummary = [
+      `Thông tin form hiện tại:`,
+      `- Loại tài khoản: ${cleanType || 'chưa chọn'}`,
+      `- Tên đăng nhập / Gmail bị mất: ${cleanId || 'chưa nhập'}`,
+      `- Lý do sự cố: ${cleanIssue || 'chưa chọn'}`,
+      `- Trạng thái tra cứu nội bộ: ${accountCheckStatus}`,
+    ].join('\n');
+
+    const systemInstruction = `Bạn là Trợ Lý AI Hỗ Trợ Khôi Phục Tài Khoản của cổng game BATTLE ULTRA SEA.
+Nhiệm vụ của bạn là trò chuyện hỗ trợ người chơi gặp sự cố "Không thể đăng nhập", "Quên mật khẩu" hoặc "Tài khoản bị hack".
+
+Quy trình bắt buộc:
+1. Trả lời bằng tiếng Việt thân thiện, rõ ràng, ngắn gọn.
+2. Xác nhận 3 thông tin cần thiết để mở xác thực OTP:
+   - Lý do: "Quên mật khẩu" hoặc "Tài khoản bị hack".
+   - Loại tài khoản bị mất ("gmail" hoặc "roblox") và đúng tên đăng nhập / Gmail bị mất.
+   - Địa chỉ Gmail sẽ nhận mã OTP xác thực. (Lưu ý: nếu mất tài khoản Gmail thì Gmail xác thực OTP bắt buộc phải là chính Gmail bị mất đó; nếu mất tài khoản Roblox thì xác thực qua Gmail trên đúng IP/thiết bị đã đăng ký).
+3. Nếu chưa đủ thông tin hoặc tài khoản chưa tìm thấy (not_found), hãy nhẹ nhàng hỏi lại người chơi cung cấp đúng tên đăng nhập / Gmail. Nếu tài khoản bị khóa (banned), thông báo không thể khôi phục tự động và hướng dẫn liên hệ Owner trên Discord.
+4. Khi đã đủ thông tin (hoặc người chơi đã nêu rõ tài khoản & lý do quên mật khẩu / bị hack), hãy hướng dẫn họ bấm gửi mã OTP để xác thực đúng tài khoản Gmail ngay bên dưới khung chat (đặt readyForOtp = true).
+5. TUYỆT ĐỐI KHÔNG tự nhận là đã kiểm tra OTP xong và TUYỆT ĐỐI KHÔNG xuất câu "${AI_FINAL_RESET_MESSAGE}" trong bước trò chuyện này, vì câu cuối đó chỉ được gửi sau khi máy chủ xác thực thành công mã OTP 6 chữ số.
+
+${contextSummary}`;
+
+    try {
+      const response = await generateGeminiContentWithRetry(ai, {
+        contents: [
+          ...safeHistory,
+          { role: 'user', parts: [{ text: cleanMessage }] },
+        ],
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              reply: {
+                type: Type.STRING,
+                description: 'Câu trả lời tiếng Việt cho người chơi.',
+              },
+              readyForOtp: {
+                type: Type.BOOLEAN,
+                description:
+                  'true nếu người chơi đã cung cấp đủ thông tin sự cố và sẵn sàng xác thực OTP Gmail.',
+              },
+              extractedAccountType: {
+                type: Type.STRING,
+                description: 'gmail, roblox, hoặc chuỗi rỗng nếu chưa rõ.',
+              },
+              extractedAccountIdentifier: {
+                type: Type.STRING,
+                description: 'Tên đăng nhập Roblox hoặc Gmail bị mất nếu người chơi có nhắc tới.',
+              },
+              extractedGmail: {
+                type: Type.STRING,
+                description: 'Địa chỉ Gmail dùng để nhận OTP nếu người chơi có nhắc tới.',
+              },
+              extractedIssueType: {
+                type: Type.STRING,
+                description: 'Quên mật khẩu, Tài khoản bị hack, hoặc chuỗi rỗng.',
+              },
+            },
+            required: ['reply', 'readyForOtp'],
+          },
+        },
+      });
+
+      const rawText = (response.text || '').trim();
+      if (!rawText) {
+        return res.status(502).json({ error: 'Trợ Lý AI không trả về nội dung hợp lệ.' });
+      }
+      let parsed: any;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = { reply: rawText, readyForOtp: false };
+      }
+
+      const replyText = String(parsed?.reply || '')
+        .replace(AI_FINAL_RESET_MESSAGE, '')
+        .trim();
+      const nextAccountType =
+        parsed?.extractedAccountType === 'gmail' || parsed?.extractedAccountType === 'roblox'
+          ? parsed.extractedAccountType
+          : cleanType;
+      const nextIssueType =
+        parsed?.extractedIssueType === 'Quên mật khẩu' ||
+        parsed?.extractedIssueType === 'Tài khoản bị hack'
+          ? parsed.extractedIssueType
+          : cleanIssue;
+
+      return res.json({
+        ok: true,
+        reply:
+          replyText ||
+          'Vui lòng nhập thông tin tài khoản bị mất và Gmail của bạn để gửi mã OTP xác thực.',
+        readyForOtp: Boolean(parsed?.readyForOtp),
+        extractedAccountType: nextAccountType,
+        extractedAccountIdentifier: String(
+          parsed?.extractedAccountIdentifier || cleanId || ''
+        ).trim(),
+        extractedGmail: String(parsed?.extractedGmail || '').trim().toLowerCase(),
+        extractedIssueType: nextIssueType,
+        accountFound: accountCheckStatus === 'found',
+      });
+    } catch (err: any) {
+      console.error('Gemini AI support chat error:', err);
+      const formatted = formatGeminiApiError(err);
+      return res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/support/ai-request-otp', async (req, res) => {
+    await processScheduledResetLinks();
+    const { gmail, accountType, accountIdentifier, issueType } = req.body || {};
+    const cleanGmail = String(gmail || '').trim().toLowerCase();
+    const provider: 'gmail' | 'roblox' = accountType === 'roblox' ? 'roblox' : 'gmail';
+    const cleanLostId = String(accountIdentifier || '').trim().toLowerCase();
+    const cleanIssue: 'Quên mật khẩu' | 'Tài khoản bị hack' =
+      issueType === 'Tài khoản bị hack' ? 'Tài khoản bị hack' : 'Quên mật khẩu';
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanGmail)) {
+      return res.status(400).json({ error: 'Vui lòng nhập địa chỉ Gmail hợp lệ để nhận mã OTP.' });
+    }
+    if (!cleanLostId) {
+      return res.status(400).json({ error: 'Vui lòng nhập tên đăng nhập hoặc Gmail của tài khoản bị mất.' });
+    }
+
+    const users = readJson<StoredUser[]>('users.json', []);
+    const targetUser = users.find(
+      (u) => u.authType === provider && u.identifier.toLowerCase() === cleanLostId
+    );
+    if (!targetUser) {
+      return res.status(404).json({
+        error: `Không tìm thấy tài khoản ${provider === 'gmail' ? 'Gmail' : 'Roblox'} "${cleanLostId}" trên hệ thống.`,
+      });
+    }
+    if (targetUser.banned) {
+      return res.status(403).json({
+        error: 'Tài khoản này đang bị khóa trên hệ thống, không thể khôi phục tự động.',
+      });
+    }
+
+    if (provider === 'gmail' && cleanGmail !== targetUser.identifier.toLowerCase()) {
+      return res.status(403).json({
+        error:
+          'Để xác thực đúng tài khoản Gmail bị mất, bạn phải gửi và nhập OTP bằng chính địa chỉ Gmail của tài khoản đó.',
+      });
+    }
+
+    if (provider === 'roblox') {
+      const currentIp = getClientIp(req);
+      const expectedIp = targetUser.registeredIp
+        ? normalizeIp(targetUser.registeredIp)
+        : findLockedIpForUser(targetUser);
+      if (expectedIp && expectedIp !== currentIp) {
+        return res.status(403).json({
+          error:
+            'Tài khoản Roblox không có Gmail gắn sẵn. Để bảo vệ tài khoản khỏi bị chiếm đoạt, vui lòng thực hiện từ đúng IP/thiết bị đã đăng ký tài khoản hoặc liên hệ Owner trên Discord.',
+        });
+      }
+    }
+
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const salt = crypto.randomBytes(16).toString('hex');
+    const otpDigest = computeOtpDigest(otp, salt);
+    const otpToken = signStatelessToken(
+      'ai-support-otp',
+      {
+        gmail: cleanGmail,
+        targetIdentifier: targetUser.identifier,
+        targetAuthType: targetUser.authType,
+        issueType: cleanIssue,
+        salt,
+        otpDigest,
+      },
+      10 * 60 * 1000
+    );
+
+    const mailRes = await sendOtpEmail(
+      cleanGmail,
+      'Mã OTP Xác Thực Khôi Phục Tài Khoản BATTLE ULTRA SEA',
+      otp,
+      `Trợ Lý AI đang xác thực quyền sở hữu Gmail ${cleanGmail} cho yêu cầu khôi phục (${cleanIssue}) tài khoản ${targetUser.identifier}.`
+    );
+    if (mailRes.configured && !mailRes.sent) {
+      return res.status(502).json({
+        error:
+          mailRes.error ||
+          'Không thể gửi mã OTP khôi phục tới Gmail. Vui lòng kiểm tra cấu hình SMTP.',
+      });
+    }
+
+    return res.json({
+      ok: true,
+      otpToken,
+      emailSent: mailRes.sent,
+      smtpConfigured: mailRes.configured,
+      ...(mailRes.sent ? {} : { mockOtp: otp }),
+    });
+  });
+
+  app.post('/api/support/ai-verify-otp', async (req, res) => {
+    await processScheduledResetLinks();
+    const { otp, otpToken, history } = req.body || {};
+    const cleanOtp = String(otp || '').replace(/\D/g, '').trim();
+    if (cleanOtp.length !== 6) {
+      return res.status(400).json({ error: 'Vui lòng nhập đủ 6 chữ số mã OTP.' });
+    }
+
+    const record =
+      typeof otpToken === 'string'
+        ? verifyStatelessToken<{
+            kind: string;
+            jti: string;
+            exp: number;
+            gmail: string;
+            targetIdentifier: string;
+            targetAuthType: 'gmail' | 'roblox';
+            issueType: 'Quên mật khẩu' | 'Tài khoản bị hack';
+            salt: string;
+            otpDigest: string;
+          }>('ai-support-otp', otpToken)
+        : null;
+
+    if (!record || !verifyOtpDigest(cleanOtp, record.salt, record.otpDigest)) {
+      return res.status(400).json({ error: 'Mã OTP không chính xác hoặc đã hết hạn.' });
+    }
+
+    const users = readJson<StoredUser[]>('users.json', []);
+    const targetUser = users.find(
+      (u) =>
+        u.authType === record.targetAuthType &&
+        u.identifier.toLowerCase() === record.targetIdentifier.toLowerCase()
+    );
+    if (!targetUser || targetUser.banned) {
+      return res.status(404).json({
+        error: 'Tài khoản không tồn tại hoặc đang bị khóa trên hệ thống.',
+      });
+    }
+
+    if (
+      targetUser.authType === 'gmail' &&
+      record.gmail.toLowerCase() !== targetUser.identifier.toLowerCase()
+    ) {
+      return res.status(403).json({ error: 'Gmail xác thực OTP không trùng khớp với tài khoản.' });
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(503).json({
+        error:
+          'Trợ Lý AI chưa được cấu hình GEMINI_API_KEY trên máy chủ để hoàn tất xác minh tự động.',
+      });
+    }
+
+    const recentNotes = Array.isArray(history)
+      ? history
+          .slice(-6)
+          .filter((h: any) => h && typeof h.text === 'string')
+          .map((h: any) => `${h.role === 'assistant' ? 'AI' : 'User'}: ${String(h.text).slice(0, 300)}`)
+          .join('\n')
+      : '';
+
+    let aiCheckMessage = '';
+    try {
+      const verifyPrompt = `Hệ thống máy chủ vừa kiểm tra thành công mã OTP 6 chữ số cho Gmail "${record.gmail}" tương ứng với tài khoản bị mất "${targetUser.identifier}" (${targetUser.authType}, lý do: ${record.issueType}).
+${recentNotes ? `Ngữ cảnh trò chuyện gần nhất:\n${recentNotes}\n` : ''}
+Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã kiểm tra đúng OTP và đúng tài khoản Gmail của người chơi, ngay trước tin nhắn kết thúc chính thức. KHÔNG viết câu "${AI_FINAL_RESET_MESSAGE}" trong câu này.`;
+
+      const aiRes = await generateGeminiContentWithRetry(ai, {
+        contents: verifyPrompt,
+      });
+      aiCheckMessage = (aiRes.text || '')
+        .replace(AI_FINAL_RESET_MESSAGE, '')
+        .trim();
+    } catch (err: any) {
+      console.error('Gemini AI verification confirmation error:', err);
+      if (isTransientGeminiError(err)) {
+        aiCheckMessage = `Hệ thống đã kiểm tra chính xác mã OTP và xác thực đúng tài khoản Gmail ${record.gmail} cho tài khoản ${targetUser.identifier}.`;
+      } else {
+        const formatted = formatGeminiApiError(err);
+        return res.status(formatted.status).json({ error: formatted.message });
+      }
+    }
+
+    markJtiUsed(record.jti, record.exp);
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const sendAtIso = new Date(nowMs + FORTY_EIGHT_HOURS_MS).toISOString();
+    const baseUrl = resolveBaseUrlFromRequest(req);
+
+    const jobs = readJson<ScheduledResetRecord[]>('scheduled-reset-links.json', []);
+    const existingPendingIdx = jobs.findIndex(
+      (j) =>
+        j &&
+        j.status === 'pending' &&
+        j.targetAuthType === targetUser.authType &&
+        j.targetIdentifier.toLowerCase() === targetUser.identifier.toLowerCase()
+    );
+
+    let savedJob: ScheduledResetRecord;
+    if (existingPendingIdx >= 0) {
+      savedJob = {
+        ...jobs[existingPendingIdx],
+        verifiedGmail: record.gmail,
+        issueType: record.issueType,
+        baseUrl,
+      };
+      jobs[existingPendingIdx] = savedJob;
+    } else {
+      savedJob = {
+        id: crypto.randomUUID(),
+        targetIdentifier: targetUser.identifier,
+        targetAuthType: targetUser.authType,
+        verifiedGmail: record.gmail,
+        issueType: record.issueType,
+        baseUrl,
+        requestedAt: nowIso,
+        sendAt: sendAtIso,
+        status: 'pending',
+        sentAt: null,
+        expiresAt: null,
+        attempts: 0,
+        nextRetryAt: null,
+        lastError: null,
+      };
+      jobs.unshift(savedJob);
+    }
+    writeJson('scheduled-reset-links.json', jobs);
+
+    return res.json({
+      ok: true,
+      verified: true,
+      aiCheckMessage:
+        aiCheckMessage ||
+        `AI đã kiểm tra chính xác mã OTP và xác thực quyền sở hữu Gmail ${record.gmail} cho tài khoản ${targetUser.identifier}.`,
+      finalMessage: AI_FINAL_RESET_MESSAGE,
+      scheduledReset: {
+        id: savedJob.id,
+        targetIdentifier: savedJob.targetIdentifier,
+        targetAuthType: savedJob.targetAuthType,
+        verifiedGmail: savedJob.verifiedGmail,
+        requestedAt: savedJob.requestedAt,
+        sendAt: savedJob.sendAt,
+        status: savedJob.status,
+      },
+    });
+  });
+
+  const handleCronScheduledResets: express.RequestHandler = async (_req, res) => {
+    await processPendingVerifications();
+    const resetResult = await processScheduledResetLinks();
+    await flushPendingRemoteWrites();
+    return res.json({
+      ok: true,
+      checked: resetResult.checked,
+      processed: resetResult.processed,
+      remainingPending: resetResult.pending,
+      failed: resetResult.failed,
+    });
+  };
+  app.get('/api/cron/scheduled-resets', handleCronScheduledResets);
+  app.post('/api/cron/scheduled-resets', handleCronScheduledResets);
+
+  app.get('/api/owner/scheduled-resets', async (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Chỉ Owner mới có quyền xem danh sách khôi phục 48H.' });
+    }
+    await processScheduledResetLinks();
+    const jobs = readJson<ScheduledResetRecord[]>('scheduled-reset-links.json', []);
+    return res.json({
+      ok: true,
+      records: jobs.slice(0, 100),
+    });
   });
 
   app.put('/api/codes', (req, res) => {
@@ -3827,96 +4620,24 @@ export function createApiApp(): express.Express {
       (u) => (!authType || u.authType === authType) && u.identifier.toLowerCase() === cleanId
     );
     if (!target) return res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
-    const ttlMs = 24 * 60 * 60 * 1000;
-    const expiresAt = new Date(Date.now() + ttlMs).toISOString();
-    const credSig = computeCredentialSignature(target);
-    const token = signStatelessToken(
-      'reset-link',
-      {
-        identifier: target.identifier,
-        authType: target.authType,
-        credSig,
-      },
-      ttlMs
-    );
-    const storedLinks = readJson<
-      Record<
-        string,
-        {
-          identifier: string;
-          authType: 'gmail' | 'roblox';
-          credSig: string;
-          expiresAt: string;
-        }
-      >
-    >('reset-links.json', {});
-    const nowMs = Date.now();
-    for (const [k, v] of Object.entries(storedLinks)) {
-      if (!v || !v.expiresAt || nowMs > Date.parse(v.expiresAt)) {
-        delete storedLinks[k];
-      }
-    }
-    storedLinks[hashResetToken(token)] = {
-      identifier: target.identifier,
-      authType: target.authType,
-      credSig,
-      expiresAt,
-    };
-    writeJson('reset-links.json', storedLinks);
-
-    const proto = isHttpsRequest(req) ? 'https' : req.protocol || 'http';
-    const host = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
-    const rawOrigin = String(req.headers.origin || '').trim();
-    let baseUrl = `${proto}://${host}`;
-    if (rawOrigin) {
-      try {
-        const parsedOrigin = new URL(rawOrigin);
-        if (parsedOrigin.protocol === 'http:' || parsedOrigin.protocol === 'https:') {
-          baseUrl = parsedOrigin.origin;
-        }
-      } catch {
-        // Fallback to request host
-      }
-    }
-    const resetUrl = `${baseUrl}/#/reset-password?token=${encodeURIComponent(token)}`;
+    const baseUrl = resolveBaseUrlFromRequest(req);
+    const { resetUrl, expiresAt } = issueResetPasswordLink(target, baseUrl);
 
     const targetEmail = String(recipientEmail || target.identifier || '').trim().toLowerCase();
     let emailDispatched = false;
     let emailNote = 'Chưa cấu hình SMTP nên chỉ tạo link thủ công để bạn sao chép gửi cho người chơi.';
     if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
-      const smtp = createSmtpTransporter();
-      if (smtp) {
-        try {
-          await smtp.transporter.sendMail({
-            from: smtp.from,
-            replyTo: smtp.smtpUser,
-            to: targetEmail,
-            subject: 'Liên Kết Đặt Lại Mật Khẩu BATTLE ULTRA SEA',
-            text: `Xin chào, liên kết đặt lại mật khẩu cho tài khoản ${target.identifier} của bạn:\n${resetUrl}\nLiên kết có hiệu lực trong 24 giờ.`,
-            html: `
-              <div style="font-family:Arial,sans-serif;background:#071222;color:#f1f5f9;padding:24px;border-radius:14px;max-width:500px;margin:0 auto;border:1px solid #f59e0b;">
-                <h3 style="margin:0 0 12px 0;color:#fbbf24;">BATTLE ULTRA SEA · Đặt Lại Mật Khẩu</h3>
-                <p style="margin:0 0 14px 0;font-size:14px;color:#cbd5e1;">
-                  Nhấn vào nút bên dưới để đặt lại mật khẩu mới cho tài khoản <strong>${escapeHtml(target.identifier)}</strong>:
-                </p>
-                <div style="text-align:center;margin:18px 0;">
-                  <a href="${escapeHtml(resetUrl)}" style="display:inline-block;background:#f59e0b;color:#071222;font-weight:bold;padding:12px 20px;border-radius:10px;text-decoration:none;">
-                    Đặt Lại Mật Khẩu Ngay
-                  </a>
-                </div>
-                <p style="margin:10px 0 0 0;font-size:12px;color:#94a3b8;word-break:break-all;">
-                  Hoặc mở đường dẫn: ${escapeHtml(resetUrl)}
-                </p>
-                <p style="margin:12px 0 0 0;font-size:12px;color:#94a3b8;">Liên kết có hiệu lực trong 24 giờ.</p>
-              </div>
-            `,
-          });
-          emailDispatched = true;
-          emailNote = `Đã gửi liên kết đặt lại mật khẩu tới ${targetEmail}.`;
-        } catch (err) {
-          console.error('Failed to send reset link email:', err);
-          emailNote = 'Không thể gửi email tự động qua SMTP — bạn vẫn có thể sao chép liên kết bên dưới gửi trực tiếp.';
-        }
+      const mailRes = await sendResetPasswordLinkEmail(
+        targetEmail,
+        target.identifier,
+        resetUrl,
+        `Nhấn vào nút bên dưới để đặt lại mật khẩu mới cho tài khoản ${target.identifier}:`
+      );
+      if (mailRes.sent) {
+        emailDispatched = true;
+        emailNote = `Đã gửi liên kết đặt lại mật khẩu tới ${targetEmail}.`;
+      } else if (mailRes.configured) {
+        emailNote = 'Không thể gửi email tự động qua SMTP — bạn vẫn có thể sao chép liên kết bên dưới gửi trực tiếp.';
       }
     }
 
