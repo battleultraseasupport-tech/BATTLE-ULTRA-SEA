@@ -208,6 +208,7 @@ const DEFAULT_DATA_FILES: Record<string, string> = {
   'reviews.json': '[]',
   'verifications.json': '{}',
   'notify-preferences.json': '{}',
+  'reset-links.json': '{}',
   'portal-state.json': JSON.stringify(
     {
       announcement: {
@@ -2161,6 +2162,10 @@ export function createApiApp(): express.Express {
       .slice(0, 16);
   }
 
+  function hashResetToken(token: string): string {
+    return crypto.createHash('sha256').update(token).digest('hex');
+  }
+
   function resolveResetLinkRecord(token: string): {
     identifier: string;
     authType: 'gmail' | 'roblox';
@@ -2168,9 +2173,11 @@ export function createApiApp(): express.Express {
     jti?: string;
     exp?: number;
     credSig?: string;
+    tokenHash?: string;
     legacy?: boolean;
   } | null {
     if (!token) return null;
+    const tokenHash = hashResetToken(token);
     const stateless = verifyStatelessToken<{
       kind: string;
       jti: string;
@@ -2187,8 +2194,32 @@ export function createApiApp(): express.Express {
         jti: stateless.jti,
         exp: stateless.exp,
         credSig: stateless.credSig,
+        tokenHash,
       };
     }
+
+    const storedLinks = readJson<
+      Record<
+        string,
+        {
+          identifier: string;
+          authType: 'gmail' | 'roblox';
+          credSig?: string;
+          expiresAt: string;
+        }
+      >
+    >('reset-links.json', {});
+    const kvRec = storedLinks[tokenHash];
+    if (kvRec && kvRec.identifier && kvRec.authType && Date.now() <= Date.parse(kvRec.expiresAt)) {
+      return {
+        identifier: kvRec.identifier,
+        authType: kvRec.authType,
+        expiresAt: kvRec.expiresAt,
+        credSig: kvRec.credSig,
+        tokenHash,
+      };
+    }
+
     const legacyRecord = resetLinkStore.get(token);
     if (legacyRecord && Date.now() <= Date.parse(legacyRecord.expiresAt)) {
       return { ...legacyRecord, legacy: true };
@@ -2247,6 +2278,13 @@ export function createApiApp(): express.Express {
     target.hash = hashPassword(String(newPassword), salt);
     delete target.sessionToken;
     writeJson('users.json', users);
+    if (record.tokenHash) {
+      const storedLinks = readJson<Record<string, unknown>>('reset-links.json', {});
+      if (storedLinks[record.tokenHash]) {
+        delete storedLinks[record.tokenHash];
+        writeJson('reset-links.json', storedLinks);
+      }
+    }
     if (record.jti && record.exp) {
       markJtiUsed(record.jti, record.exp);
     }
@@ -3801,9 +3839,45 @@ export function createApiApp(): express.Express {
       },
       ttlMs
     );
+    const storedLinks = readJson<
+      Record<
+        string,
+        {
+          identifier: string;
+          authType: 'gmail' | 'roblox';
+          credSig: string;
+          expiresAt: string;
+        }
+      >
+    >('reset-links.json', {});
+    const nowMs = Date.now();
+    for (const [k, v] of Object.entries(storedLinks)) {
+      if (!v || !v.expiresAt || nowMs > Date.parse(v.expiresAt)) {
+        delete storedLinks[k];
+      }
+    }
+    storedLinks[hashResetToken(token)] = {
+      identifier: target.identifier,
+      authType: target.authType,
+      credSig,
+      expiresAt,
+    };
+    writeJson('reset-links.json', storedLinks);
+
     const proto = isHttpsRequest(req) ? 'https' : req.protocol || 'http';
     const host = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
-    const baseUrl = `${proto}://${host}`;
+    const rawOrigin = String(req.headers.origin || '').trim();
+    let baseUrl = `${proto}://${host}`;
+    if (rawOrigin) {
+      try {
+        const parsedOrigin = new URL(rawOrigin);
+        if (parsedOrigin.protocol === 'http:' || parsedOrigin.protocol === 'https:') {
+          baseUrl = parsedOrigin.origin;
+        }
+      } catch {
+        // Fallback to request host
+      }
+    }
     const resetUrl = `${baseUrl}/#/reset-password?token=${encodeURIComponent(token)}`;
 
     const targetEmail = String(recipientEmail || target.identifier || '').trim().toLowerCase();
@@ -3844,6 +3918,11 @@ export function createApiApp(): express.Express {
           emailNote = 'Không thể gửi email tự động qua SMTP — bạn vẫn có thể sao chép liên kết bên dưới gửi trực tiếp.';
         }
       }
+    }
+
+    if (process.env.VERCEL && !process.env.SESSION_SECRET?.trim() && !getRemoteKvConfig()) {
+      emailNote +=
+        ' Lưu ý: Máy chủ Vercel chưa cấu hình SESSION_SECRET (hoặc KV) trong Environment Variables nên link có thể hết hiệu lực khi đổi serverless container — hãy thêm SESSION_SECRET và Redeploy.';
     }
 
     return res.json({

@@ -118,7 +118,12 @@ function writeStoredSessions(sessions: SavedAccountSession[]): void {
 
 function readPageFromHash(): AppPage {
   if (typeof window === 'undefined') return 'announcement';
-  if (window.location.hash.startsWith('#/reset-password')) return 'reset-password';
+  if (
+    window.location.hash.startsWith('#/reset-password') ||
+    window.location.pathname === '/reset-password'
+  ) {
+    return 'reset-password';
+  }
   if (window.location.hash === '#/profile') return 'profile';
   if (window.location.hash === '#/support') return 'support';
   if (window.location.hash === '#/donate') return 'donate';
