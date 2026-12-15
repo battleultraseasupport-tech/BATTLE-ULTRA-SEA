@@ -3332,11 +3332,13 @@ export function createApiApp(): express.Express {
       }
       writeJson('scheduled-reset-links.json', jobs);
 
+      const successReply = `MÃ CỦA BẠN ĐÃ KHỚP VỚI MÃ TÔI GỬI\n\n${AI_FINAL_RESET_MESSAGE}\n\n(Lưu ý: Sau khi nhận được qua Gmail, đường link đặt lại mật khẩu có hiệu lực trong vòng 15 phút.)`;
+
       return res.json({
         ok: true,
         verified: true,
         finalMessage: AI_FINAL_RESET_MESSAGE,
-        reply: `${AI_FINAL_RESET_MESSAGE}\n\n(Lưu ý: Sau khi nhận được qua Gmail, đường link đặt lại mật khẩu có hiệu lực trong vòng 15 phút.)`,
+        reply: successReply,
         scheduledReset: {
           id: savedJob.id,
           targetIdentifier: savedJob.targetIdentifier,
