@@ -17,5 +17,18 @@
     "banned": false,
     "createdAt": "2026-12-05T06:36:40.067Z",
     "sessionToken": "eyJpZGVudGlmaWVyIjoibXJ0dWFubXJ0dWFuNTAwQGdtYWlsLmNvbSIsImF1dGhUeXBlIjoiZ21haWwiLCJpYXQiOjE3OTY0NTM5NjA5OTV9.IrFU7UYLhsI6Xky4j6Bjp87259DpWTeVI9defGbd42A"
+  },
+  {
+    "identifier": "autotest_1797336966293@gmail.com",
+    "authType": "gmail",
+    "salt": "881b99d989bf1fb46d00b938ace01c49",
+    "hash": "25369c0c45fa3a5a0bd4ea7af9bbf479a1b99e7e7ae3d1bfe675a5f6086197987c94463002c768f56d6d7bd7ed29b087aab0edfc12d1e2d78bb47d2f6adc711e",
+    "role": "user",
+    "banned": false,
+    "sessionToken": "eyJpZGVudGlmaWVyIjoiYXV0b3Rlc3RfMTc5NzMzNjk2NjI5M0BnbWFpbC5jb20iLCJhdXRoVHlwZSI6ImdtYWlsIiwiaWF0IjoxNzk3MzM2OTY2MzM4fQ.O5yo8ClxqVv0974_17hd5d7Yc3lJYCThynNkzB5TDQY",
+    "registeredIp": "127.0.0.1",
+    "registeredSubnet": "127.0.0",
+    "lastLoginIp": "127.0.0.1",
+    "createdAt": "2026-12-15T12:16:06.339Z"
   }
 ]

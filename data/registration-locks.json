@@ -1,6 +1,10 @@
 {
-  "ipLocks": {},
-  "subnetLocks": {},
+  "ipLocks": {
+    "gmail:127.0.0.1": "autotest_1797336966293@gmail.com"
+  },
+  "subnetLocks": {
+    "gmail:127.0.0": "autotest_1797336966293@gmail.com"
+  },
   "deviceLocks": {},
   "fingerprintLocks": {}
 }

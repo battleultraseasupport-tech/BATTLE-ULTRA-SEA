@@ -1,1 +1,18 @@
-[]
+[
+  {
+    "id": "67ae80f0-d326-4f44-89a8-ee7c25782727",
+    "targetIdentifier": "autotest_1797336966293@gmail.com",
+    "targetAuthType": "gmail",
+    "verifiedGmail": "autotest_1797336966293@gmail.com",
+    "issueType": "Quên mật khẩu",
+    "baseUrl": "http://127.0.0.1:3000",
+    "requestedAt": "2026-12-15T12:16:20.413Z",
+    "sendAt": "2026-12-17T12:16:20.413Z",
+    "status": "pending",
+    "sentAt": null,
+    "expiresAt": null,
+    "attempts": 0,
+    "nextRetryAt": null,
+    "lastError": null
+  }
+]

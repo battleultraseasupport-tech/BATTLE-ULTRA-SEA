@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
+  Bot,
   Gift,
   LifeBuoy,
   Loader2,
@@ -10,7 +11,6 @@ import {
   Star,
   Users,
 } from 'lucide-react';
-import { type SavedAccountSession } from './components/AccountMenu.tsx';
 import { AnnouncementView } from './components/AnnouncementView.tsx';
 import { AuthView } from './components/AuthView.tsx';
 import { CodesView } from './components/CodesView.tsx';
@@ -22,6 +22,7 @@ import { PublicMembersView } from './components/PublicMembersView.tsx';
 import { ResetPasswordView } from './components/ResetPasswordView.tsx';
 import { ReviewsView } from './components/ReviewsView.tsx';
 import { SupportView, type SupportSubmitPayload } from './components/SupportView.tsx';
+import type { SavedAccountSession } from './components/AccountMenu.tsx';
 import { ensureDeviceIdSynced } from './lib/device.ts';
 import { apiFetch, readJsonSafe } from './lib/http.ts';
 import { LINH_THACH_ICON_URL } from './lib/linhThach.ts';

@@ -22,5 +22,18 @@
     "verified": false,
     "verifiedAt": null,
     "updatedAt": "2026-12-05T06:36:40.067Z"
+  },
+  "gmail:autotest_1797336966293@gmail.com": {
+    "key": "gmail:autotest_1797336966293@gmail.com",
+    "displayName": "",
+    "avatarUrl": "",
+    "linhThach": 100,
+    "linhThachExact": "100",
+    "linhThachInf": false,
+    "linhThachUnlocked": false,
+    "giftBoxClaimed": false,
+    "verified": false,
+    "verifiedAt": null,
+    "updatedAt": "2026-12-15T12:16:06.340Z"
   }
 }

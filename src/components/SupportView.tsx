@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Anchor,
+  ArrowLeft,
   Bot,
   CheckCircle2,
   Clock,
@@ -11,6 +12,7 @@ import {
   RotateCcw,
   Send,
   ShieldCheck,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
@@ -113,6 +115,7 @@ export function SupportView({
   const [aiReadyForOtp, setAiReadyForOtp] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
 
+  const [dedicatedAiView, setDedicatedAiView] = useState(false);
   const [aiOtpGmail, setAiOtpGmail] = useState('');
   const [aiOtpSending, setAiOtpSending] = useState(false);
   const [aiOtpToken, setAiOtpToken] = useState('');
@@ -143,10 +146,10 @@ export function SupportView({
   }, [senderEmail]);
 
   useEffect(() => {
-    if (supportType === 'Không thể đăng nhập') {
+    if (supportType === 'Không thể đăng nhập' || dedicatedAiView) {
       aiChatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
-  }, [aiMessages, supportType, aiOtpToken, aiScheduledResult]);
+  }, [aiMessages, supportType, dedicatedAiView, aiOtpToken, aiScheduledResult]);
 
   const displayCategories = useMemo(() => {
     const raw = supportConfig.categories || [];
@@ -545,14 +548,106 @@ export function SupportView({
         setErrorMsg('Vui lòng chọn Lý do không thể đăng nhập.');
         return;
       }
+      if (!description.trim()) {
+        setErrorMsg('Vui lòng nhập Mô tả chi tiết.');
+        return;
+      }
+
+      // Khi nhấn xác nhận sau khi nhập mô tả xong -> chuyển sang trang AI riêng, giữ nguyên mô tả và AI trả lời ngay
+      void startDedicatedAiRecovery(description.trim());
+      return;
     }
     if (!description.trim()) {
       setErrorMsg('Vui lòng nhập Mô tả chi tiết.');
       return;
     }
 
-    // Luôn mở bước "Tôi không phải người máy" cho mọi loại hỗ trợ, sau đó mới gửi mã OTP
+    // Luôn mở bước "Tôi không phải người máy" cho mọi loại hỗ trợ khác, sau đó mới gửi mã OTP
     setHumanVerifyOpen(true);
+  };
+
+  const startDedicatedAiRecovery = async (userDescription: string) => {
+    const greetingText = `Xin chào ${displayName.trim() || 'bạn'}! Tôi là Trợ Lý AI Khôi Phục Tài Khoản BATTLE ULTRA SEA. Tôi đã tiếp nhận yêu cầu hỗ trợ sự cố "${loginIssueType}" của tài khoản ${loginAccountIdentifier.trim()} (${loginAccountType === 'gmail' ? 'Gmail' : 'Roblox'}).`;
+    const greetingMsg: AiChatMessage = {
+      id: `ai-welcome-${Date.now()}`,
+      role: 'assistant',
+      text: greetingText,
+    };
+    const userMsg: AiChatMessage = {
+      id: `user-desc-${Date.now() + 1}`,
+      role: 'user',
+      text: userDescription,
+    };
+
+    setAiMessages([greetingMsg, userMsg]);
+    setDedicatedAiView(true);
+    setAiError(null);
+    setAiSending(true);
+
+    const targetGmail =
+      loginAccountType === 'gmail' && loginAccountIdentifier.trim()
+        ? loginAccountIdentifier.trim()
+        : senderEmail.trim();
+    if (targetGmail) {
+      setAiOtpGmail(targetGmail);
+    }
+
+    try {
+      const res = await apiFetch('/api/support/ai-chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          history: [
+            { role: 'assistant', text: greetingText },
+            { role: 'user', text: userDescription },
+          ],
+          message: userDescription,
+          accountType: loginAccountType,
+          accountIdentifier: loginAccountIdentifier.trim(),
+          issueType: loginIssueType,
+        }),
+      });
+
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        reply?: string;
+        readyForOtp?: boolean;
+        extractedGmail?: string;
+        error?: string;
+      }>(res);
+
+      if (data.readyForOtp) {
+        setAiReadyForOtp(true);
+      }
+      if (data.extractedGmail && !aiOtpGmail.trim()) {
+        setAiOtpGmail(data.extractedGmail);
+      }
+
+      const replyText =
+        data.ok && data.reply
+          ? data.reply
+          : `Tôi đã tiếp nhận chi tiết mô tả của bạn về sự cố "${loginIssueType}" của tài khoản ${loginAccountIdentifier.trim()}. Để xác minh quyền sở hữu chính chủ và tự động lên lịch gửi liên kết đặt lại mật khẩu sau 48H, bạn hãy bấm "Gửi Mã OTP Xác Thực" vào Gmail ở khung bên dưới để tôi kiểm tra nhé!`;
+
+      setAiMessages((prev) => [
+        ...prev,
+        {
+          id: `ai-reply-${Date.now() + 2}`,
+          role: 'assistant',
+          text: replyText,
+        },
+      ]);
+    } catch (_err) {
+      setAiMessages((prev) => [
+        ...prev,
+        {
+          id: `ai-reply-fallback-${Date.now() + 2}`,
+          role: 'assistant',
+          text: `Tôi đã tiếp nhận chi tiết mô tả của bạn về sự cố "${loginIssueType}" của tài khoản ${loginAccountIdentifier.trim()}. Để bảo vệ tài khoản và xác minh quyền sở hữu chính chủ, bạn hãy bấm gửi mã OTP xác thực tới Gmail ở mục bên dưới để tôi kiểm tra nhé!`,
+        },
+      ]);
+    } finally {
+      setAiSending(false);
+    }
   };
 
   const submitSupportOtp = async (rawOtp: string) => {
@@ -580,7 +675,23 @@ export function SupportView({
   };
 
   const resetAiRecoverySession = () => {
-    setAiMessages(createInitialAiMessages());
+    const greetingText = `Xin chào ${displayName.trim() || 'bạn'}! Tôi là Trợ Lý AI Khôi Phục Tài Khoản BATTLE ULTRA SEA. Tôi sẵn sàng hỗ trợ tiếp nhận sự cố "${loginIssueType || 'đăng nhập'}" của tài khoản ${loginAccountIdentifier.trim() || ''}.`;
+    setAiMessages([
+      {
+        id: `ai-welcome-${Date.now()}`,
+        role: 'assistant',
+        text: greetingText,
+      },
+      ...(description.trim()
+        ? [
+            {
+              id: `user-desc-${Date.now() + 1}`,
+              role: 'user' as const,
+              text: description.trim(),
+            },
+          ]
+        : []),
+    ]);
     setAiInput('');
     setAiReadyForOtp(false);
     setAiError(null);
@@ -813,6 +924,315 @@ export function SupportView({
       aiOtpVerifyingRef.current = false;
     }
   };
+
+  if (dedicatedAiView) {
+    return (
+      <div className="mx-auto w-full max-w-4xl px-3.5 pb-16 pt-4 sm:px-6 sm:pb-20 sm:pt-6 space-y-5">
+        {/* Navigation / Back Button Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+          <button
+            type="button"
+            onClick={() => setDedicatedAiView(false)}
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-[#071222] px-4 py-2.5 text-xs font-bold text-slate-300 hover:border-cyan-400 hover:text-white transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="h-4 w-4 text-cyan-400" />
+            <span>Quay lại biểu mẫu hỗ trợ</span>
+          </button>
+          <div className="inline-flex items-center gap-2 rounded-full border border-cyan-400/40 bg-cyan-500/10 px-3 py-1 text-xs font-bold text-cyan-300">
+            <Sparkles className="h-3.5 w-3.5 animate-pulse text-cyan-400" />
+            <span>Trang AI Khôi Phục Riêng Biệt</span>
+          </div>
+        </div>
+
+        {/* Brand Header */}
+        <div className="flex flex-col items-center text-center">
+          {!logoError ? (
+            <img
+              src="/assets/aistudio/BATTLE_ULTRA_SEA_dd84808b.png"
+              alt="Logo BATTLE ULTRA SEA"
+              referrerPolicy="no-referrer"
+              onError={() => setLogoError(true)}
+              className="h-20 w-auto object-contain drop-shadow-[0_10px_22px_rgba(6,182,212,0.25)] sm:h-24"
+            />
+          ) : (
+            <div className="flex items-center gap-2 text-white">
+              <Anchor className="h-7 w-7 text-amber-400" />
+              <span className="font-display text-xl sm:text-2xl font-extrabold">BATTLE ULTRA SEA</span>
+            </div>
+          )}
+          <h1 className="mt-2 font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white">
+            Trợ Lý AI Khôi Phục Tài Khoản Tự Động
+          </h1>
+          <p className="mt-1 text-xs text-slate-400 max-w-xl">
+            Trò chuyện với AI · Xác thực chính chủ qua OTP Gmail · Tự động gửi link khôi phục sau 48H (Link có hiệu lực trong 15 phút)
+          </p>
+        </div>
+
+        {/* Account & Issue Summary Card */}
+        <div className="rounded-2xl border border-cyan-500/30 bg-[#0b192d]/90 p-4 sm:p-5 backdrop-blur-md">
+          <div className="mb-2 flex items-center gap-2 text-xs font-bold text-cyan-300">
+            <ShieldCheck className="h-4 w-4" />
+            <span>Hồ Sơ Yêu Cầu Đã Gửi Sang Trang AI</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div className="rounded-xl border border-slate-700/80 bg-[#071222] p-2.5">
+              <span className="text-[11px] text-slate-400 block">Người gửi:</span>
+              <strong className="text-white truncate block">{displayName}</strong>
+              <span className="text-[10px] text-slate-500">ID: {robloxId}</span>
+            </div>
+            <div className="rounded-xl border border-slate-700/80 bg-[#071222] p-2.5">
+              <span className="text-[11px] text-slate-400 block">Gmail liên hệ:</span>
+              <strong className="text-cyan-300 truncate font-mono block">{senderEmail}</strong>
+            </div>
+            <div className="rounded-xl border border-slate-700/80 bg-[#071222] p-2.5">
+              <span className="text-[11px] text-slate-400 block">Tài khoản cần khôi phục:</span>
+              <strong className="text-amber-300 truncate font-mono block">{loginAccountIdentifier}</strong>
+              <span className="text-[10px] text-amber-400/80">
+                Loại: {loginAccountType === 'gmail' ? 'Gmail' : 'Roblox'}
+              </span>
+            </div>
+            <div className="rounded-xl border border-slate-700/80 bg-[#071222] p-2.5">
+              <span className="text-[11px] text-slate-400 block">Lý do sự cố:</span>
+              <strong className="text-rose-300 truncate block">{loginIssueType}</strong>
+              <span className="text-[10px] text-slate-500">Không thể đăng nhập</span>
+            </div>
+          </div>
+        </div>
+
+        {/* AI Chat Box Container */}
+        <div className="rounded-2xl border border-cyan-500/40 bg-[#0b192d] p-4 sm:p-6 space-y-4 shadow-2xl">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700/60 pb-3">
+            <div className="flex items-center gap-2">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300">
+                <Bot className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-white">
+                  Hộp Thoại Trợ Lý AI Khôi Phục Tài Khoản
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  AI đang xử lý chi tiết mô tả và đồng hành xác minh tài khoản của bạn
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={resetAiRecoverySession}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-600/80 bg-[#071222] px-3 py-1 text-xs font-semibold text-slate-300 hover:border-cyan-400/60 hover:text-white cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Làm mới hội thoại</span>
+            </button>
+          </div>
+
+          {/* Transcript */}
+          <div className="h-96 sm:h-[420px] overflow-y-auto space-y-3 rounded-xl border border-slate-800 bg-[#071222] p-4">
+            {aiMessages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
+              >
+                <div className="mb-1 flex items-center gap-1.5 px-1 text-[11px] text-slate-400">
+                  {msg.role === 'assistant' ? (
+                    <>
+                      <Bot className="h-3 w-3 text-cyan-400" />
+                      <span className="font-semibold text-cyan-300">Trợ Lý AI</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-semibold text-amber-300">{displayName || 'Bạn'}</span>
+                    </>
+                  )}
+                </div>
+                <div
+                  className={`max-w-[90%] sm:max-w-[80%] rounded-2xl px-4 py-3 text-xs sm:text-sm leading-relaxed ${
+                    msg.isFinalOfficialNotice
+                      ? 'border border-emerald-400/80 bg-emerald-950/80 font-extrabold tracking-wide text-emerald-200 shadow-xl'
+                      : msg.role === 'user'
+                      ? 'border border-amber-400/40 bg-amber-500/15 text-amber-100 rounded-tr-xs'
+                      : 'border border-slate-700/80 bg-[#0d1e36] text-slate-100 rounded-tl-xs shadow-md'
+                  }`}
+                >
+                  {msg.text}
+                </div>
+              </div>
+            ))}
+            {aiSending && (
+              <div className="flex flex-col items-start">
+                <div className="mb-1 flex items-center gap-1.5 px-1 text-[11px] text-cyan-400">
+                  <Bot className="h-3 w-3 animate-spin text-cyan-400" />
+                  <span className="font-semibold">Trợ Lý AI đang phản hồi chi tiết mô tả của bạn...</span>
+                </div>
+                <div className="rounded-2xl rounded-tl-xs border border-slate-700/80 bg-[#0d1e36] px-4 py-3 text-xs text-cyan-300 animate-pulse">
+                  Đang phân tích thông tin và kiểm tra tài khoản...
+                </div>
+              </div>
+            )}
+            <div ref={aiChatEndRef} />
+          </div>
+
+          {aiError && (
+            <div className="rounded-xl border border-red-500/50 bg-red-950/50 px-4 py-3 text-xs text-red-200">
+              {aiError}
+            </div>
+          )}
+
+          {/* User Input Bar */}
+          {!aiScheduledResult && (
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={aiInput}
+                onChange={(e) => setAiInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleSendAiChat();
+                  }
+                }}
+                placeholder="Nhắn tin thêm cho AI nếu cần bổ sung thông tin..."
+                className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#071222] px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={aiSending || !aiInput.trim()}
+                onClick={() => void handleSendAiChat()}
+                className="inline-flex min-h-[46px] items-center gap-1.5 rounded-xl border border-cyan-400/70 bg-cyan-500/25 px-5 py-3 text-xs font-extrabold text-cyan-200 hover:bg-cyan-500/35 disabled:opacity-50 cursor-pointer shrink-0 transition-colors"
+              >
+                <Send className="h-4 w-4" />
+                <span>Gửi</span>
+              </button>
+            </div>
+          )}
+
+          {/* OTP Verification Step Section */}
+          {!aiScheduledResult ? (
+            <div className="rounded-xl border border-amber-400/50 bg-amber-500/10 p-4 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
+                <ShieldCheck className="h-4 w-4 shrink-0" />
+                <span>Xác Thực OTP Tài Khoản Gmail Cho AI Kiểm Tra</span>
+              </div>
+              <p className="text-xs text-slate-300">
+                Để AI xác thực đúng tài khoản chính chủ, hãy nhập địa chỉ Gmail bạn dùng để nhận mã OTP 6 số:
+              </p>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="email"
+                  value={aiOtpGmail}
+                  onChange={(e) => {
+                    setAiOtpGmail(e.target.value);
+                    setAiError(null);
+                  }}
+                  placeholder="Nhập địa chỉ Gmail để nhận OTP..."
+                  className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#0d1e36] px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={aiOtpSending || aiOtpVerifying}
+                  onClick={() => void handleRequestAiOtp()}
+                  className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-amber-400/70 bg-amber-500/20 px-5 py-2.5 text-xs font-bold text-amber-200 hover:bg-amber-500/30 disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  <span>
+                    {aiOtpSending
+                      ? 'Đang gửi OTP...'
+                      : aiOtpToken
+                      ? 'Gửi Lại Mã OTP'
+                      : 'Gửi Mã OTP Xác Thực'}
+                  </span>
+                </button>
+              </div>
+
+              {aiOtpToken && (
+                <div className="space-y-3 border-t border-slate-700/60 pt-3">
+                  {!aiOtpEmailSent && aiOtpMockCode && (
+                    <div className="rounded-lg border border-amber-400/40 bg-amber-500/20 px-3 py-2 text-center">
+                      <span className="text-xs text-amber-200">
+                        Mã OTP xác thực (máy chủ chưa cấu hình SMTP gửi ngoài):{' '}
+                      </span>
+                      <span className="font-mono text-base font-bold tracking-widest text-amber-300">
+                        {aiOtpMockCode}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={aiOtpCode}
+                      onChange={(e) => {
+                        const next = e.target.value.replace(/\D/g, '').slice(0, 6);
+                        setAiOtpCode(next);
+                        setAiError(null);
+                        if (next.length === 6) {
+                          void handleVerifyAiOtp(next);
+                        }
+                      }}
+                      placeholder="Nhập 6 chữ số OTP..."
+                      className="min-w-0 flex-1 rounded-xl border border-amber-400/60 bg-[#0d1e36] px-4 py-2.5 text-center font-mono text-xl font-bold tracking-[0.35em] text-amber-300 placeholder-slate-600 focus:border-amber-400 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={aiOtpVerifying || aiOtpCode.length !== 6}
+                      onClick={() => void handleVerifyAiOtp()}
+                      className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 cursor-pointer shrink-0"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>
+                        {aiOtpVerifying ? 'AI Đang Kiểm Tra...' : 'Xác Minh OTP'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="rounded-xl border border-emerald-500/60 bg-emerald-950/60 p-4 text-xs space-y-2 text-emerald-100 shadow-xl">
+              <div className="flex items-center gap-2 font-bold text-emerald-300 text-sm">
+                <Clock className="h-5 w-5 shrink-0" />
+                <span>Đã Lên Lịch Tự Động Gửi Link Khôi Phục Sau 48H</span>
+              </div>
+              <div className="rounded-lg border border-emerald-400/60 bg-emerald-900/50 p-3 text-center">
+                <span className="font-mono text-sm font-black tracking-wider text-emerald-200">
+                  CHÚNG TÔI SẼ GỬI 1 ĐƯỜNG LINK VÀO GMAIL BẠN TRONG VÒNG 48H
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-slate-300">
+                <div>
+                  Tài khoản:{' '}
+                  <strong className="font-mono text-white">
+                    {aiScheduledResult.targetIdentifier}
+                  </strong>{' '}
+                  ({aiScheduledResult.targetAuthType === 'gmail' ? 'Gmail' : 'Roblox'})
+                </div>
+                <div>
+                  Gmail nhận link tự động:{' '}
+                  <strong className="font-mono text-white">
+                    {aiScheduledResult.verifiedGmail}
+                  </strong>
+                </div>
+                <div>
+                  Thời gian gửi dự kiến:{' '}
+                  <strong className="text-amber-300">
+                    {new Date(aiScheduledResult.sendAt).toLocaleString('vi-VN')}
+                  </strong>
+                </div>
+                <div>
+                  Thời hạn liên kết:{' '}
+                  <strong className="text-cyan-300">15 phút</strong> sau khi nhận
+                </div>
+              </div>
+              <p className="text-[11px] text-emerald-300/80 pt-1">
+                Lưu ý quan trọng: Khi đủ 48 giờ, hệ thống sẽ tự động gửi đúng đường link tài khoản bị mất về địa chỉ Gmail đã xác thực thành công OTP. Đường link đặt lại mật khẩu có hiệu lực trong 15 phút.
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto w-full max-w-3xl px-3.5 pb-12 pt-4 sm:px-6 sm:pb-16 sm:pt-6">
@@ -1410,211 +1830,6 @@ export function SupportView({
                   <option value="Quên mật khẩu">Quên mật khẩu</option>
                   <option value="Tài khoản bị hack">Tài khoản bị hack</option>
                 </select>
-              </div>
-
-              {/* 4. Trợ Lý AI Khôi Phục Tài Khoản + Xác Thực OTP Gmail + Hẹn Gửi Link 48H */}
-              <div className="mt-2 rounded-2xl border border-cyan-500/40 bg-[#0b192d] p-3.5 sm:p-5 space-y-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700/60 pb-3">
-                  <div className="flex items-center gap-2">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300">
-                      <Bot className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-bold text-white">
-                        Trợ Lý AI Hỗ Trợ Khôi Phục Tài Khoản
-                      </h3>
-                      <p className="text-[11px] text-slate-400">
-                        Trò chuyện · Xác thực OTP Gmail · Tự động gửi link sau 48H
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={resetAiRecoverySession}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-600/80 bg-[#071222] px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:border-cyan-400/60 hover:text-white cursor-pointer"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    <span>Làm mới chat</span>
-                  </button>
-                </div>
-
-                {/* Chat Transcript */}
-                <div className="max-h-72 overflow-y-auto space-y-2.5 rounded-xl border border-slate-800 bg-[#071222] p-3">
-                  {aiMessages.map((msg) => (
-                    <div
-                      key={msg.id}
-                      className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                    >
-                      <div
-                        className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed ${
-                          msg.isFinalOfficialNotice
-                            ? 'border border-emerald-400/70 bg-emerald-950/70 font-extrabold tracking-wide text-emerald-200 shadow-lg'
-                            : msg.role === 'user'
-                            ? 'border border-amber-400/40 bg-amber-500/15 text-amber-100'
-                            : 'border border-slate-700/80 bg-[#0d1e36] text-slate-100'
-                        }`}
-                      >
-                        {msg.text}
-                      </div>
-                    </div>
-                  ))}
-                  {aiSending && (
-                    <div className="flex justify-start">
-                      <div className="rounded-2xl border border-slate-700/80 bg-[#0d1e36] px-3.5 py-2 text-xs text-cyan-300">
-                        Trợ Lý AI đang trả lời...
-                      </div>
-                    </div>
-                  )}
-                  <div ref={aiChatEndRef} />
-                </div>
-
-                {aiError && (
-                  <div className="rounded-xl border border-red-500/50 bg-red-950/50 px-3.5 py-2.5 text-xs text-red-200">
-                    {aiError}
-                  </div>
-                )}
-
-                {/* Chat Input Bar */}
-                {!aiScheduledResult && (
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={aiInput}
-                      onChange={(e) => setAiInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void handleSendAiChat();
-                        }
-                      }}
-                      placeholder="Nhắn tin với AI (ví dụ: Tôi quên mật khẩu / bị hack nick...)"
-                      className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#071222] px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      disabled={aiSending || !aiInput.trim()}
-                      onClick={() => void handleSendAiChat()}
-                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-cyan-400/60 bg-cyan-500/20 px-4 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/30 disabled:opacity-50 cursor-pointer shrink-0"
-                    >
-                      <Send className="h-3.5 w-3.5" />
-                      <span>Gửi</span>
-                    </button>
-                  </div>
-                )}
-
-                {/* OTP Verification Step Inside AI Recovery Flow */}
-                {!aiScheduledResult ? (
-                  <div
-                    className={`rounded-xl border p-3.5 space-y-3 transition-colors ${
-                      aiReadyForOtp || aiOtpToken
-                        ? 'border-amber-400/70 bg-amber-500/10'
-                        : 'border-slate-700/80 bg-[#071222]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
-                      <ShieldCheck className="h-4 w-4 shrink-0" />
-                      <span>Xác Thực OTP Tài Khoản Gmail Cho AI Kiểm Tra</span>
-                    </div>
-
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <input
-                        type="email"
-                        value={aiOtpGmail}
-                        onChange={(e) => {
-                          setAiOtpGmail(e.target.value);
-                          setAiError(null);
-                        }}
-                        placeholder="Nhập Gmail cần xác thực OTP..."
-                        className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#0d1e36] px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        disabled={aiOtpSending || aiOtpVerifying}
-                        onClick={() => void handleRequestAiOtp()}
-                        className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-amber-400/70 bg-amber-500/20 px-4 py-2 text-xs font-bold text-amber-200 hover:bg-amber-500/30 disabled:opacity-50 cursor-pointer shrink-0"
-                      >
-                        <KeyRound className="h-3.5 w-3.5" />
-                        <span>
-                          {aiOtpSending
-                            ? 'Đang gửi OTP...'
-                            : aiOtpToken
-                            ? 'Gửi Lại Mã OTP'
-                            : 'Gửi Mã OTP Xác Thực'}
-                        </span>
-                      </button>
-                    </div>
-
-                    {aiOtpToken && (
-                      <div className="space-y-2.5 border-t border-slate-700/60 pt-3">
-                        {!aiOtpEmailSent && aiOtpMockCode && (
-                          <div className="rounded-lg border border-amber-400/40 bg-amber-500/15 px-3 py-2 text-center">
-                            <span className="text-xs text-amber-200">
-                              Mã OTP xác thực (chưa bật SMTP):{' '}
-                            </span>
-                            <span className="font-mono text-sm font-bold tracking-widest text-amber-300">
-                              {aiOtpMockCode}
-                            </span>
-                          </div>
-                        )}
-                        <div className="flex flex-col sm:flex-row gap-2">
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            maxLength={6}
-                            value={aiOtpCode}
-                            onChange={(e) => {
-                              const next = e.target.value.replace(/\D/g, '').slice(0, 6);
-                              setAiOtpCode(next);
-                              setAiError(null);
-                              if (next.length === 6) {
-                                void handleVerifyAiOtp(next);
-                              }
-                            }}
-                            placeholder="Nhập 6 chữ số OTP..."
-                            className="min-w-0 flex-1 rounded-xl border border-amber-400/60 bg-[#0d1e36] px-4 py-2.5 text-center font-mono text-lg font-bold tracking-[0.35em] text-amber-300 placeholder-slate-600 focus:border-amber-400 focus:outline-none"
-                          />
-                          <button
-                            type="button"
-                            disabled={aiOtpVerifying || aiOtpCode.length !== 6}
-                            onClick={() => void handleVerifyAiOtp()}
-                            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 cursor-pointer shrink-0"
-                          >
-                            <CheckCircle2 className="h-4 w-4" />
-                            <span>
-                              {aiOtpVerifying ? 'AI Đang Kiểm Tra...' : 'Xác Minh OTP'}
-                            </span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="rounded-xl border border-emerald-500/50 bg-emerald-950/50 p-3.5 text-xs space-y-1.5 text-emerald-100">
-                    <div className="flex items-center gap-2 font-bold text-emerald-300">
-                      <Clock className="h-4 w-4 shrink-0" />
-                      <span>Đã Lên Lịch Tự Động Gửi Link Khôi Phục Sau 48H</span>
-                    </div>
-                    <p>
-                      Tài khoản:{' '}
-                      <strong className="font-mono text-white">
-                        {aiScheduledResult.targetIdentifier}
-                      </strong>{' '}
-                      ({aiScheduledResult.targetAuthType === 'gmail' ? 'Gmail' : 'Roblox'})
-                    </p>
-                    <p>
-                      Gmail nhận link tự động:{' '}
-                      <strong className="font-mono text-white">
-                        {aiScheduledResult.verifiedGmail}
-                      </strong>
-                    </p>
-                    <p>
-                      Thời gian dự kiến gửi link:{' '}
-                      <strong className="text-amber-300">
-                        {new Date(aiScheduledResult.sendAt).toLocaleString('vi-VN')}
-                      </strong>
-                    </p>
-                  </div>
-                )}
               </div>
             </div>
           )}
