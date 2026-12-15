@@ -605,6 +605,8 @@ export function SupportView({
           accountType: loginAccountType,
           accountIdentifier: loginAccountIdentifier.trim(),
           issueType: loginIssueType,
+          gmail: targetGmail,
+          autoDispatchOtp: true,
         }),
       });
 
@@ -612,12 +614,22 @@ export function SupportView({
         ok?: boolean;
         reply?: string;
         readyForOtp?: boolean;
+        otpToken?: string;
+        mockOtp?: string;
+        emailSent?: boolean;
         extractedGmail?: string;
         error?: string;
       }>(res);
 
-      if (data.readyForOtp) {
+      if (data.otpToken) {
+        setAiOtpToken(data.otpToken);
         setAiReadyForOtp(true);
+      }
+      if (data.mockOtp) {
+        setAiOtpMockCode(data.mockOtp);
+      }
+      if (typeof data.emailSent === 'boolean') {
+        setAiOtpEmailSent(data.emailSent);
       }
       if (data.extractedGmail && !aiOtpGmail.trim()) {
         setAiOtpGmail(data.extractedGmail);
@@ -626,7 +638,7 @@ export function SupportView({
       const replyText =
         data.ok && data.reply
           ? data.reply
-          : `Tôi đã tiếp nhận chi tiết mô tả của bạn về sự cố "${loginIssueType}" của tài khoản ${loginAccountIdentifier.trim()}. Để xác minh quyền sở hữu chính chủ và tự động lên lịch gửi liên kết đặt lại mật khẩu sau 48H, bạn hãy bấm "Gửi Mã OTP Xác Thực" vào Gmail ở khung bên dưới để tôi kiểm tra nhé!`;
+          : `Tôi đã tiếp nhận chi tiết mô tả của bạn về sự cố "${loginIssueType}" của tài khoản ${loginAccountIdentifier.trim()}.\n\nCHÚNG TÔI SẼ GỬI 1 MÃ XÁC THỰC ĐỂ KHỚP VỚI GMAIL CỦA BẠN TRÁNH BỊ KẺ XẤU CHIẾM ĐOẠT\n\nMã OTP xác thực đã được gửi tới Gmail ${targetGmail}. Bạn hãy nhập trực tiếp mã OTP vào khung chat này để AI kiểm tra ngay nhé!`;
 
       setAiMessages((prev) => [
         ...prev,
@@ -642,7 +654,7 @@ export function SupportView({
         {
           id: `ai-reply-fallback-${Date.now() + 2}`,
           role: 'assistant',
-          text: `Tôi đã tiếp nhận chi tiết mô tả của bạn về sự cố "${loginIssueType}" của tài khoản ${loginAccountIdentifier.trim()}. Để bảo vệ tài khoản và xác minh quyền sở hữu chính chủ, bạn hãy bấm gửi mã OTP xác thực tới Gmail ở mục bên dưới để tôi kiểm tra nhé!`,
+          text: `Tôi đã tiếp nhận chi tiết mô tả của bạn về sự cố "${loginIssueType}" của tài khoản ${loginAccountIdentifier.trim()}.\n\nCHÚNG TÔI SẼ GỬI 1 MÃ XÁC THỰC ĐỂ KHỚP VỚI GMAIL CỦA BẠN TRÁNH BỊ KẺ XẤU CHIẾM ĐOẠT\n\nMã OTP xác thực đã được gửi tới Gmail ${targetGmail}. Bạn hãy nhập trực tiếp mã OTP vào khung chat này để AI kiểm tra ngay nhé!`,
         },
       ]);
     } finally {
@@ -715,6 +727,12 @@ export function SupportView({
     setAiInput('');
     setAiError(null);
     setAiSending(true);
+
+    const targetGmail =
+      loginAccountType === 'gmail' && loginAccountIdentifier.trim()
+        ? loginAccountIdentifier.trim()
+        : senderEmail.trim() || aiOtpGmail.trim();
+
     try {
       const res = await apiFetch('/api/support/ai-chat', {
         method: 'POST',
@@ -725,12 +743,25 @@ export function SupportView({
           accountType: loginAccountType,
           accountIdentifier: loginAccountIdentifier.trim(),
           issueType: loginIssueType,
+          gmail: targetGmail,
+          otpToken: aiOtpToken,
         }),
       });
       const data = await readJsonSafe<{
         ok?: boolean;
         reply?: string;
+        verified?: boolean;
+        finalMessage?: string;
         readyForOtp?: boolean;
+        otpToken?: string;
+        mockOtp?: string;
+        scheduledReset?: {
+          id: string;
+          targetIdentifier: string;
+          targetAuthType: 'gmail' | 'roblox';
+          verifiedGmail: string;
+          sendAt: string;
+        };
         extractedAccountType?: 'gmail' | 'roblox' | '';
         extractedAccountIdentifier?: string;
         extractedGmail?: string;
@@ -739,6 +770,32 @@ export function SupportView({
       }>(res);
       if (!res.ok || !data.reply) {
         throw new Error(data.error || 'Trợ Lý AI không phản hồi được. Vui lòng thử lại.');
+      }
+
+      if (data.verified && data.scheduledReset) {
+        setAiScheduledResult(data.scheduledReset);
+        setAiOtpToken('');
+        setAiOtpMockCode(null);
+        setAiMessages((prev) => [
+          ...prev,
+          {
+            id: `ai-verified-${Date.now()}`,
+            role: 'assistant',
+            text:
+              data.reply ||
+              data.finalMessage ||
+              'CHÚNG TÔI SẼ GỬI 1 ĐƯỜNG LINK VÀO GMAIL BẠN TRONG VÒNG 48H',
+            isFinalOfficialNotice: true,
+          },
+        ]);
+        return;
+      }
+
+      if (data.otpToken) {
+        setAiOtpToken(data.otpToken);
+      }
+      if (data.mockOtp) {
+        setAiOtpMockCode(data.mockOtp);
       }
 
       if (
@@ -1077,118 +1134,40 @@ export function SupportView({
             </div>
           )}
 
-          {/* User Input Bar */}
-          {!aiScheduledResult && (
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={aiInput}
-                onChange={(e) => setAiInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void handleSendAiChat();
-                  }
-                }}
-                placeholder="Nhắn tin thêm cho AI nếu cần bổ sung thông tin..."
-                className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#071222] px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
-              />
-              <button
-                type="button"
-                disabled={aiSending || !aiInput.trim()}
-                onClick={() => void handleSendAiChat()}
-                className="inline-flex min-h-[46px] items-center gap-1.5 rounded-xl border border-cyan-400/70 bg-cyan-500/25 px-5 py-3 text-xs font-extrabold text-cyan-200 hover:bg-cyan-500/35 disabled:opacity-50 cursor-pointer shrink-0 transition-colors"
-              >
-                <Send className="h-4 w-4" />
-                <span>Gửi</span>
-              </button>
-            </div>
-          )}
+          {/* User Input Bar (Enter messages or 6-digit OTP directly in chat) */}
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={aiInput}
+              onChange={(e) => setAiInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSendAiChat();
+                }
+              }}
+              placeholder={
+                aiScheduledResult
+                  ? 'Đã lên lịch gửi link sau 48H thành công. Bạn có thể trò chuyện thêm...'
+                  : aiOtpToken
+                  ? 'Nhập mã OTP 6 chữ số vào đây để AI kiểm tra...'
+                  : 'Nhắn tin với Trợ Lý AI...'
+              }
+              className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#071222] px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={aiSending || !aiInput.trim()}
+              onClick={() => void handleSendAiChat()}
+              className="inline-flex min-h-[46px] items-center gap-1.5 rounded-xl border border-cyan-400/70 bg-cyan-500/25 px-5 py-3 text-xs font-extrabold text-cyan-200 hover:bg-cyan-500/35 disabled:opacity-50 cursor-pointer shrink-0 transition-colors"
+            >
+              <Send className="h-4 w-4" />
+              <span>Gửi</span>
+            </button>
+          </div>
 
-          {/* OTP Verification Step Section */}
-          {!aiScheduledResult ? (
-            <div className="rounded-xl border border-amber-400/50 bg-amber-500/10 p-4 space-y-3">
-              <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
-                <ShieldCheck className="h-4 w-4 shrink-0" />
-                <span>Xác Thực OTP Tài Khoản Gmail Cho AI Kiểm Tra</span>
-              </div>
-              <p className="text-xs text-slate-300">
-                Để AI xác thực đúng tài khoản chính chủ, hãy nhập địa chỉ Gmail bạn dùng để nhận mã OTP 6 số:
-              </p>
-
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="email"
-                  value={aiOtpGmail}
-                  onChange={(e) => {
-                    setAiOtpGmail(e.target.value);
-                    setAiError(null);
-                  }}
-                  placeholder="Nhập địa chỉ Gmail để nhận OTP..."
-                  className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#0d1e36] px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={aiOtpSending || aiOtpVerifying}
-                  onClick={() => void handleRequestAiOtp()}
-                  className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-amber-400/70 bg-amber-500/20 px-5 py-2.5 text-xs font-bold text-amber-200 hover:bg-amber-500/30 disabled:opacity-50 cursor-pointer shrink-0"
-                >
-                  <KeyRound className="h-3.5 w-3.5" />
-                  <span>
-                    {aiOtpSending
-                      ? 'Đang gửi OTP...'
-                      : aiOtpToken
-                      ? 'Gửi Lại Mã OTP'
-                      : 'Gửi Mã OTP Xác Thực'}
-                  </span>
-                </button>
-              </div>
-
-              {aiOtpToken && (
-                <div className="space-y-3 border-t border-slate-700/60 pt-3">
-                  {!aiOtpEmailSent && aiOtpMockCode && (
-                    <div className="rounded-lg border border-amber-400/40 bg-amber-500/20 px-3 py-2 text-center">
-                      <span className="text-xs text-amber-200">
-                        Mã OTP xác thực (máy chủ chưa cấu hình SMTP gửi ngoài):{' '}
-                      </span>
-                      <span className="font-mono text-base font-bold tracking-widest text-amber-300">
-                        {aiOtpMockCode}
-                      </span>
-                    </div>
-                  )}
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      value={aiOtpCode}
-                      onChange={(e) => {
-                        const next = e.target.value.replace(/\D/g, '').slice(0, 6);
-                        setAiOtpCode(next);
-                        setAiError(null);
-                        if (next.length === 6) {
-                          void handleVerifyAiOtp(next);
-                        }
-                      }}
-                      placeholder="Nhập 6 chữ số OTP..."
-                      className="min-w-0 flex-1 rounded-xl border border-amber-400/60 bg-[#0d1e36] px-4 py-2.5 text-center font-mono text-xl font-bold tracking-[0.35em] text-amber-300 placeholder-slate-600 focus:border-amber-400 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      disabled={aiOtpVerifying || aiOtpCode.length !== 6}
-                      onClick={() => void handleVerifyAiOtp()}
-                      className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 cursor-pointer shrink-0"
-                    >
-                      <CheckCircle2 className="h-4 w-4" />
-                      <span>
-                        {aiOtpVerifying ? 'AI Đang Kiểm Tra...' : 'Xác Minh OTP'}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          ) : (
+          {/* Scheduled notice card if completed */}
+          {aiScheduledResult && (
             <div className="rounded-xl border border-emerald-500/60 bg-emerald-950/60 p-4 text-xs space-y-2 text-emerald-100 shadow-xl">
               <div className="flex items-center gap-2 font-bold text-emerald-300 text-sm">
                 <Clock className="h-5 w-5 shrink-0" />

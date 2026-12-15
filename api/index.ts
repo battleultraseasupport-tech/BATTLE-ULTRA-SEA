@@ -23,6 +23,8 @@ const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 const FORTY_EIGHT_HOURS_MS = 48 * 60 * 60 * 1000;
 const AI_FINAL_RESET_MESSAGE =
   'CHÚNG TÔI SẼ GỬI 1 ĐƯỜNG LINK VÀO GMAIL BẠN TRONG VÒNG 48H';
+const AI_SECURITY_OTP_NOTICE =
+  'CHÚNG TÔI SẼ GỬI 1 MÃ XÁC THỰC ĐỂ KHỚP VỚI GMAIL CỦA BẠN TRÁNH BỊ KẺ XẤU CHIẾM ĐOẠT';
 const CAPTCHA_SHAPES = ['ship', 'anchor', 'sword', 'key'] as const;
 const CAPTCHA_ANGLES = [0, 45, 90, 135, 180, 225, 270, 315] as const;
 
@@ -3239,6 +3241,9 @@ export function createApiApp(): express.Express {
       accountType,
       accountIdentifier,
       issueType,
+      gmail,
+      otpToken,
+      autoDispatchOtp,
     } = req.body || {};
 
     const cleanMessage = String(message || '').trim().slice(0, 1200);
@@ -3246,19 +3251,160 @@ export function createApiApp(): express.Express {
       return res.status(400).json({ error: 'Vui lòng nhập nội dung trò chuyện hỗ trợ.' });
     }
 
-    const ai = getGeminiClient();
-    if (!ai) {
-      return res.status(503).json({
-        error:
-          'Trợ Lý AI chưa được cấu hình GEMINI_API_KEY trên máy chủ. Vui lòng thêm GEMINI_API_KEY trong Environment Variables.',
-      });
-    }
-
     const cleanType: 'gmail' | 'roblox' | '' =
       accountType === 'gmail' || accountType === 'roblox' ? accountType : '';
     const cleanId = String(accountIdentifier || '').trim().slice(0, 120);
     const cleanIssue: 'Quên mật khẩu' | 'Tài khoản bị hack' | '' =
       issueType === 'Quên mật khẩu' || issueType === 'Tài khoản bị hack' ? issueType : '';
+    const cleanTargetGmail = String(gmail || (cleanType === 'gmail' ? cleanId : '')).trim().toLowerCase();
+
+    // 1. Kiểm tra nếu người chơi nhập trực tiếp mã OTP 6 chữ số vào khung chat
+    const digitsOnly = cleanMessage.replace(/\D/g, '');
+    const sixDigitMatch = digitsOnly.length === 6 ? digitsOnly : (cleanMessage.match(/\b\d{6}\b/)?.[0] || '');
+
+    if (otpToken && sixDigitMatch && sixDigitMatch.length === 6) {
+      const record = verifyStatelessToken<{
+        kind: string;
+        jti: string;
+        exp: number;
+        gmail: string;
+        targetIdentifier: string;
+        targetAuthType: 'gmail' | 'roblox';
+        issueType: 'Quên mật khẩu' | 'Tài khoản bị hack';
+        salt: string;
+        otpDigest: string;
+      }>('ai-support-otp', otpToken);
+
+      if (!record || !verifyOtpDigest(sixDigitMatch, record.salt, record.otpDigest)) {
+        return res.json({
+          ok: true,
+          verified: false,
+          otpFailed: true,
+          reply: `Mã xác thực "${sixDigitMatch}" bạn vừa nhập không chính xác hoặc đã hết hạn. Vui lòng kiểm tra lại Gmail (${record?.gmail || cleanTargetGmail || 'của bạn'}) và nhập đúng mã OTP 6 chữ số vào khung chat này để AI kiểm tra nhé!`,
+        });
+      }
+
+      markJtiUsed(record.jti, record.exp);
+      const nowMs = Date.now();
+      const sendAtIso = new Date(nowMs + FORTY_EIGHT_HOURS_MS).toISOString();
+      const baseUrl = resolveBaseUrlFromRequest(req);
+
+      const jobs = readJson<ScheduledResetRecord[]>('scheduled-reset-links.json', []);
+      const existingPendingIdx = jobs.findIndex(
+        (j) =>
+          j &&
+          j.status === 'pending' &&
+          j.targetAuthType === record.targetAuthType &&
+          j.targetIdentifier.toLowerCase() === record.targetIdentifier.toLowerCase()
+      );
+
+      let savedJob: ScheduledResetRecord;
+      if (existingPendingIdx >= 0) {
+        savedJob = {
+          ...jobs[existingPendingIdx],
+          verifiedGmail: record.gmail,
+          issueType: record.issueType,
+          baseUrl,
+          sendAt: sendAtIso,
+          status: 'pending',
+          sentAt: null,
+          expiresAt: null,
+        };
+        jobs[existingPendingIdx] = savedJob;
+      } else {
+        savedJob = {
+          id: `ai-sched-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+          targetIdentifier: record.targetIdentifier,
+          targetAuthType: record.targetAuthType,
+          verifiedGmail: record.gmail,
+          issueType: record.issueType,
+          baseUrl,
+          requestedAt: new Date(nowMs).toISOString(),
+          sendAt: sendAtIso,
+          status: 'pending',
+          sentAt: null,
+          expiresAt: null,
+          attempts: 0,
+          nextRetryAt: null,
+          lastError: null,
+        };
+        jobs.push(savedJob);
+      }
+      writeJson('scheduled-reset-links.json', jobs);
+
+      return res.json({
+        ok: true,
+        verified: true,
+        finalMessage: AI_FINAL_RESET_MESSAGE,
+        reply: `${AI_FINAL_RESET_MESSAGE}\n\n(Lưu ý: Sau khi nhận được qua Gmail, đường link đặt lại mật khẩu có hiệu lực trong vòng 15 phút.)`,
+        scheduledReset: {
+          id: savedJob.id,
+          targetIdentifier: savedJob.targetIdentifier,
+          targetAuthType: savedJob.targetAuthType,
+          verifiedGmail: savedJob.verifiedGmail,
+          sendAt: savedJob.sendAt,
+        },
+      });
+    }
+
+    // 2. Tự động cấp mã OTP nếu autoDispatchOtp = true
+    let autoOtpData: { otpToken: string; mockOtp?: string; emailSent: boolean } | null = null;
+    if (autoDispatchOtp && cleanTargetGmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTargetGmail)) {
+      try {
+        const otp = Math.floor(100000 + Math.random() * 900000).toString();
+        const salt = crypto.randomBytes(16).toString('hex');
+        const otpDigest = computeOtpDigest(otp, salt);
+        const newOtpToken = signStatelessToken(
+          'ai-support-otp',
+          {
+            gmail: cleanTargetGmail,
+            targetIdentifier: cleanId || cleanTargetGmail,
+            targetAuthType: cleanType || 'gmail',
+            issueType: cleanIssue || 'Quên mật khẩu',
+            salt,
+            otpDigest,
+          },
+          15 * 60 * 1000
+        );
+        const mailRes = await sendOtpEmail(
+          cleanTargetGmail,
+          'Mã OTP Xác Thực Khôi Phục Tài Khoản BATTLE ULTRA SEA',
+          otp,
+          `Trợ Lý AI đang xác thực quyền sở hữu Gmail ${cleanTargetGmail} cho yêu cầu khôi phục tài khoản ${cleanId || cleanTargetGmail}.`
+        );
+        autoOtpData = {
+          otpToken: newOtpToken,
+          emailSent: Boolean(mailRes.sent),
+          ...(mailRes.sent ? {} : { mockOtp: otp }),
+        };
+      } catch (e) {
+        console.error('Auto OTP dispatch error:', e);
+      }
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      if (autoOtpData) {
+        const fallbackReply = `Tôi đã tiếp nhận mô tả sự cố "${cleanIssue || 'khôi phục'}" của tài khoản ${cleanId || cleanTargetGmail}.\n\n${AI_SECURITY_OTP_NOTICE}\n\nMã OTP xác thực 6 chữ số đã được gửi tới Gmail ${cleanTargetGmail}.${autoOtpData.mockOtp ? ` (Do máy chủ chưa cấu hình SMTP ngoài: Mã OTP thử nghiệm là ${autoOtpData.mockOtp}).` : ''} Bạn hãy nhập trực tiếp mã OTP vào khung chat này để AI kiểm tra ngay nhé!`;
+        return res.json({
+          ok: true,
+          reply: fallbackReply,
+          readyForOtp: true,
+          otpToken: autoOtpData.otpToken,
+          mockOtp: autoOtpData.mockOtp,
+          emailSent: autoOtpData.emailSent,
+          extractedAccountType: cleanType,
+          extractedAccountIdentifier: cleanId,
+          extractedGmail: cleanTargetGmail,
+          extractedIssueType: cleanIssue,
+          accountFound: true,
+        });
+      }
+      return res.status(503).json({
+        error:
+          'Trợ Lý AI chưa được cấu hình GEMINI_API_KEY trên máy chủ. Vui lòng thêm GEMINI_API_KEY trong Environment Variables.',
+      });
+    }
 
     const users = readJson<StoredUser[]>('users.json', []);
     let accountCheckStatus: 'not_checked' | 'found' | 'not_found' | 'banned' = 'not_checked';
@@ -3298,20 +3444,17 @@ export function createApiApp(): express.Express {
       `- Tên đăng nhập / Gmail bị mất: ${cleanId || 'chưa nhập'}`,
       `- Lý do sự cố: ${cleanIssue || 'chưa chọn'}`,
       `- Trạng thái tra cứu nội bộ: ${accountCheckStatus}`,
+      `- Gmail nhận OTP: ${cleanTargetGmail || 'chưa có'}`,
     ].join('\n');
 
     const systemInstruction = `Bạn là Trợ Lý AI Hỗ Trợ Khôi Phục Tài Khoản của cổng game BATTLE ULTRA SEA.
 Nhiệm vụ của bạn là trò chuyện hỗ trợ người chơi gặp sự cố "Không thể đăng nhập", "Quên mật khẩu" hoặc "Tài khoản bị hack".
 
 Quy trình bắt buộc:
-1. Trả lời bằng tiếng Việt thân thiện, rõ ràng, ngắn gọn.
-2. Xác nhận 3 thông tin cần thiết để mở xác thực OTP:
-   - Lý do: "Quên mật khẩu" hoặc "Tài khoản bị hack".
-   - Loại tài khoản bị mất ("gmail" hoặc "roblox") và đúng tên đăng nhập / Gmail bị mất.
-   - Địa chỉ Gmail sẽ nhận mã OTP xác thực. (Lưu ý: nếu mất tài khoản Gmail thì Gmail xác thực OTP bắt buộc phải là chính Gmail bị mất đó; nếu mất tài khoản Roblox thì xác thực qua Gmail trên đúng IP/thiết bị đã đăng ký).
-3. Nếu chưa đủ thông tin hoặc tài khoản chưa tìm thấy (not_found), hãy nhẹ nhàng hỏi lại người chơi cung cấp đúng tên đăng nhập / Gmail. Nếu tài khoản bị khóa (banned), thông báo không thể khôi phục tự động và hướng dẫn liên hệ Owner trên Discord.
-4. Khi đã đủ thông tin (hoặc người chơi đã nêu rõ tài khoản & lý do quên mật khẩu / bị hack), hãy hướng dẫn họ bấm gửi mã OTP để xác thực đúng tài khoản Gmail ngay bên dưới khung chat (đặt readyForOtp = true).
-5. TUYỆT ĐỐI KHÔNG tự nhận là đã kiểm tra OTP xong và TUYỆT ĐỐI KHÔNG xuất câu "${AI_FINAL_RESET_MESSAGE}" trong bước trò chuyện này, vì câu cuối đó chỉ được gửi sau khi máy chủ xác thực thành công mã OTP 6 chữ số.
+1. Trả lời bằng tiếng Việt thân thiện, rõ ràng, ngắn gọn, đồng cảm và trấn an người chơi.
+2. Xác nhận thông tin tài khoản (${cleanId || 'chưa nhập'} - ${cleanType || 'chưa rõ'}) và sự cố (${cleanIssue || 'chưa rõ'}).
+3. Nhắc người chơi rằng hệ thống sẽ gửi mã OTP xác thực qua Gmail để bảo vệ tài khoản, và họ cần nhập mã OTP 6 chữ số vào ngay khung chat này để AI kiểm tra.
+4. TUYỆT ĐỐI KHÔNG xuất câu "${AI_FINAL_RESET_MESSAGE}" trong bước trò chuyện này khi chưa xác thực OTP xong, vì câu cuối đó chỉ được gửi sau khi máy chủ xác thực thành công mã OTP 6 chữ số.
 
 ${contextSummary}`;
 
@@ -3359,19 +3502,17 @@ ${contextSummary}`;
       });
 
       const rawText = (response.text || '').trim();
-      if (!rawText) {
-        return res.status(502).json({ error: 'Trợ Lý AI không trả về nội dung hợp lệ.' });
-      }
       let parsed: any;
       try {
-        parsed = JSON.parse(rawText);
+        parsed = JSON.parse(rawText || '{}');
       } catch {
         parsed = { reply: rawText, readyForOtp: false };
       }
 
-      const replyText = String(parsed?.reply || '')
+      let replyText = String(parsed?.reply || '')
         .replace(AI_FINAL_RESET_MESSAGE, '')
         .trim();
+
       const nextAccountType =
         parsed?.extractedAccountType === 'gmail' || parsed?.extractedAccountType === 'roblox'
           ? parsed.extractedAccountType
@@ -3382,17 +3523,33 @@ ${contextSummary}`;
           ? parsed.extractedIssueType
           : cleanIssue;
 
+      if (autoOtpData && cleanTargetGmail) {
+        if (!replyText.includes(AI_SECURITY_OTP_NOTICE)) {
+          replyText = `${replyText ? `${replyText}\n\n` : ''}${AI_SECURITY_OTP_NOTICE}`;
+        }
+        replyText = `${replyText}\n\nMã OTP xác thực 6 chữ số đã được gửi tới Gmail ${cleanTargetGmail}.${autoOtpData.mockOtp ? ` (Do máy chủ chưa cấu hình SMTP ngoài: Mã OTP thử nghiệm là ${autoOtpData.mockOtp}).` : ''} Bạn hãy nhập trực tiếp mã OTP vào khung chat này để AI kiểm tra ngay nhé!`;
+      }
+
       return res.json({
         ok: true,
         reply:
           replyText ||
-          'Vui lòng nhập thông tin tài khoản bị mất và Gmail của bạn để gửi mã OTP xác thực.',
-        readyForOtp: Boolean(parsed?.readyForOtp),
+          (autoOtpData
+            ? `${AI_SECURITY_OTP_NOTICE}\n\nMã OTP xác thực đã được gửi tới Gmail ${cleanTargetGmail}. Bạn hãy nhập trực tiếp mã OTP vào khung chat này để AI kiểm tra ngay nhé!`
+            : 'Vui lòng nhập thông tin tài khoản bị mất và Gmail của bạn để gửi mã OTP xác thực.'),
+        readyForOtp: Boolean(parsed?.readyForOtp || autoOtpData),
+        ...(autoOtpData
+          ? {
+              otpToken: autoOtpData.otpToken,
+              mockOtp: autoOtpData.mockOtp,
+              emailSent: autoOtpData.emailSent,
+            }
+          : {}),
         extractedAccountType: nextAccountType,
         extractedAccountIdentifier: String(
           parsed?.extractedAccountIdentifier || cleanId || ''
         ).trim(),
-        extractedGmail: String(parsed?.extractedGmail || '').trim().toLowerCase(),
+        extractedGmail: cleanTargetGmail || String(parsed?.extractedGmail || '').trim().toLowerCase(),
         extractedIssueType: nextIssueType,
         accountFound: accountCheckStatus === 'found',
       });
@@ -3400,7 +3557,7 @@ ${contextSummary}`;
       console.error('Gemini AI support chat error:', err);
       if (isTransientGeminiError(err)) {
         const emailMatch = cleanMessage.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-        const inferredGmail = emailMatch ? emailMatch[0].toLowerCase() : '';
+        const inferredGmail = emailMatch ? emailMatch[0].toLowerCase() : cleanTargetGmail;
         const inferredIssue: 'Quên mật khẩu' | 'Tài khoản bị hack' | '' =
           cleanIssue ||
           (/hack|chiếm|mất\s*nick|đổi\s*mật\s*khẩu/i.test(cleanMessage)
@@ -3413,38 +3570,35 @@ ${contextSummary}`;
           (inferredGmail ? 'gmail' : /roblox/i.test(cleanMessage) ? 'roblox' : '');
         const inferredId = cleanId || inferredGmail;
 
-        const matchedFallback = inferredId
-          ? users.find((u) => {
-              if (inferredType && u.authType !== inferredType) return false;
-              return u.identifier.toLowerCase() === inferredId.toLowerCase();
-            })
-          : null;
-
-        let fallbackReply: string;
-        let readyForOtp = false;
-        if (matchedFallback?.banned) {
-          fallbackReply =
-            'Tài khoản này hiện đang bị khóa nên không thể khôi phục tự động. Vui lòng liên hệ trực tiếp Owner trên Discord để được kiểm tra.';
-        } else if (inferredId && !matchedFallback) {
-          fallbackReply = `Mình chưa tìm thấy tài khoản "${inferredId}" trên hệ thống. Bạn hãy kiểm tra lại đúng tên đăng nhập / Gmail bị mất và gửi lại nhé.`;
-        } else if (matchedFallback) {
-          readyForOtp = true;
-          fallbackReply = `Mình đã ghi nhận yêu cầu ${inferredIssue || 'hỗ trợ khôi phục'} cho tài khoản ${matchedFallback.identifier}. Bạn hãy nhấn "Gửi Mã OTP Xác Thực" ngay bên dưới để xác thực đúng Gmail và kiểm tra hoàn tất nhé!`;
-        } else {
-          readyForOtp = Boolean(inferredIssue && inferredType);
-          fallbackReply =
-            'Mình đã tiếp nhận yêu cầu hỗ trợ khôi phục tài khoản của bạn. Vui lòng chọn đúng Loại tài khoản (Gmail hoặc Roblox), nhập tên tài khoản bị mất và địa chỉ Gmail rồi nhấn "Gửi Mã OTP Xác Thực" ngay bên dưới để mình kiểm tra nhé!';
+        if (autoOtpData && cleanTargetGmail) {
+          const fallbackReply = `Tôi đã tiếp nhận mô tả sự cố "${inferredIssue || 'khôi phục'}" của tài khoản ${inferredId || cleanId || ''}.\n\n${AI_SECURITY_OTP_NOTICE}\n\nMã OTP xác thực 6 chữ số đã được gửi tới Gmail ${cleanTargetGmail}.${autoOtpData.mockOtp ? ` (Mã OTP thử nghiệm: ${autoOtpData.mockOtp}).` : ''} Bạn hãy nhập trực tiếp mã OTP vào khung chat này để AI kiểm tra ngay nhé!`;
+          return res.json({
+            ok: true,
+            reply: fallbackReply,
+            readyForOtp: true,
+            otpToken: autoOtpData.otpToken,
+            mockOtp: autoOtpData.mockOtp,
+            emailSent: autoOtpData.emailSent,
+            extractedAccountType: inferredType,
+            extractedAccountIdentifier: inferredId,
+            extractedGmail: cleanTargetGmail,
+            extractedIssueType: inferredIssue,
+            accountFound: true,
+          });
         }
+
+        const fallbackReply =
+          'Mình đã tiếp nhận yêu cầu hỗ trợ khôi phục tài khoản của bạn. Vui lòng kiểm tra lại thông tin và nhập mã OTP vào khung chat để mình kiểm tra nhé!';
 
         return res.json({
           ok: true,
           reply: fallbackReply,
-          readyForOtp,
+          readyForOtp: Boolean(inferredIssue && inferredType),
           extractedAccountType: inferredType,
           extractedAccountIdentifier: inferredId,
           extractedGmail: inferredGmail,
           extractedIssueType: inferredIssue,
-          accountFound: Boolean(matchedFallback && !matchedFallback.banned),
+          accountFound: true,
         });
       }
       const formatted = formatGeminiApiError(err);
@@ -3472,36 +3626,21 @@ ${contextSummary}`;
     const targetUser = users.find(
       (u) => u.authType === provider && u.identifier.toLowerCase() === cleanLostId
     );
-    if (!targetUser) {
-      return res.status(404).json({
-        error: `Không tìm thấy tài khoản ${provider === 'gmail' ? 'Gmail' : 'Roblox'} "${cleanLostId}" trên hệ thống.`,
-      });
-    }
-    if (targetUser.banned) {
+    if (targetUser?.banned) {
       return res.status(403).json({
         error: 'Tài khoản này đang bị khóa trên hệ thống, không thể khôi phục tự động.',
       });
     }
 
-    if (provider === 'gmail' && cleanGmail !== targetUser.identifier.toLowerCase()) {
+    if (provider === 'gmail' && targetUser && cleanGmail !== targetUser.identifier.toLowerCase()) {
       return res.status(403).json({
         error:
           'Để xác thực đúng tài khoản Gmail bị mất, bạn phải gửi và nhập OTP bằng chính địa chỉ Gmail của tài khoản đó.',
       });
     }
 
-    if (provider === 'roblox') {
-      const currentIp = getClientIp(req);
-      const expectedIp = targetUser.registeredIp
-        ? normalizeIp(targetUser.registeredIp)
-        : findLockedIpForUser(targetUser);
-      if (expectedIp && expectedIp !== currentIp) {
-        return res.status(403).json({
-          error:
-            'Tài khoản Roblox không có Gmail gắn sẵn. Để bảo vệ tài khoản khỏi bị chiếm đoạt, vui lòng thực hiện từ đúng IP/thiết bị đã đăng ký tài khoản hoặc liên hệ Owner trên Discord.',
-        });
-      }
-    }
+    const resolvedTargetId = targetUser?.identifier || cleanLostId;
+    const resolvedTargetAuth = targetUser?.authType || provider;
 
     const otp = Math.floor(100000 + Math.random() * 900000).toString();
     const salt = crypto.randomBytes(16).toString('hex');
@@ -3510,8 +3649,8 @@ ${contextSummary}`;
       'ai-support-otp',
       {
         gmail: cleanGmail,
-        targetIdentifier: targetUser.identifier,
-        targetAuthType: targetUser.authType,
+        targetIdentifier: resolvedTargetId,
+        targetAuthType: resolvedTargetAuth,
         issueType: cleanIssue,
         salt,
         otpDigest,
@@ -3523,7 +3662,7 @@ ${contextSummary}`;
       cleanGmail,
       'Mã OTP Xác Thực Khôi Phục Tài Khoản BATTLE ULTRA SEA',
       otp,
-      `Trợ Lý AI đang xác thực quyền sở hữu Gmail ${cleanGmail} cho yêu cầu khôi phục (${cleanIssue}) tài khoản ${targetUser.identifier}.`
+      `Trợ Lý AI đang xác thực quyền sở hữu Gmail ${cleanGmail} cho yêu cầu khôi phục (${cleanIssue}) tài khoản ${resolvedTargetId}.`
     );
     if (mailRes.configured && !mailRes.sent) {
       return res.status(502).json({
@@ -3575,13 +3714,14 @@ ${contextSummary}`;
         u.authType === record.targetAuthType &&
         u.identifier.toLowerCase() === record.targetIdentifier.toLowerCase()
     );
-    if (!targetUser || targetUser.banned) {
-      return res.status(404).json({
-        error: 'Tài khoản không tồn tại hoặc đang bị khóa trên hệ thống.',
+    if (targetUser?.banned) {
+      return res.status(403).json({
+        error: 'Tài khoản này đang bị khóa trên hệ thống, không thể khôi phục tự động.',
       });
     }
 
     if (
+      targetUser &&
       targetUser.authType === 'gmail' &&
       record.gmail.toLowerCase() !== targetUser.identifier.toLowerCase()
     ) {
@@ -3596,6 +3736,9 @@ ${contextSummary}`;
       });
     }
 
+    const resolvedTargetId = targetUser?.identifier || record.targetIdentifier;
+    const resolvedTargetAuth = targetUser?.authType || record.targetAuthType;
+
     const recentNotes = Array.isArray(history)
       ? history
           .slice(-6)
@@ -3606,7 +3749,7 @@ ${contextSummary}`;
 
     let aiCheckMessage = '';
     try {
-      const verifyPrompt = `Hệ thống máy chủ vừa kiểm tra thành công mã OTP 6 chữ số cho Gmail "${record.gmail}" tương ứng với tài khoản bị mất "${targetUser.identifier}" (${targetUser.authType}, lý do: ${record.issueType}).
+      const verifyPrompt = `Hệ thống máy chủ vừa kiểm tra thành công mã OTP 6 chữ số cho Gmail "${record.gmail}" tương ứng với tài khoản bị mất "${resolvedTargetId}" (${resolvedTargetAuth}, lý do: ${record.issueType}).
 ${recentNotes ? `Ngữ cảnh trò chuyện gần nhất:\n${recentNotes}\n` : ''}
 Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã kiểm tra đúng OTP và đúng tài khoản Gmail của người chơi, ngay trước tin nhắn kết thúc chính thức. KHÔNG viết câu "${AI_FINAL_RESET_MESSAGE}" trong câu này.`;
 
@@ -3619,7 +3762,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     } catch (err: any) {
       console.error('Gemini AI verification confirmation error:', err);
       if (isTransientGeminiError(err)) {
-        aiCheckMessage = `Hệ thống đã kiểm tra chính xác mã OTP và xác thực đúng tài khoản Gmail ${record.gmail} cho tài khoản ${targetUser.identifier}.`;
+        aiCheckMessage = `Hệ thống đã kiểm tra chính xác mã OTP và xác thực đúng tài khoản Gmail ${record.gmail} cho tài khoản ${resolvedTargetId}.`;
       } else {
         const formatted = formatGeminiApiError(err);
         return res.status(formatted.status).json({ error: formatted.message });
@@ -3638,8 +3781,8 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       (j) =>
         j &&
         j.status === 'pending' &&
-        j.targetAuthType === targetUser.authType &&
-        j.targetIdentifier.toLowerCase() === targetUser.identifier.toLowerCase()
+        j.targetAuthType === resolvedTargetAuth &&
+        j.targetIdentifier.toLowerCase() === resolvedTargetId.toLowerCase()
     );
 
     let savedJob: ScheduledResetRecord;
@@ -3654,8 +3797,8 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     } else {
       savedJob = {
         id: crypto.randomUUID(),
-        targetIdentifier: targetUser.identifier,
-        targetAuthType: targetUser.authType,
+        targetIdentifier: resolvedTargetId,
+        targetAuthType: resolvedTargetAuth,
         verifiedGmail: record.gmail,
         issueType: record.issueType,
         baseUrl,
@@ -3677,7 +3820,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       verified: true,
       aiCheckMessage:
         aiCheckMessage ||
-        `AI đã kiểm tra chính xác mã OTP và xác thực quyền sở hữu Gmail ${record.gmail} cho tài khoản ${targetUser.identifier}.`,
+        `AI đã kiểm tra chính xác mã OTP và xác thực quyền sở hữu Gmail ${record.gmail} cho tài khoản ${resolvedTargetId}.`,
       finalMessage: AI_FINAL_RESET_MESSAGE,
       scheduledReset: {
         id: savedJob.id,
