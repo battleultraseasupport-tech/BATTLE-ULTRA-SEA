@@ -1049,9 +1049,6 @@ async function sendResetPasswordLinkEmail(
               Đặt Lại Mật Khẩu Ngay
             </a>
           </div>
-          <p style="margin:10px 0 0 0;font-size:12px;color:#94a3b8;word-break:break-all;">
-            Hoặc mở đường dẫn: ${escapeHtml(resetUrl)}
-          </p>
           <p style="margin:12px 0 0 0;font-size:12px;color:#94a3b8;">Liên kết có hiệu lực trong 15 phút.</p>
         </div>
       `,

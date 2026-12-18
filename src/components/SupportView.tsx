@@ -52,6 +52,7 @@ interface SupportViewProps {
     emailDispatched: boolean;
   }>;
   onRefreshState: () => Promise<void>;
+  onReturnToAnnouncement?: () => void;
 }
 
 export function SupportView({
@@ -64,6 +65,7 @@ export function SupportView({
   onUpdateSupportConfig,
   onSubmitSupport,
   onRefreshState,
+  onReturnToAnnouncement,
 }: SupportViewProps) {
   const isStrictOwner =
     currentUser?.identifier?.toLowerCase() === 'battleultraseasupport@gmail.com' ||
@@ -276,11 +278,15 @@ export function SupportView({
   const [lastIssuedTicket, setLastIssuedTicket] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const resetTimerRef = useRef<number | null>(null);
+  const aiRedirectTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (resetTimerRef.current !== null) {
         window.clearTimeout(resetTimerRef.current);
+      }
+      if (aiRedirectTimerRef.current !== null) {
+        window.clearTimeout(aiRedirectTimerRef.current);
       }
     };
   }, []);
@@ -788,6 +794,28 @@ export function SupportView({
             isFinalOfficialNotice: true,
           },
         ]);
+        if (aiRedirectTimerRef.current !== null) {
+          window.clearTimeout(aiRedirectTimerRef.current);
+        }
+        aiRedirectTimerRef.current = window.setTimeout(() => {
+          aiRedirectTimerRef.current = null;
+          setDedicatedAiView(false);
+          setAiScheduledResult(null);
+          setDisplayName('');
+          setRobloxId('');
+          setSenderEmail('');
+          setConfirmSenderEmail('');
+          setSupportType('');
+          setLoginAccountType('');
+          setLoginAccountIdentifier('');
+          setLoginIssueType('');
+          setDescription('');
+          if (onReturnToAnnouncement) {
+            onReturnToAnnouncement();
+          } else {
+            window.location.hash = '#/';
+          }
+        }, 5000);
         return;
       }
 
@@ -1102,7 +1130,7 @@ export function SupportView({
                   )}
                 </div>
                 <div
-                  className={`max-w-[90%] sm:max-w-[80%] rounded-2xl px-4 py-3 text-xs sm:text-sm leading-relaxed ${
+                  className={`max-w-[90%] sm:max-w-[80%] rounded-2xl px-4 py-3 text-xs sm:text-sm leading-relaxed whitespace-pre-line ${
                     msg.isFinalOfficialNotice
                       ? 'border border-emerald-400/80 bg-emerald-950/80 font-extrabold tracking-wide text-emerald-200 shadow-xl'
                       : msg.role === 'user'
@@ -1138,6 +1166,7 @@ export function SupportView({
           <div className="flex items-center gap-2">
             <input
               type="text"
+              disabled={Boolean(aiScheduledResult)}
               value={aiInput}
               onChange={(e) => setAiInput(e.target.value)}
               onKeyDown={(e) => {
@@ -1148,16 +1177,16 @@ export function SupportView({
               }}
               placeholder={
                 aiScheduledResult
-                  ? 'Đã lên lịch gửi link sau 48H thành công. Bạn có thể trò chuyện thêm...'
+                  ? 'Khung chat đã khóa, đang tự động quay lại trang thông báo...'
                   : aiOtpToken
                   ? 'Nhập mã OTP 6 chữ số vào đây để AI kiểm tra...'
                   : 'Nhắn tin với Trợ Lý AI...'
               }
-              className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#071222] px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+              className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#071222] px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
             />
             <button
               type="button"
-              disabled={aiSending || !aiInput.trim()}
+              disabled={aiSending || !aiInput.trim() || Boolean(aiScheduledResult)}
               onClick={() => void handleSendAiChat()}
               className="inline-flex min-h-[46px] items-center gap-1.5 rounded-xl border border-cyan-400/70 bg-cyan-500/25 px-5 py-3 text-xs font-extrabold text-cyan-200 hover:bg-cyan-500/35 disabled:opacity-50 cursor-pointer shrink-0 transition-colors"
             >
@@ -1165,49 +1194,6 @@ export function SupportView({
               <span>Gửi</span>
             </button>
           </div>
-
-          {/* Scheduled notice card if completed */}
-          {aiScheduledResult && (
-            <div className="rounded-xl border border-emerald-500/60 bg-emerald-950/60 p-4 text-xs space-y-2 text-emerald-100 shadow-xl">
-              <div className="flex items-center gap-2 font-bold text-emerald-300 text-sm">
-                <Clock className="h-5 w-5 shrink-0" />
-                <span>Đã Lên Lịch Tự Động Gửi Link Khôi Phục Sau 48H</span>
-              </div>
-              <div className="rounded-lg border border-emerald-400/60 bg-emerald-900/50 p-3 text-center">
-                <span className="font-mono text-sm font-black tracking-wider text-emerald-200">
-                  CHÚNG TÔI SẼ GỬI 1 ĐƯỜNG LINK VÀO GMAIL BẠN TRONG VÒNG 48H
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-slate-300">
-                <div>
-                  Tài khoản:{' '}
-                  <strong className="font-mono text-white">
-                    {aiScheduledResult.targetIdentifier}
-                  </strong>{' '}
-                  ({aiScheduledResult.targetAuthType === 'gmail' ? 'Gmail' : 'Roblox'})
-                </div>
-                <div>
-                  Gmail nhận link tự động:{' '}
-                  <strong className="font-mono text-white">
-                    {aiScheduledResult.verifiedGmail}
-                  </strong>
-                </div>
-                <div>
-                  Thời gian gửi dự kiến:{' '}
-                  <strong className="text-amber-300">
-                    {new Date(aiScheduledResult.sendAt).toLocaleString('vi-VN')}
-                  </strong>
-                </div>
-                <div>
-                  Thời hạn liên kết:{' '}
-                  <strong className="text-cyan-300">15 phút</strong> sau khi nhận
-                </div>
-              </div>
-              <p className="text-[11px] text-emerald-300/80 pt-1">
-                Lưu ý quan trọng: Khi đủ 48 giờ, hệ thống sẽ tự động gửi đúng đường link tài khoản bị mất về địa chỉ Gmail đã xác thực thành công OTP. Đường link đặt lại mật khẩu có hiệu lực trong 15 phút.
-              </p>
-            </div>
-          )}
         </div>
       </div>
     );

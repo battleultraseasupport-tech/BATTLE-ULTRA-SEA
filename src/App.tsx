@@ -1273,6 +1273,7 @@ export default function App() {
               onUpdateSupportConfig={handleUpdateSupportConfig}
               onSubmitSupport={handleSubmitSupport}
               onRefreshState={() => fetchState(null)}
+              onReturnToAnnouncement={() => navigateTo('announcement')}
             />
           ) : isGuestDonatePage ? (
             <DonateView
@@ -1549,6 +1550,7 @@ export default function App() {
             onUpdateSupportConfig={handleUpdateSupportConfig}
             onSubmitSupport={handleSubmitSupport}
             onRefreshState={() => fetchState()}
+            onReturnToAnnouncement={() => navigateTo('announcement')}
           />
         ) : page === 'donate' ? (
           <DonateView
