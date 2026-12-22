@@ -3875,7 +3875,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
 
   app.put('/api/discord-link', (req, res) => {
     const auth = getAuthUser(req);
-    if (!auth || !isContentManager(auth.user)) {
+    if (!auth || !isAdminUser(auth.user)) {
       return res.status(403).json({ error: 'Forbidden' });
     }
     const state = readJson<any>('portal-state.json', {});

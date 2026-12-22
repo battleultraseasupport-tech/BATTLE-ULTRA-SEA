@@ -1134,7 +1134,7 @@ export default function App() {
             <div className="flex items-center gap-2 sm:gap-3 shrink-0">
               <DiscordButton
                 discordUrl={portalState?.discordUrl}
-                canManage={Boolean(currentUser && canEditContent)}
+                canManage={Boolean(currentUser && isAdmin)}
                 onUpdateDiscordUrl={handleUpdateDiscordUrl}
               />
               <span className="font-display text-sm sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
@@ -1251,7 +1251,7 @@ export default function App() {
             <div className="flex items-center gap-2 sm:gap-3 shrink-0">
               <DiscordButton
                 discordUrl={portalState?.discordUrl}
-                canManage={Boolean(currentUser && canEditContent)}
+                canManage={Boolean(currentUser && isAdmin)}
                 onUpdateDiscordUrl={handleUpdateDiscordUrl}
               />
               <span className="font-display text-xs sm:text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
@@ -1301,7 +1301,7 @@ export default function App() {
               onSuccess={handleAuthSuccess}
               onBack={addAccountMode && currentUser ? () => setAddAccountMode(null) : undefined}
               discordUrl={portalState?.discordUrl}
-              canManageDiscord={Boolean(currentUser && canEditContent)}
+              canManageDiscord={Boolean(currentUser && isAdmin)}
               onUpdateDiscordUrl={handleUpdateDiscordUrl}
               giftBoxArmed={pendingGiftBoxClaim}
               onToggleGiftBoxArmed={() => setPendingGiftBoxClaim((prev) => !prev)}
@@ -1474,7 +1474,7 @@ export default function App() {
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <DiscordButton
               discordUrl={portalState?.discordUrl}
-              canManage={canEditContent}
+              canManage={isAdmin}
               onUpdateDiscordUrl={handleUpdateDiscordUrl}
               compact
             />
