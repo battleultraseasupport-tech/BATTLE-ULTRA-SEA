@@ -108,20 +108,44 @@ export function DiscordButton({
   return (
     <>
       <div className={`relative inline-flex items-center ${className}`}>
-        {/* If privileged and split mode is toggled, display the 2 split buttons: Left: Tham Gia, Right: Sửa Link Mời */}
-        {canManage && splitOpen ? (
-          <div className="inline-flex items-center gap-1 rounded-xl border border-indigo-500/50 bg-[#0d162d] p-1 shadow-xl animate-in fade-in zoom-in-95 duration-150">
-            {/* Logo click always goes directly to discord */}
-            <button
-              type="button"
-              onClick={handleLogoClick}
-              title="Mở Discord trực tiếp"
-              aria-label="Mở trang Discord"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[#5865F2] text-white hover:bg-[#4752c4] transition-colors cursor-pointer shrink-0"
-            >
-              <DiscordIcon className="h-5 w-5" />
-            </button>
+        {/* Normal view: Logo button + text (fixed width so header never shifts) */}
+        <div className="inline-flex items-center rounded-xl border border-indigo-500/50 bg-[#5865F2]/20 hover:bg-[#5865F2]/30 transition-colors shadow-sm overflow-hidden">
+          {/* Logo Button (Clicking the logo always opens Discord directly) */}
+          <button
+            type="button"
+            onClick={handleLogoClick}
+            title="Nhấn vào logo để mở Discord"
+            aria-label="Đến trang Discord"
+            className="inline-flex min-h-[40px] items-center justify-center bg-[#5865F2] px-2.5 sm:px-3 text-white hover:bg-[#4752c4] transition-colors cursor-pointer shrink-0"
+          >
+            <DiscordIcon className="h-5 w-5 drop-shadow-sm" />
+          </button>
 
+          {/* Label button: for guests/regular users it opens Discord; for owner/admin/manager it toggles dropdown options */}
+          <button
+            type="button"
+            onClick={handleMainButtonClick}
+            title={
+              canManage
+                ? 'Nhấn để chọn: Tham Gia hoặc Sửa Link Mời'
+                : 'Tham gia Discord BATTLE ULTRA SEA'
+            }
+            className={`inline-flex min-h-[40px] items-center gap-1.5 px-3 text-xs sm:text-sm font-bold text-indigo-100 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              compact ? 'hidden sm:inline-flex' : ''
+            }`}
+          >
+            <span>Discord</span>
+            {canManage && (
+              <span className="rounded bg-amber-400/20 px-1 py-0.2 text-[10px] font-semibold text-amber-300">
+                Quản lý
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* If privileged and split mode is toggled, show the 2 split buttons as a dropdown popover so it never pushes the profile button */}
+        {canManage && splitOpen && (
+          <div className="absolute right-0 top-full mt-2 z-50 inline-flex items-center gap-1 rounded-xl border border-indigo-500/50 bg-[#0d162d] p-1 shadow-xl animate-in fade-in zoom-in-95 duration-150">
             {/* Left Button: Tham Gia */}
             <button
               type="button"
@@ -153,41 +177,6 @@ export function DiscordButton({
               className="inline-flex h-9 w-7 items-center justify-center rounded-lg text-slate-400 hover:text-white transition-colors cursor-pointer shrink-0"
             >
               <X className="h-4 w-4" />
-            </button>
-          </div>
-        ) : (
-          /* Normal view: Logo button + text */
-          <div className="inline-flex items-center rounded-xl border border-indigo-500/50 bg-[#5865F2]/20 hover:bg-[#5865F2]/30 transition-colors shadow-sm overflow-hidden">
-            {/* Logo Button (Clicking the logo always opens Discord directly) */}
-            <button
-              type="button"
-              onClick={handleLogoClick}
-              title="Nhấn vào logo để mở Discord"
-              aria-label="Đến trang Discord"
-              className="inline-flex min-h-[40px] items-center justify-center bg-[#5865F2] px-2.5 sm:px-3 text-white hover:bg-[#4752c4] transition-colors cursor-pointer shrink-0"
-            >
-              <DiscordIcon className="h-5 w-5 drop-shadow-sm" />
-            </button>
-
-            {/* Label button: for guests/regular users it opens Discord; for owner/admin/manager it splits into 2 buttons */}
-            <button
-              type="button"
-              onClick={handleMainButtonClick}
-              title={
-                canManage
-                  ? 'Nhấn để chọn: Tham Gia hoặc Sửa Link Mời'
-                  : 'Tham gia Discord BATTLE ULTRA SEA'
-              }
-              className={`inline-flex min-h-[40px] items-center gap-1.5 px-3 text-xs sm:text-sm font-bold text-indigo-100 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                compact ? 'hidden sm:inline-flex' : ''
-              }`}
-            >
-              <span>Discord</span>
-              {canManage && (
-                <span className="rounded bg-amber-400/20 px-1 py-0.2 text-[10px] font-semibold text-amber-300">
-                  Quản lý
-                </span>
-              )}
             </button>
           </div>
         )}

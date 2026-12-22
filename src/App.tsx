@@ -1319,9 +1319,9 @@ export default function App() {
     <div className="min-h-screen bg-transparent pb-20 text-slate-100 md:pb-0">
       {/* Top Bar: Compact Brand + Account Menu on Mobile, Full 3-Zone Header on Desktop */}
       <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0b1020]/85 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-3.5 py-2.5 sm:px-6 sm:py-3.5 lg:px-8">
+        <div className="mx-auto flex w-full max-w-[1440px] items-center justify-between gap-2 sm:gap-3 px-3 py-2.5 sm:px-6 sm:py-3.5 lg:px-8">
           {/* Mobile Brand & Active Page (Left) */}
-          <div className="flex min-w-0 items-center gap-2 md:hidden">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2 md:hidden">
             <a
               href="#/"
               onClick={(e) => {
@@ -1332,10 +1332,10 @@ export default function App() {
             >
               BATTLE ULTRA SEA
             </a>
-            <span aria-hidden="true" className="text-slate-600 text-xs">
+            <span aria-hidden="true" className="text-slate-600 text-xs shrink-0">
               ·
             </span>
-            <span className="truncate text-xs font-semibold text-amber-300">
+            <span className="min-w-0 truncate text-xs font-semibold text-amber-300">
               {page === 'support'
                 ? 'Support'
                 : page === 'donate'
@@ -1355,7 +1355,7 @@ export default function App() {
           </div>
 
           {/* Desktop Zone 1 (Top-Left Corner): Navigation buttons */}
-          <div className="hidden md:flex items-center gap-1.5 lg:gap-2 shrink-0">
+          <div className="hidden md:flex min-w-0 flex-1 items-center gap-1.5 lg:gap-2 overflow-x-auto no-scrollbar">
             {page !== 'announcement' && (
               <button
                 type="button"
@@ -1433,8 +1433,8 @@ export default function App() {
             )}
           </div>
 
-          {/* Desktop Zone 2: Single active page title */}
-          <div className="hidden md:flex items-center justify-center text-sm font-semibold">
+          {/* Desktop Zone 2: Single active page title (only shown when wide enough so nav + menu never clip) */}
+          <div className="hidden 2xl:flex items-center justify-center text-sm font-semibold shrink-0 px-2">
             {page === 'profile' ? (
               <span className="text-white underline underline-offset-8 decoration-amber-400 whitespace-nowrap shrink-0">
                 Hồ Sơ Cá Nhân
@@ -1476,6 +1476,7 @@ export default function App() {
               discordUrl={portalState?.discordUrl}
               canManage={canEditContent}
               onUpdateDiscordUrl={handleUpdateDiscordUrl}
+              compact
             />
 
             <a
@@ -1484,17 +1485,17 @@ export default function App() {
                 e.preventDefault();
                 navigateTo('announcement');
               }}
-              className="hidden md:inline font-display text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
+              className="hidden lg:inline font-display text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
             >
               BATTLE ULTRA SEA
             </a>
 
-            {authToken && (
+            {(currentUser || authToken) && (
               <button
                 type="button"
                 onClick={() => navigateTo(page === 'profile' ? 'announcement' : 'profile')}
                 aria-label="Mở menu hồ sơ tài khoản"
-                className={`inline-flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-xl border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                className={`inline-flex h-10 w-10 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                   page === 'profile'
                     ? 'border-amber-400/80 bg-amber-400/20 text-amber-300 shadow-md'
                     : 'border-slate-600 bg-[#0d1e36] text-slate-100 hover:border-amber-400/60 hover:text-amber-200'
