@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import {
@@ -182,7 +183,7 @@ export function BattleUltraSeaCardsView({
   const [issueEmail, setIssueEmail] = useState('');
   const [issueNote, setIssueNote] = useState('');
   const [issuing, setIssuing] = useState(false);
-  const [lastIssuedCard, setLastIssuedCard] = useState<BattleUltraSeaCardRecord | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   useEffect(() => {
     if (currentUser?.authType === 'gmail' && !buyEmail) {
@@ -520,7 +521,6 @@ export function BattleUltraSeaCardsView({
   const handleAdminIssue = async (e: React.FormEvent) => {
     e.preventDefault();
     setAdminNotice(null);
-    setLastIssuedCard(null);
     const cleanEmail = issueEmail.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setAdminNotice({ ok: false, text: 'Vui lòng nhập Gmail người nhận hợp lệ.' });
@@ -548,7 +548,6 @@ export function BattleUltraSeaCardsView({
         setAdminNotice({ ok: false, text: data.error || 'Không thể phát hành thẻ.' });
         return;
       }
-      setLastIssuedCard(data.card);
       setIssueNote('');
       setAdminNotice({ ok: true, text: data.message || 'Đã phát hành thẻ Battle Ultra Sea.' });
       void fetchAdminCards();
@@ -561,19 +560,22 @@ export function BattleUltraSeaCardsView({
 
   const handleAdminAction = async (
     cardId: string,
-    action: 'confirm-payment' | 'resend-email' | 'cancel'
+    action: 'confirm-payment' | 'resend-email' | 'cancel' | 'delete'
   ) => {
     setAdminBusyId(cardId);
     setAdminNotice(null);
     try {
       const res = await authFetch(`/api/admin/battle-cards/${cardId}/${action}`, {
-        method: 'POST',
+        method: action === 'delete' ? 'DELETE' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        ...(action === 'delete' ? {} : { body: JSON.stringify({}) }),
       });
       const data = await readJsonSafe<{ ok?: boolean; message?: string; error?: string }>(res);
       if (res.ok && data.ok) {
         setAdminNotice({ ok: true, text: data.message || 'Thao tác thành công.' });
+        if (action === 'delete') {
+          setConfirmDeleteId(null);
+        }
       } else {
         setAdminNotice({
           ok: false,
@@ -1506,25 +1508,6 @@ export function BattleUltraSeaCardsView({
                   <span>{issuing ? 'Đang tạo...' : 'Tạo Thẻ & Gửi Gmail'}</span>
                 </button>
               </div>
-
-              {lastIssuedCard && (
-                <div className="rounded-xl border border-emerald-400/50 bg-emerald-500/10 p-3.5 text-xs space-y-2.5">
-                  <div className="font-bold text-emerald-200">
-                    Vừa phát hành: {lastIssuedCard.orderCode} · {formatVnd(lastIssuedCard.amount)}
-                  </div>
-                  <BattleCardArtwork
-                    serial={lastIssuedCard.serial}
-                    code={lastIssuedCard.code}
-                    amount={lastIssuedCard.amount}
-                    orderCode={lastIssuedCard.orderCode}
-                    compact
-                  />
-                  <div className="font-mono text-white">
-                    Seri (14): <strong className="text-amber-300">{lastIssuedCard.serial}</strong> · Mã (12):{' '}
-                    <strong className="text-cyan-300">{lastIssuedCard.code}</strong>
-                  </div>
-                </div>
-              )}
             </form>
 
             {adminNotice && (
@@ -1692,10 +1675,42 @@ export function BattleUltraSeaCardsView({
                               type="button"
                               disabled={busy}
                               onClick={() => void handleAdminAction(card.id, 'cancel')}
-                              className="inline-flex items-center gap-1 rounded-lg border border-red-400/60 bg-red-500/15 px-2.5 py-1 text-[11px] font-bold text-red-200 hover:bg-red-500/25 cursor-pointer disabled:opacity-50"
+                              className="inline-flex items-center gap-1 rounded-lg border border-amber-400/60 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 cursor-pointer disabled:opacity-50"
                             >
                               <XCircle className="h-3.5 w-3.5" />
                               <span>{card.status === 'pending_payment' ? 'Hủy đơn' : 'Thu hồi'}</span>
+                            </button>
+                          )}
+
+                          {confirmDeleteId === card.id ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleAdminAction(card.id, 'delete')}
+                                className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-red-500 cursor-pointer disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>Xác nhận xóa</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="inline-flex items-center rounded-lg border border-slate-600 bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer disabled:opacity-50"
+                              >
+                                Hủy
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setConfirmDeleteId(card.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-400/60 bg-red-500/15 px-2.5 py-1 text-[11px] font-bold text-red-200 hover:bg-red-500/25 cursor-pointer disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Xóa thẻ</span>
                             </button>
                           )}
                         </div>

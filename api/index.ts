@@ -4921,6 +4921,30 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     });
   });
 
+  const handleDeleteBattleCard: express.RequestHandler = (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth || !isAdminUser(auth.user)) {
+      return res.status(403).json({ error: 'Chỉ Owner và Admin mới có quyền xóa thẻ.' });
+    }
+    const cardId = String(req.params.id || '').trim();
+    const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+    const idx = battleCards.findIndex((c) => c.id === cardId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Không tìm thấy thẻ / đơn hàng để xóa.' });
+    }
+    const [removed] = battleCards.splice(idx, 1);
+    writeJson('battle-cards.json', battleCards);
+    return res.json({
+      ok: true,
+      deletedId: removed.id,
+      orderCode: removed.orderCode,
+      message: `Đã xóa vĩnh viễn thẻ/đơn ${removed.orderCode} khỏi hệ thống.`,
+    });
+  };
+  app.delete('/api/admin/battle-cards/:id', handleDeleteBattleCard);
+  app.delete('/api/admin/battle-cards/:id/delete', handleDeleteBattleCard);
+  app.post('/api/admin/battle-cards/:id/delete', handleDeleteBattleCard);
+
   // 17c. AI-Powered Card Recharge Error Support (Battle Ultra Sea Cards Only)
   type CardSupportStatusCode =
     | 'valid_unused'
