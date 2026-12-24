@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -248,6 +248,12 @@ export function BattleUltraSeaCardsView({
     }
   };
 
+  const hasCurrentUser = Boolean(currentUser?.identifier);
+  const onRecoverTokenRef = useRef(onRecoverToken);
+  onRecoverTokenRef.current = onRecoverToken;
+  const onRefreshAuthRef = useRef(onRefreshAuth);
+  onRefreshAuthRef.current = onRefreshAuth;
+
   const authFetch = useCallback(
     async (url: string, init: RequestInit = {}) => {
       const effectiveToken = authToken || readFallbackAuthToken();
@@ -260,19 +266,19 @@ export function BattleUltraSeaCardsView({
           },
         });
       let res = await send(effectiveToken);
-      if ((res.status === 401 || res.status === 403) && onRecoverToken) {
-        const recovered = await onRecoverToken();
-        if (recovered) {
+      if ((res.status === 401 || res.status === 403) && onRecoverTokenRef.current) {
+        const recovered = await onRecoverTokenRef.current();
+        if (recovered && recovered !== effectiveToken) {
           res = await send(recovered);
         }
       }
       return res;
     },
-    [authToken, onRecoverToken]
+    [authToken]
   );
 
   const fetchMyCards = useCallback(async () => {
-    if (!currentUser) {
+    if (!hasCurrentUser) {
       setMyCards([]);
       return;
     }
@@ -288,10 +294,10 @@ export function BattleUltraSeaCardsView({
     } finally {
       setLoadingMyCards(false);
     }
-  }, [currentUser, authFetch]);
+  }, [hasCurrentUser, authFetch]);
 
   const fetchAdminCards = useCallback(async () => {
-    if (!currentUser || !canManageAdminCards) {
+    if (!hasCurrentUser || !canManageAdminCards) {
       setAdminCards([]);
       return;
     }
@@ -321,20 +327,20 @@ export function BattleUltraSeaCardsView({
     } finally {
       setLoadingAdminCards(false);
     }
-  }, [currentUser, canManageAdminCards, authFetch]);
+  }, [hasCurrentUser, canManageAdminCards, authFetch]);
 
   useEffect(() => {
-    if (currentUser && onRefreshAuth) {
-      void onRefreshAuth();
+    if (hasCurrentUser && onRefreshAuthRef.current) {
+      void onRefreshAuthRef.current();
     }
-  }, [onRefreshAuth, currentUser?.identifier, currentUser?.authType]);
+  }, [hasCurrentUser, currentUser?.identifier, currentUser?.authType]);
 
   const switchCardTab = useCallback((nextTab: CardTab) => {
     setActiveTab(nextTab);
     if (nextTab === 'admin') {
       setAdminNotice(null);
-      if (onRefreshAuth) {
-        void onRefreshAuth();
+      if (onRefreshAuthRef.current) {
+        void onRefreshAuthRef.current();
       }
     }
     if (typeof window !== 'undefined') {
@@ -347,7 +353,7 @@ export function BattleUltraSeaCardsView({
         }
       }
     }
-  }, [onRefreshAuth]);
+  }, []);
 
   useEffect(() => {
     void fetchMyCards();

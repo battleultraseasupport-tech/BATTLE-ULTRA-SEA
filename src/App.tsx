@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
@@ -593,28 +593,43 @@ export default function App() {
           return;
         }
         if (data.user && data.token) {
-          writeStoredToken(data.token);
-          setAuthToken(data.token);
-          setCurrentUser(data.user);
-          setSavedSessions((prev) => {
-            const next = prev.some(
-              (s) =>
-                s.user.authType === data.user!.authType &&
-                s.user.identifier === data.user!.identifier
-            )
-              ? prev.map((s) =>
-                  s.user.authType === data.user!.authType &&
-                  s.user.identifier === data.user!.identifier
-                    ? { token: data.token!, user: data.user! }
-                    : s
-                )
-              : [...prev, { token: data.token!, user: data.user! }];
-            writeStoredSessions(next);
-            return next;
-          });
+          const nextUser = data.user;
+          const nextToken = data.token;
+          if (nextToken !== authTokenRef.current) {
+            writeStoredToken(nextToken);
+            setAuthToken(nextToken);
+          }
+          const prevUser = currentUserRef.current;
+          const userChanged =
+            !prevUser ||
+            prevUser.identifier !== nextUser.identifier ||
+            prevUser.authType !== nextUser.authType ||
+            prevUser.role !== nextUser.role ||
+            Boolean(prevUser.isOwner) !== Boolean(nextUser.isOwner);
+          if (userChanged) {
+            setCurrentUser(nextUser);
+          }
+          if (userChanged || nextToken !== authTokenRef.current) {
+            setSavedSessions((prev) => {
+              const next = prev.some(
+                (s) =>
+                  s.user.authType === nextUser.authType &&
+                  s.user.identifier === nextUser.identifier
+              )
+                ? prev.map((s) =>
+                    s.user.authType === nextUser.authType &&
+                    s.user.identifier === nextUser.identifier
+                      ? { token: nextToken, user: nextUser }
+                      : s
+                  )
+                : [...prev, { token: nextToken, user: nextUser }];
+              writeStoredSessions(next);
+              return next;
+            });
+          }
           await Promise.all([
-            fetchState(data.token, data.user),
-            fetchUserProfile(data.token, data.user),
+            fetchState(nextToken, nextUser),
+            fetchUserProfile(nextToken, nextUser),
           ]);
         }
       } catch {
@@ -651,7 +666,17 @@ export default function App() {
     };
   }, []);
 
+  const authTokenRef = useRef(authToken);
+  authTokenRef.current = authToken;
+  const currentUserRef = useRef(currentUser);
+  currentUserRef.current = currentUser;
+  const recoverInFlightRef = useRef<Promise<string | null> | null>(null);
+
   const recoverAuthToken = useCallback(async (): Promise<string | null> => {
+    if (recoverInFlightRef.current) {
+      return recoverInFlightRef.current;
+    }
+
     const tryCandidate = async (candidate: string | null) => {
       const res = await apiFetch('/api/auth/status', {
         headers: candidate ? { Authorization: `Bearer ${candidate}` } : {},
@@ -667,51 +692,74 @@ export default function App() {
       return null;
     };
 
-    try {
-      const primaryCandidate = authToken || readStoredToken();
-      let recovered = await tryCandidate(primaryCandidate);
+    const run = (async (): Promise<string | null> => {
+      try {
+        const primaryCandidate = authTokenRef.current || readStoredToken();
+        let recovered = await tryCandidate(primaryCandidate);
 
-      if (!recovered && currentUser) {
-        const storedMatch = readStoredSessions().find(
-          (s) =>
-            s.user.authType === currentUser.authType &&
-            s.user.identifier === currentUser.identifier &&
-            s.token !== primaryCandidate
-        );
-        if (storedMatch) {
-          recovered = await tryCandidate(storedMatch.token);
+        const activeUser = currentUserRef.current;
+        if (!recovered && activeUser) {
+          const storedMatch = readStoredSessions().find(
+            (s) =>
+              s.user.authType === activeUser.authType &&
+              s.user.identifier === activeUser.identifier &&
+              s.token !== primaryCandidate
+          );
+          if (storedMatch) {
+            recovered = await tryCandidate(storedMatch.token);
+          }
         }
-      }
 
-      if (!recovered && primaryCandidate) {
-        recovered = await tryCandidate(null);
-      }
+        if (!recovered && primaryCandidate) {
+          recovered = await tryCandidate(null);
+        }
 
-      if (recovered) {
-        writeStoredToken(recovered.token);
-        setAuthToken(recovered.token);
-        setCurrentUser(recovered.user);
-        setSavedSessions((prev) => {
-          const next = [
-            ...prev.filter(
-              (s) =>
-                !(
-                  s.user.authType === recovered!.user.authType &&
-                  s.user.identifier === recovered!.user.identifier
-                )
-            ),
-            recovered!,
-          ];
-          writeStoredSessions(next);
-          return next;
-        });
-        return recovered.token;
+        if (recovered) {
+          const tokenChanged = recovered.token !== authTokenRef.current;
+          const prevUser = currentUserRef.current;
+          const userChanged =
+            !prevUser ||
+            prevUser.identifier !== recovered.user.identifier ||
+            prevUser.authType !== recovered.user.authType ||
+            prevUser.role !== recovered.user.role ||
+            Boolean(prevUser.isOwner) !== Boolean(recovered.user.isOwner);
+
+          if (tokenChanged) {
+            writeStoredToken(recovered.token);
+            setAuthToken(recovered.token);
+          }
+          if (userChanged) {
+            setCurrentUser(recovered.user);
+          }
+          if (tokenChanged || userChanged) {
+            setSavedSessions((prev) => {
+              const next = [
+                ...prev.filter(
+                  (s) =>
+                    !(
+                      s.user.authType === recovered!.user.authType &&
+                      s.user.identifier === recovered!.user.identifier
+                    )
+                ),
+                recovered!,
+              ];
+              writeStoredSessions(next);
+              return next;
+            });
+          }
+          return recovered.token;
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        recoverInFlightRef.current = null;
       }
-      return null;
-    } catch {
-      return null;
-    }
-  }, [authToken, currentUser]);
+    })();
+
+    recoverInFlightRef.current = run;
+    return run;
+  }, []);
 
   const navigateTo = (target: AppPage, query?: string) => {
     setPage(target);
