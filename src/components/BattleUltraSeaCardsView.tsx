@@ -21,7 +21,6 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
-  Wallet,
   XCircle,
 } from 'lucide-react';
 import {
@@ -140,7 +139,6 @@ export function BattleUltraSeaCardsView({
   const [buyEmail, setBuyEmail] = useState<string>(
     currentUser?.authType === 'gmail' ? currentUser.identifier : ''
   );
-  const [buyMethod, setBuyMethod] = useState<'linh_thach' | 'qr'>('linh_thach');
   const [buySubmitting, setBuySubmitting] = useState(false);
   const [buyNotice, setBuyNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [purchasedCard, setPurchasedCard] = useState<BattleUltraSeaCardRecord | null>(null);
@@ -380,7 +378,7 @@ export function BattleUltraSeaCardsView({
         body: JSON.stringify({
           amount: buyAmount,
           recipientEmail: cleanEmail,
-          paymentMethod: buyMethod,
+          paymentMethod: 'qr',
         }),
       });
       const data = await readJsonSafe<{
@@ -597,7 +595,6 @@ export function BattleUltraSeaCardsView({
     return c.status === adminFilter;
   });
 
-  const buyCostLinhThach = Math.floor(buyAmount / 1000);
   const redeemRewardLinhThach = Math.floor(redeemAmount / 1000);
   const hasBalanceInfo = Boolean(currentUser && userProfile);
   const currentBalanceDisplay = userProfile?.linhThachInf
@@ -780,7 +777,7 @@ export function BattleUltraSeaCardsView({
                       alt="Linh Thạch"
                       className="h-4 w-4 object-contain"
                     />
-                    <span>Số dư Linh Thạch hiện tại:</span>
+                    <span>Số dư Linh Thạch hiện tại (cộng thêm khi nạp thẻ):</span>
                   </span>
                   <span className="font-mono text-sm font-black text-amber-300">
                     {currentBalanceDisplay}
@@ -846,51 +843,21 @@ export function BattleUltraSeaCardsView({
                 </p>
               </div>
 
-              {/* Payment Method */}
+              {/* Payment Method (Real money only) */}
               <div className="space-y-2">
                 <label className="block text-xs font-bold text-slate-200">
-                  3. Phương thức thanh toán:
+                  3. Phương thức thanh toán (Tiền thật VNĐ):
                 </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setBuyMethod('linh_thach')}
-                    className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
-                      buyMethod === 'linh_thach'
-                        ? 'border-amber-400 bg-amber-500/15 text-white'
-                        : 'border-slate-700 bg-[#0b1628] text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <Wallet className="h-5 w-5 text-amber-300 shrink-0 mt-0.5" />
-                    <div>
-                      <div className="text-xs sm:text-sm font-bold">
-                        Mua Bằng Linh Thạch (Giao Ngay)
-                      </div>
-                      <div className="text-[11px] text-slate-300 mt-0.5">
-                        Trừ <strong>{buyCostLinhThach} Linh Thạch</strong> · Tạo thẻ &amp; gửi mail tức thì
-                      </div>
+                <div className="flex items-start gap-3 rounded-xl border border-pink-400/70 bg-pink-500/10 p-3.5 text-left text-white">
+                  <QrCode className="h-5 w-5 text-pink-300 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="text-xs sm:text-sm font-bold">
+                      Chuyển Khoản / VietQR ZaloPay ({formatVnd(buyAmount)})
                     </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setBuyMethod('qr')}
-                    className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
-                      buyMethod === 'qr'
-                        ? 'border-pink-400 bg-pink-500/15 text-white'
-                        : 'border-slate-700 bg-[#0b1628] text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <QrCode className="h-5 w-5 text-pink-300 shrink-0 mt-0.5" />
-                    <div>
-                      <div className="text-xs sm:text-sm font-bold">
-                        Chuyển Khoản / VietQR ZaloPay
-                      </div>
-                      <div className="text-[11px] text-slate-300 mt-0.5">
-                        Quét QR <strong>{formatVnd(buyAmount)}</strong> · Admin duyệt &amp; gửi mail
-                      </div>
+                    <div className="text-[11px] text-slate-300">
+                      Thanh toán bằng tiền thật đúng số tiền <strong>{formatVnd(buyAmount)}</strong>. Sau khi Owner/Admin xác nhận đã nhận tiền, ảnh thẻ Battle Ultra Sea (Số Seri, Mã Thẻ &amp; mã QR) sẽ được gửi về Gmail ở trên.
                     </div>
-                  </button>
+                  </div>
                 </div>
               </div>
 
@@ -914,19 +881,12 @@ export function BattleUltraSeaCardsView({
                 {buySubmitting ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Đang xử lý giao dịch...</span>
-                  </>
-                ) : buyMethod === 'linh_thach' ? (
-                  <>
-                    <ShoppingBag className="h-4 w-4" />
-                    <span>
-                      Mua Thẻ {buyAmount.toLocaleString('vi-VN')}đ ({buyCostLinhThach} Linh Thạch)
-                    </span>
+                    <span>Đang tạo đơn thanh toán...</span>
                   </>
                 ) : (
                   <>
                     <QrCode className="h-4 w-4" />
-                    <span>Tạo Đơn QR Mua Thẻ {buyAmount.toLocaleString('vi-VN')}đ</span>
+                    <span>Tạo Đơn Mua Thẻ {buyAmount.toLocaleString('vi-VN')}đ (Chuyển Khoản / VietQR)</span>
                   </>
                 )}
               </button>

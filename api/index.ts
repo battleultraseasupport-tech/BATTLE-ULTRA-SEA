@@ -4660,7 +4660,12 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       });
     }
 
-    const method: 'linh_thach' | 'qr' = paymentMethod === 'qr' ? 'qr' : 'linh_thach';
+    if (paymentMethod === 'linh_thach') {
+      return res.status(400).json({
+        error: 'Thẻ Battle Ultra Sea chỉ hỗ trợ mua bằng tiền thật qua Chuyển khoản / VietQR.',
+      });
+    }
+
     const linhThachValue = Math.floor(cleanAmount / 1000);
     const profiles = readJson<Record<string, any>>('user-profiles.json', {});
     const pKey = resolveRecordKey(profiles, `${auth.user.authType}:${auth.user.identifier}`);
@@ -4671,124 +4676,39 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     const nowIso = new Date().toISOString();
     const orderCode = `BUS-${crypto.randomInt(100000, 999999)}`;
 
-    if (method === 'qr') {
-      const pendingOrder: BattleUltraSeaCardRecord = {
-        id: crypto.randomUUID(),
-        orderCode,
-        cardType: BATTLE_CARD_TYPE_LABEL,
-        amount: cleanAmount,
-        linhThachValue,
-        serial: '',
-        code: '',
-        buyerIdentifier: auth.user.identifier,
-        buyerAuthType: auth.user.authType,
-        buyerDisplayName,
-        recipientEmail: cleanEmail,
-        paymentMethod: 'qr',
-        status: 'pending_payment',
-        emailSent: false,
-        emailSentAt: null,
-        createdAt: nowIso,
-        issuedAt: null,
-        issuedBy: null,
-        redeemedAt: null,
-        redeemedBy: null,
-        redeemedAuthType: null,
-      };
-      battleCards.unshift(pendingOrder);
-      writeJson('battle-cards.json', battleCards);
-
-      const qrUrl = `https://img.vietqr.io/image/mbbank-0374396155-compact2.png?amount=${cleanAmount}&addInfo=${encodeURIComponent(orderCode)}&accountName=ZaloPay`;
-      return res.json({
-        ok: true,
-        pending: true,
-        order: pendingOrder,
-        qrUrl,
-        message: `Đã tạo đơn mua thẻ Battle Ultra Sea ${cleanAmount.toLocaleString('vi-VN')} VNĐ (Mã đơn: ${orderCode}). Sau khi chuyển khoản và Owner xác nhận thanh toán, hệ thống sẽ tự động gửi Mã thẻ (12 ký tự) và Số seri (14 ký tự) về Gmail ${cleanEmail}.`,
-      });
-    }
-
-    // Pay with Linh Thạch -> instant issue & send email immediately!
-    if (!profiles[pKey]) {
-      profiles[pKey] = getOrBuildProfile(auth.user);
-    }
-    const buyerProfile = profiles[pKey];
-    if (!buyerProfile.linhThachInf) {
-      const curExact = safeBigInt(buyerProfile.linhThachExact || buyerProfile.linhThach || 0);
-      const costBig = BigInt(linhThachValue);
-      if (curExact < costBig) {
-        return res.status(400).json({
-          error: `Số dư Linh Thạch không đủ. Cần ${linhThachValue} Linh Thạch để mua thẻ ${cleanAmount.toLocaleString('vi-VN')} VNĐ.`,
-        });
-      }
-      const nextExact = curExact - costBig;
-      buyerProfile.linhThachExact = nextExact.toString();
-      buyerProfile.linhThach = Number(nextExact);
-      writeJson('user-profiles.json', profiles);
-    }
-
-    const { serial, code } = generateUniqueBattleCardPair(battleCards);
-    const issuedCard: BattleUltraSeaCardRecord = {
+    const pendingOrder: BattleUltraSeaCardRecord = {
       id: crypto.randomUUID(),
       orderCode,
       cardType: BATTLE_CARD_TYPE_LABEL,
       amount: cleanAmount,
       linhThachValue,
-      serial,
-      code,
+      serial: '',
+      code: '',
       buyerIdentifier: auth.user.identifier,
       buyerAuthType: auth.user.authType,
       buyerDisplayName,
       recipientEmail: cleanEmail,
-      paymentMethod: 'linh_thach',
-      status: 'issued',
+      paymentMethod: 'qr',
+      status: 'pending_payment',
       emailSent: false,
       emailSentAt: null,
       createdAt: nowIso,
-      issuedAt: nowIso,
-      issuedBy: 'Hệ Thống Tự Động',
+      issuedAt: null,
+      issuedBy: null,
       redeemedAt: null,
       redeemedBy: null,
       redeemedAuthType: null,
     };
-
-    const txs = readJson<any[]>('linh-thach-transactions.json', []);
-    txs.unshift({
-      id: crypto.randomUUID(),
-      type: 'battle_card_purchase',
-      cardType: BATTLE_CARD_TYPE_LABEL,
-      cardAmount: cleanAmount,
-      amount: linhThachValue,
-      amountExact: linhThachValue.toString(),
-      senderIdentifier: auth.user.identifier,
-      senderAuthType: auth.user.authType,
-      recipientIdentifier: 'Cửa Hàng Thẻ Battle Ultra Sea',
-      recipientAuthType: 'system',
-      note: `Mua Thẻ Battle Ultra Sea ${cleanAmount.toLocaleString('vi-VN')} VNĐ (Đơn ${orderCode})`,
-      serial: serial.slice(0, 4) + '**********',
-      createdAt: nowIso,
-    });
-    writeJson('linh-thach-transactions.json', txs);
-
-    const mailRes = await sendBattleCardEmail(cleanEmail, issuedCard);
-    issuedCard.emailSent = mailRes.sent;
-    issuedCard.emailSentAt = mailRes.sent ? new Date().toISOString() : null;
-    issuedCard.emailNote = mailRes.note;
-
-    battleCards.unshift(issuedCard);
+    battleCards.unshift(pendingOrder);
     writeJson('battle-cards.json', battleCards);
 
+    const qrUrl = `https://img.vietqr.io/image/mbbank-0374396155-compact2.png?amount=${cleanAmount}&addInfo=${encodeURIComponent(orderCode)}&accountName=ZaloPay`;
     return res.json({
       ok: true,
-      pending: false,
-      card: issuedCard,
-      emailSent: mailRes.sent,
-      emailNote: mailRes.note,
-      warning: BATTLE_CARD_WARNING,
-      profile: getOrBuildProfile(auth.user),
-      message: mailRes.sent
-        ? `Giao dịch thành công! Đã gửi Mã thẻ (12 ký tự) & Số seri (14 ký tự) Battle Ultra Sea ${cleanAmount.toLocaleString('vi-VN')} VNĐ về Gmail ${cleanEmail}.`
-        : `Giao dịch thành công! Thẻ Battle Ultra Sea ${cleanAmount.toLocaleString('vi-VN')} VNĐ đã được tạo và hiển thị ngay trong mục Thẻ Đã Mua. (${mailRes.note})`,
+      pending: true,
+      order: pendingOrder,
+      qrUrl,
+      message: `Đã tạo đơn mua thẻ Battle Ultra Sea ${cleanAmount.toLocaleString('vi-VN')} VNĐ (Mã đơn: ${orderCode}). Sau khi chuyển khoản tiền thật và Owner/Admin xác nhận thanh toán, hệ thống sẽ gửi ảnh thẻ (gồm Số Seri, Mã Thẻ & mã QR) về Gmail ${cleanEmail}.`,
     });
   });
 
