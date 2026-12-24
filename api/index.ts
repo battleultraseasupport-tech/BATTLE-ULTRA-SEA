@@ -224,12 +224,15 @@ function isOwnerIdentifier(identifier?: string | null): boolean {
 
 function isAdminUser(user: StoredUser | null): boolean {
   if (!user) return false;
-  return isOwnerIdentifier(user.identifier) || user.role === 'admin';
+  return (
+    isOwnerIdentifier(user.identifier) ||
+    String(user.role || '').trim().toLowerCase() === 'admin'
+  );
 }
 
 function isContentManager(user: StoredUser | null): boolean {
   if (!user) return false;
-  return isAdminUser(user) || user.role === 'manager';
+  return isAdminUser(user) || String(user.role || '').trim().toLowerCase() === 'manager';
 }
 
 const DEFAULT_DATA_FILES: Record<string, string> = {
@@ -1483,10 +1486,8 @@ export function createApiApp(): express.Express {
     return null;
   }
 
-  function getAuthUser(req: express.Request): { user: StoredUser; token: string } | null {
-    const token = extractTokenFromRequest(req);
+  function resolveUserForToken(token: string | null, users: StoredUser[]): { user: StoredUser; token: string } | null {
     if (!token) return null;
-    const users = readJson<StoredUser[]>('users.json', []);
     const signed = verifySignedToken(token);
     if (signed) {
       const matched = users.find(
@@ -1498,6 +1499,29 @@ export function createApiApp(): express.Express {
     }
     const matchedBySession = users.find((u) => u.sessionToken && u.sessionToken === token);
     if (matchedBySession) return { user: matchedBySession, token };
+    return null;
+  }
+
+  function getAuthUser(req: express.Request): { user: StoredUser; token: string } | null {
+    const authHeader = req.headers.authorization;
+    const bearerToken =
+      typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')
+        ? authHeader.slice(7).trim()
+        : '';
+    const cookieToken =
+      typeof (req as any).cookies?.sessionToken === 'string'
+        ? (req as any).cookies.sessionToken.trim()
+        : '';
+    if (!bearerToken && !cookieToken) return null;
+    const users = readJson<StoredUser[]>('users.json', []);
+    if (bearerToken) {
+      const fromBearer = resolveUserForToken(bearerToken, users);
+      if (fromBearer) return fromBearer;
+    }
+    if (cookieToken && cookieToken !== bearerToken) {
+      const fromCookie = resolveUserForToken(cookieToken, users);
+      if (fromCookie) return fromCookie;
+    }
     return null;
   }
 
@@ -1804,6 +1828,7 @@ export function createApiApp(): express.Express {
         identifier: user.identifier,
         authType: user.authType,
         role: user.role,
+        isOwner: isOwnerIdentifier(user.identifier),
       },
       token,
       identifier: user.identifier,
@@ -2095,7 +2120,12 @@ export function createApiApp(): express.Express {
       ok: true,
       success: true,
       token,
-      user: { identifier: cleanId, authType: provider, role },
+      user: {
+        identifier: cleanId,
+        authType: provider,
+        role,
+        isOwner: isOwnerIdentifier(cleanId),
+      },
     });
   });
 
@@ -2165,7 +2195,12 @@ export function createApiApp(): express.Express {
     return res.json({
       ok: true,
       token,
-      user: { identifier: cleanId, authType: provider, role: 'admin' },
+      user: {
+        identifier: cleanId,
+        authType: provider,
+        role: 'admin',
+        isOwner: true,
+      },
     });
   });
 
@@ -2218,7 +2253,12 @@ export function createApiApp(): express.Express {
       ok: true,
       success: true,
       token,
-      user: { identifier: user.identifier, authType: user.authType, role: user.role },
+      user: {
+        identifier: user.identifier,
+        authType: user.authType,
+        role: user.role,
+        isOwner: isOwnerIdentifier(user.identifier),
+      },
     });
   });
 
@@ -2253,6 +2293,7 @@ export function createApiApp(): express.Express {
         identifier: auth.user.identifier,
         authType: auth.user.authType,
         role: auth.user.role,
+        isOwner: isOwnerIdentifier(auth.user.identifier),
       },
     });
   });
@@ -4409,7 +4450,8 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     serial: string,
     pin: string,
     existingCards: any[],
-    excludeId?: string
+    excludeId?: string,
+    options?: { allowSelfApproved?: boolean }
   ) {
     const cleanType = normalizeBattleCardType(cardType) || cardType.toUpperCase();
     const cleanSerial = serial.trim().toUpperCase();
@@ -4419,8 +4461,8 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       (c) =>
         c.id !== excludeId &&
         c.status !== 'rejected' &&
-        (String(c.pin || '').trim().toUpperCase() === cleanPin ||
-          String(c.serial || '').trim().toUpperCase() === cleanSerial)
+        ((cleanPin && String(c.pin || '').trim().toUpperCase() === cleanPin) ||
+          (cleanSerial && String(c.serial || '').trim().toUpperCase() === cleanSerial))
     );
 
     let formatValid = false;
@@ -4457,11 +4499,65 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       };
     }
 
+    const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+    const matchedBattle = battleCards.find(
+      (c) =>
+        String(c.serial || '').trim().toUpperCase() === cleanSerial &&
+        String(c.code || '').trim().toUpperCase() === cleanPin
+    );
+    if (!matchedBattle) {
+      const partialSerial = battleCards.some(
+        (c) => String(c.serial || '').trim().toUpperCase() === cleanSerial
+      );
+      const partialCode = battleCards.some(
+        (c) => String(c.code || '').trim().toUpperCase() === cleanPin
+      );
+      return {
+        formatValid: true,
+        duplicateDetected: false,
+        usableAssessment: 'invalid' as const,
+        detail:
+          partialSerial || partialCode
+            ? 'Số Seri và Mã Thẻ không khớp nhau trên hệ thống Battle Ultra Sea.'
+            : 'Thẻ không tồn tại hoặc chưa được phát hành trên hệ thống Battle Ultra Sea.',
+      };
+    }
+
+    if (matchedBattle.status === 'cancelled' || matchedBattle.status === 'revoked') {
+      return {
+        formatValid: true,
+        duplicateDetected: false,
+        usableAssessment: 'invalid' as const,
+        detail: `Thẻ ${matchedBattle.orderCode} đã bị ${matchedBattle.status === 'cancelled' ? 'hủy' : 'thu hồi'} và không còn hiệu lực.`,
+      };
+    }
+
+    if (matchedBattle.status === 'pending_payment') {
+      return {
+        formatValid: true,
+        duplicateDetected: false,
+        usableAssessment: 'invalid' as const,
+        detail: `Đơn ${matchedBattle.orderCode} đang chờ xác nhận thanh toán nên chưa thể nạp.`,
+      };
+    }
+
+    if (matchedBattle.status === 'redeemed' && !options?.allowSelfApproved) {
+      return {
+        formatValid: true,
+        duplicateDetected: true,
+        usableAssessment: 'duplicate' as const,
+        detail: `Thẻ ${matchedBattle.orderCode} đã được nạp trước đó.`,
+      };
+    }
+
+    const moneyLabel = matchedBattle.isTestCard
+      ? '0 VNĐ (Thẻ Test)'
+      : `${Number(matchedBattle.amount || 0).toLocaleString('vi-VN')} VNĐ`;
     return {
       formatValid: true,
       duplicateDetected: false,
       usableAssessment: 'valid_format' as const,
-      detail: formatDetail,
+      detail: `Thẻ Battle Ultra Sea hợp lệ (${matchedBattle.orderCode} · ${moneyLabel}).`,
     };
   }
 
@@ -4520,12 +4616,44 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       return { ok: false, status: 400, error: 'Thẻ này đã được duyệt và cộng Linh Thạch trước đó.' };
     }
 
+    const cleanSerial = String(target.serial || '').trim().toUpperCase();
+    const cleanPin = String(target.pin || '').trim().toUpperCase();
+    const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+    const matchedBattleIdx = battleCards.findIndex(
+      (c) =>
+        String(c.serial || '').trim().toUpperCase() === cleanSerial &&
+        String(c.code || '').trim().toUpperCase() === cleanPin
+    );
+
+    if (matchedBattleIdx !== -1) {
+      const matchedBattle = battleCards[matchedBattleIdx];
+      if (matchedBattle.status === 'redeemed') {
+        return { ok: false, status: 400, error: 'Thẻ Battle Ultra Sea này đã được nạp trước đó.' };
+      }
+      if (matchedBattle.status !== 'issued') {
+        return {
+          ok: false,
+          status: 400,
+          error: 'Thẻ Battle Ultra Sea này chưa thanh toán hoặc đã bị hủy / thu hồi.',
+        };
+      }
+    } else if (processedBy === 'Hệ Thống Tự Động') {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Mã thẻ hoặc Số seri Battle Ultra Sea không tồn tại hoặc chưa được phát hành.',
+      };
+    }
+
+    const matchedBattle = matchedBattleIdx !== -1 ? battleCards[matchedBattleIdx] : null;
     const finalAmount =
       typeof overrideAmount === 'number' && Number.isFinite(overrideAmount) && overrideAmount >= 10000
         ? Math.floor(overrideAmount)
+        : matchedBattle
+        ? Number(matchedBattle.amount || target.declaredAmount || 0)
         : Number(target.declaredAmount) || 0;
 
-    if (finalAmount < 10000) {
+    if (finalAmount < 10000 && !matchedBattle?.isTestCard) {
       return {
         ok: false,
         status: 400,
@@ -4533,10 +4661,22 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       };
     }
 
-    const linhThachAdded = Math.floor(finalAmount / 1000);
-    const cardTypeName = String(target.cardType || '').toUpperCase();
+    const linhThachAdded = matchedBattle?.isTestCard ? 0 : Math.floor(finalAmount / 1000);
+    const cardTypeName = String(target.cardType || BATTLE_CARD_TYPE_LABEL).toUpperCase();
     const formattedMoney = finalAmount.toLocaleString('vi-VN') + ' VNĐ';
-    const noteText = `Đã Nạp ${cardTypeName} ${formattedMoney} Đã Cộng Vào Tài Khoản ${linhThachAdded} Linh Thạch`;
+    const noteText = `Đã Nạp ${cardTypeName} ${formattedMoney} Đã Cộng Vào Tài Khoản +${linhThachAdded} Linh Thạch`;
+    const nowIso = new Date().toISOString();
+
+    if (matchedBattleIdx !== -1) {
+      battleCards[matchedBattleIdx] = {
+        ...battleCards[matchedBattleIdx],
+        status: 'redeemed',
+        redeemedAt: nowIso,
+        redeemedBy: target.userIdentifier,
+        redeemedAuthType: target.userAuthType,
+      };
+      writeJson('battle-cards.json', battleCards);
+    }
 
     const profiles = readJson<Record<string, any>>('user-profiles.json', {});
     const pKey = resolveRecordKey(profiles, `${target.userAuthType}:${target.userIdentifier}`);
@@ -4551,7 +4691,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       };
     }
     const targetProfile = profiles[pKey];
-    if (!targetProfile.linhThachInf) {
+    if (!targetProfile.linhThachInf && linhThachAdded > 0) {
       const curExact = safeBigInt(targetProfile.linhThachExact || targetProfile.linhThach || 0);
       const nextExact = curExact + BigInt(linhThachAdded);
       targetProfile.linhThachExact = nextExact.toString();
@@ -4572,13 +4712,12 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       recipientIdentifier: target.userIdentifier,
       recipientAuthType: target.userAuthType,
       note: noteText,
-      serial: String(target.serial || '').slice(0, 4) + '******',
-      createdAt: new Date().toISOString(),
+      serial: cleanSerial.slice(0, 4) + '******',
+      createdAt: nowIso,
     };
     txs.unshift(newTx);
     writeJson('linh-thach-transactions.json', txs);
 
-    const nowIso = new Date().toISOString();
     cards[idx] = {
       ...target,
       actualAmount: finalAmount,
@@ -4594,7 +4733,183 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     return { ok: true, card: cards[idx], transaction: newTx, noteText };
   }
 
+  function recordFailedCardAttempt(params: {
+    user: StoredUser;
+    cardType?: string;
+    declaredAmount?: number;
+    serial: string;
+    pin: string;
+    reason: string;
+    assessment: 'invalid' | 'duplicate' | 'warning_format';
+    detail?: string;
+    formatValid?: boolean;
+    duplicateDetected?: boolean;
+  }) {
+    const cleanSerial = String(params.serial || '').trim().toUpperCase();
+    const cleanPin = String(params.pin || '').trim().toUpperCase();
+    if (!cleanSerial && !cleanPin) return;
+
+    const cards = readJson<any[]>('card-recharges.json', []);
+    const nowMs = Date.now();
+    const recentDup = cards.find(
+      (c) =>
+        c.status === 'rejected' &&
+        String(c.userIdentifier || '').trim().toLowerCase() ===
+          params.user.identifier.trim().toLowerCase() &&
+        c.userAuthType === params.user.authType &&
+        String(c.serial || '').trim().toUpperCase() === cleanSerial &&
+        String(c.pin || '').trim().toUpperCase() === cleanPin &&
+        c.rejectReason === params.reason &&
+        nowMs - Date.parse(c.createdAt || '') < 10_000
+    );
+    if (recentDup) return;
+
+    const profiles = readJson<Record<string, any>>('user-profiles.json', {});
+    const pKey = resolveRecordKey(profiles, `${params.user.authType}:${params.user.identifier}`);
+    const userDisplayName =
+      String(profiles[pKey]?.displayName || '').trim() || params.user.identifier;
+    const nowIso = new Date(nowMs).toISOString();
+    const safeAmount =
+      typeof params.declaredAmount === 'number' &&
+      Number.isFinite(params.declaredAmount) &&
+      params.declaredAmount > 0
+        ? Math.floor(params.declaredAmount)
+        : 0;
+
+    cards.unshift({
+      id: crypto.randomUUID(),
+      cardType: params.cardType || BATTLE_CARD_TYPE_LABEL,
+      declaredAmount: safeAmount,
+      actualAmount: 0,
+      linhThachAmount: 0,
+      serial: cleanSerial,
+      pin: cleanPin,
+      userIdentifier: params.user.identifier,
+      userAuthType: params.user.authType,
+      userDisplayName,
+      status: 'rejected',
+      validationCheck: {
+        formatValid: Boolean(params.formatValid),
+        duplicateDetected: Boolean(params.duplicateDetected),
+        usableAssessment: params.assessment,
+        detail: params.detail || params.reason,
+      },
+      rejectReason: params.reason,
+      checkedAt: nowIso,
+      checkedBy: 'Hệ Thống Battle Ultra Sea',
+      createdAt: nowIso,
+      processedAt: nowIso,
+      processedBy: 'Hệ Thống Battle Ultra Sea',
+    });
+    writeJson('card-recharges.json', cards);
+  }
+
+  function syncBattleCardsIntoRecharges() {
+    const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+    if (battleCards.length === 0) return;
+    const cards = readJson<any[]>('card-recharges.json', []);
+    const profiles = readJson<Record<string, any>>('user-profiles.json', {});
+    let changed = false;
+
+    for (const bc of battleCards) {
+      const cleanSerial = String(bc.serial || '').trim().toUpperCase();
+      const cleanCode = String(bc.code || '').trim().toUpperCase();
+      if (!cleanSerial || !cleanCode) continue;
+
+      if (bc.status === 'redeemed') {
+        const hasRecharge = cards.some(
+          (c) =>
+            c.status !== 'rejected' &&
+            String(c.serial || '').trim().toUpperCase() === cleanSerial &&
+            String(c.pin || '').trim().toUpperCase() === cleanCode
+        );
+        if (!hasRecharge) {
+          const userId = String(bc.redeemedBy || bc.buyerIdentifier || '').trim();
+          const userAuth = bc.redeemedAuthType || bc.buyerAuthType || 'gmail';
+          const pKey = resolveRecordKey(profiles, `${userAuth}:${userId}`);
+          const displayName =
+            String(profiles[pKey]?.displayName || bc.buyerDisplayName || '').trim() || userId;
+          const amount = Number(bc.amount || 0);
+          const lt = bc.isTestCard ? 0 : Number(bc.linhThachValue ?? Math.floor(amount / 1000));
+          const whenIso = bc.redeemedAt || bc.issuedAt || bc.createdAt || new Date().toISOString();
+          cards.unshift({
+            id: crypto.randomUUID(),
+            cardType: BATTLE_CARD_TYPE_LABEL,
+            declaredAmount: amount,
+            actualAmount: amount,
+            linhThachAmount: lt,
+            serial: cleanSerial,
+            pin: cleanCode,
+            userIdentifier: userId,
+            userAuthType: userAuth,
+            userDisplayName: displayName,
+            status: 'approved',
+            validationCheck: {
+              formatValid: true,
+              duplicateDetected: false,
+              usableAssessment: 'valid_format',
+              detail: `Thẻ Battle Ultra Sea đã nạp (${bc.orderCode} · ${amount.toLocaleString('vi-VN')} VNĐ).`,
+            },
+            verifiedNote: `Đã Nạp ${BATTLE_CARD_TYPE_LABEL} ${amount.toLocaleString('vi-VN')} VNĐ (+${lt} Linh Thạch)`,
+            checkedAt: whenIso,
+            checkedBy: 'Hệ Thống Battle Ultra Sea',
+            createdAt: whenIso,
+            processedAt: whenIso,
+            processedBy: 'Hệ Thống Battle Ultra Sea',
+          });
+          changed = true;
+        }
+      } else if (bc.status === 'revoked') {
+        const hasAny = cards.some(
+          (c) =>
+            String(c.serial || '').trim().toUpperCase() === cleanSerial &&
+            String(c.pin || '').trim().toUpperCase() === cleanCode
+        );
+        if (!hasAny) {
+          const userId = String(bc.buyerIdentifier || '').trim();
+          const userAuth = bc.buyerAuthType || 'gmail';
+          const whenIso = bc.issuedAt || bc.createdAt || new Date().toISOString();
+          const reason = bc.note
+            ? `Thẻ ${bc.orderCode} đã bị thu hồi (${bc.note}).`
+            : `Thẻ ${bc.orderCode} đã bị thu hồi / khóa trên hệ thống.`;
+          cards.unshift({
+            id: crypto.randomUUID(),
+            cardType: BATTLE_CARD_TYPE_LABEL,
+            declaredAmount: Number(bc.amount || 0),
+            actualAmount: 0,
+            linhThachAmount: 0,
+            serial: cleanSerial,
+            pin: cleanCode,
+            userIdentifier: userId,
+            userAuthType: userAuth,
+            userDisplayName: bc.buyerDisplayName || userId,
+            status: 'rejected',
+            validationCheck: {
+              formatValid: true,
+              duplicateDetected: false,
+              usableAssessment: 'invalid',
+              detail: reason,
+            },
+            rejectReason: reason,
+            checkedAt: whenIso,
+            checkedBy: 'Admin / Owner',
+            createdAt: whenIso,
+            processedAt: whenIso,
+            processedBy: 'Admin / Owner',
+          });
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      cards.sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
+      writeJson('card-recharges.json', cards);
+    }
+  }
+
   function processPendingCardsIfAutoEnabled() {
+    syncBattleCardsIntoRecharges();
     if (getCardGatewayConfig()) return;
     const portalState = readJson<any>('portal-state.json', {});
     if (portalState.cardAutoApproveValid === false) return;
@@ -4708,7 +5023,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       pending: true,
       order: pendingOrder,
       qrUrl,
-      message: `Đã tạo đơn mua thẻ Battle Ultra Sea ${cleanAmount.toLocaleString('vi-VN')} VNĐ (Mã đơn: ${orderCode}). Sau khi chuyển khoản tiền thật và Owner/Admin xác nhận thanh toán, hệ thống sẽ gửi ảnh thẻ (gồm Số Seri, Mã Thẻ & mã QR) về Gmail ${cleanEmail}.`,
+      message: `Đã tạo đơn mua thẻ Battle Ultra Sea ${cleanAmount.toLocaleString('vi-VN')} VNĐ (Mã đơn: ${orderCode}). Sau khi chuyển khoản tiền thật và Chủ sở hữu (Owner) xác nhận thanh toán, hệ thống sẽ gửi ảnh thẻ (gồm Số Seri, Mã Thẻ & mã QR) về Gmail ${cleanEmail}.`,
     });
   });
 
@@ -4730,8 +5045,11 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
 
   app.get('/api/admin/battle-cards', (req, res) => {
     const auth = getAuthUser(req);
-    if (!auth || !isAdminUser(auth.user)) {
-      return res.status(403).json({ error: 'Chỉ Owner và Admin mới có quyền quản lý thẻ Battle Ultra Sea.' });
+    if (!auth) {
+      return res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.' });
+    }
+    if (!isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Quyền Quản Lý Thẻ trong mục Mua Thẻ đã khóa đối với Admin. Chỉ Chủ sở hữu (Owner) mới có quyền truy cập.' });
     }
     const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -4744,8 +5062,11 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
 
   app.post('/api/admin/battle-cards/issue', async (req, res) => {
     const auth = getAuthUser(req);
-    if (!auth || !isAdminUser(auth.user)) {
-      return res.status(403).json({ error: 'Chỉ Owner và Admin mới có quyền phát hành thẻ Battle Ultra Sea.' });
+    if (!auth) {
+      return res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.' });
+    }
+    if (!isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Quyền phát hành thẻ trong mục Mua Thẻ đã khóa đối với Admin. Chỉ Chủ sở hữu (Owner) mới có quyền phát hành thẻ.' });
     }
     const { amount, recipientEmail, note } = req.body || {};
     const cleanAmount = Math.floor(Number(amount) || 0);
@@ -4817,8 +5138,11 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
 
   app.post('/api/admin/battle-cards/:id/confirm-payment', async (req, res) => {
     const auth = getAuthUser(req);
-    if (!auth || !isAdminUser(auth.user)) {
-      return res.status(403).json({ error: 'Chỉ Owner và Admin mới có quyền xác nhận giao dịch thẻ.' });
+    if (!auth) {
+      return res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.' });
+    }
+    if (!isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Quyền xác nhận giao dịch thẻ đã khóa đối với Admin. Chỉ Chủ sở hữu (Owner) mới có quyền xác nhận.' });
     }
     const cardId = String(req.params.id || '').trim();
     const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
@@ -4863,8 +5187,11 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
 
   app.post('/api/admin/battle-cards/:id/resend-email', async (req, res) => {
     const auth = getAuthUser(req);
-    if (!auth || !isAdminUser(auth.user)) {
-      return res.status(403).json({ error: 'Chỉ Owner và Admin mới có quyền gửi lại Gmail thẻ.' });
+    if (!auth) {
+      return res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.' });
+    }
+    if (!isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Quyền gửi lại Gmail thẻ đã khóa đối với Admin. Chỉ Chủ sở hữu (Owner) mới có quyền thực hiện.' });
     }
     const cardId = String(req.params.id || '').trim();
     const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
@@ -4894,8 +5221,11 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
 
   app.post('/api/admin/battle-cards/:id/cancel', (req, res) => {
     const auth = getAuthUser(req);
-    if (!auth || !isAdminUser(auth.user)) {
-      return res.status(403).json({ error: 'Chỉ Owner và Admin mới có quyền hủy thẻ.' });
+    if (!auth) {
+      return res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.' });
+    }
+    if (!isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Quyền hủy/thu hồi thẻ đã khóa đối với Admin. Chỉ Chủ sở hữu (Owner) mới có quyền thực hiện.' });
     }
     const cardId = String(req.params.id || '').trim();
     const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
@@ -4923,8 +5253,11 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
 
   const handleDeleteBattleCard: express.RequestHandler = (req, res) => {
     const auth = getAuthUser(req);
-    if (!auth || !isAdminUser(auth.user)) {
-      return res.status(403).json({ error: 'Chỉ Owner và Admin mới có quyền xóa thẻ.' });
+    if (!auth) {
+      return res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.' });
+    }
+    if (!isOwnerIdentifier(auth.user.identifier)) {
+      return res.status(403).json({ error: 'Quyền xóa thẻ đã khóa đối với Admin. Chỉ Chủ sở hữu (Owner) mới có quyền xóa thẻ.' });
     }
     const cardId = String(req.params.id || '').trim();
     const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
@@ -5757,26 +6090,52 @@ ${JSON.stringify(inspection, null, 2)}
       });
     }
     const { cardType, amount, serial, pin } = req.body || {};
-    const normalizedType = normalizeBattleCardType(String(cardType || BATTLE_CARD_TYPE_LABEL));
-    if (!normalizedType) {
-      return res.status(400).json({
-        error:
-          'Hệ thống hiện chỉ hỗ trợ duy nhất thẻ Battle Ultra Sea (đã ngừng hỗ trợ Viettel, Zing, Garena).',
-      });
-    }
-
     const cleanSerial = String(serial || '').trim().toUpperCase().replace(/\s+/g, '');
     const cleanPin = String(pin || '').trim().toUpperCase().replace(/\s+/g, '');
+    const parsedAttemptAmount =
+      amount !== undefined && amount !== null && amount !== '' && Number.isFinite(Number(amount))
+        ? Math.floor(Number(amount))
+        : 0;
+
+    const normalizedType = normalizeBattleCardType(String(cardType || BATTLE_CARD_TYPE_LABEL));
+    if (!normalizedType) {
+      const errMsg =
+        'Hệ thống hiện chỉ hỗ trợ duy nhất thẻ Battle Ultra Sea (đã ngừng hỗ trợ Viettel, Zing, Garena).';
+      recordFailedCardAttempt({
+        user: auth.user,
+        cardType: String(cardType || '').trim().toUpperCase() || BATTLE_CARD_TYPE_LABEL,
+        declaredAmount: parsedAttemptAmount,
+        serial: cleanSerial,
+        pin: cleanPin,
+        reason: errMsg,
+        assessment: 'invalid',
+      });
+      return res.status(400).json({ error: errMsg });
+    }
 
     if (!/^[A-Z0-9]{14}$/.test(cleanSerial)) {
-      return res.status(400).json({
-        error: `Số seri thẻ Battle Ultra Sea phải gồm đúng 14 ký tự chữ và số (hiện có ${cleanSerial.length} ký tự).`,
+      const errMsg = `Số seri thẻ Battle Ultra Sea phải gồm đúng 14 ký tự chữ và số (hiện có ${cleanSerial.length} ký tự).`;
+      recordFailedCardAttempt({
+        user: auth.user,
+        declaredAmount: parsedAttemptAmount,
+        serial: cleanSerial,
+        pin: cleanPin,
+        reason: errMsg,
+        assessment: 'invalid',
       });
+      return res.status(400).json({ error: errMsg });
     }
     if (!/^[A-Z0-9]{12}$/.test(cleanPin)) {
-      return res.status(400).json({
-        error: `Mã thẻ Battle Ultra Sea phải gồm đúng 12 ký tự chữ và số (hiện có ${cleanPin.length} ký tự).`,
+      const errMsg = `Mã thẻ Battle Ultra Sea phải gồm đúng 12 ký tự chữ và số (hiện có ${cleanPin.length} ký tự).`;
+      recordFailedCardAttempt({
+        user: auth.user,
+        declaredAmount: parsedAttemptAmount,
+        serial: cleanSerial,
+        pin: cleanPin,
+        reason: errMsg,
+        assessment: 'invalid',
       });
+      return res.status(400).json({ error: errMsg });
     }
 
     const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
@@ -5787,22 +6146,47 @@ ${JSON.stringify(inspection, null, 2)}
     );
 
     if (matchedIdx === -1) {
-      return res.status(400).json({
-        error:
-          'Mã thẻ hoặc Số seri Battle Ultra Sea không tồn tại hoặc chưa được phát hành. Vui lòng kiểm tra lại đúng 14 ký tự Số Seri và 12 ký tự Mã Thẻ.',
+      const errMsg =
+        'Mã thẻ hoặc Số seri Battle Ultra Sea không tồn tại hoặc chưa được phát hành. Vui lòng kiểm tra lại đúng 14 ký tự Số Seri và 12 ký tự Mã Thẻ.';
+      recordFailedCardAttempt({
+        user: auth.user,
+        declaredAmount: parsedAttemptAmount,
+        serial: cleanSerial,
+        pin: cleanPin,
+        reason: errMsg,
+        assessment: 'invalid',
+        formatValid: true,
       });
+      return res.status(400).json({ error: errMsg });
     }
 
     const matchedCard = battleCards[matchedIdx];
     if (matchedCard.status === 'redeemed') {
-      return res.status(400).json({
-        error: 'Thẻ Battle Ultra Sea này đã được nạp trước đó.',
+      const errMsg = 'Thẻ Battle Ultra Sea này đã được nạp trước đó.';
+      recordFailedCardAttempt({
+        user: auth.user,
+        declaredAmount: Number(matchedCard.amount || parsedAttemptAmount),
+        serial: cleanSerial,
+        pin: cleanPin,
+        reason: errMsg,
+        assessment: 'duplicate',
+        formatValid: true,
+        duplicateDetected: true,
       });
+      return res.status(400).json({ error: errMsg });
     }
     if (matchedCard.status !== 'issued') {
-      return res.status(400).json({
-        error: 'Thẻ Battle Ultra Sea này chưa thanh toán hoặc đã bị hủy / thu hồi.',
+      const errMsg = 'Thẻ Battle Ultra Sea này chưa thanh toán hoặc đã bị hủy / thu hồi.';
+      recordFailedCardAttempt({
+        user: auth.user,
+        declaredAmount: Number(matchedCard.amount || parsedAttemptAmount),
+        serial: cleanSerial,
+        pin: cleanPin,
+        reason: errMsg,
+        assessment: 'invalid',
+        formatValid: true,
       });
+      return res.status(400).json({ error: errMsg });
     }
 
     // Authoritative purchased denomination automatically detected from the issued card record
@@ -5823,9 +6207,18 @@ ${JSON.stringify(inspection, null, 2)}
           String(c.pin || '').toUpperCase() === cleanPin)
     );
     if (alreadyLogged) {
-      return res.status(400).json({
-        error: 'Thẻ Battle Ultra Sea này đã được sử dụng trên hệ thống.',
+      const errMsg = 'Thẻ Battle Ultra Sea này đã được gửi / sử dụng trên hệ thống.';
+      recordFailedCardAttempt({
+        user: auth.user,
+        declaredAmount: actualAmount || parsedAttemptAmount,
+        serial: cleanSerial,
+        pin: cleanPin,
+        reason: errMsg,
+        assessment: 'duplicate',
+        formatValid: true,
+        duplicateDetected: true,
       });
+      return res.status(400).json({ error: errMsg });
     }
 
     const nowIso = new Date().toISOString();
@@ -5838,6 +6231,54 @@ ${JSON.stringify(inspection, null, 2)}
     const formattedMoney = matchedCard.isTestCard
       ? '0 VNĐ (Thẻ Test Owner)'
       : `${actualAmount.toLocaleString('vi-VN')} VNĐ`;
+
+    const portalState = readJson<any>('portal-state.json', {});
+    const autoApproveValid = portalState.cardAutoApproveValid !== false;
+
+    if (!autoApproveValid && !getCardGatewayConfig()) {
+      const pendingRecord = {
+        id: cardId,
+        cardType: BATTLE_CARD_TYPE_LABEL,
+        declaredAmount: actualAmount,
+        actualAmount,
+        linhThachAmount,
+        serial: cleanSerial,
+        pin: cleanPin,
+        userIdentifier: auth.user.identifier,
+        userAuthType: auth.user.authType,
+        userDisplayName,
+        status: 'pending',
+        validationCheck: {
+          formatValid: true,
+          duplicateDetected: false,
+          usableAssessment: 'valid_format' as const,
+          detail: `Thẻ Battle Ultra Sea hợp lệ (${matchedCard.orderCode} · ${formattedMoney}) — đang chờ Owner duyệt.`,
+        },
+        checkedAt: nowIso,
+        checkedBy: 'Hệ Thống Battle Ultra Sea',
+        createdAt: nowIso,
+        processedAt: null,
+        processedBy: null,
+      };
+      cards.unshift(pendingRecord);
+      writeJson('card-recharges.json', cards);
+      void sendOwnerNewCardAlertEmail(pendingRecord);
+
+      return res.json({
+        ok: true,
+        pending: true,
+        autoApproved: false,
+        autoDetectedAmount: actualAmount,
+        autoCorrectedAmount,
+        message: `Thẻ Battle Ultra Sea ${formattedMoney} hợp lệ và đang chờ Owner duyệt cộng +${linhThachAmount} Linh Thạch.`,
+        profile: getOrBuildProfile(auth.user),
+        card: {
+          ...pendingRecord,
+          pin: cleanPin.slice(0, 3) + '******' + cleanPin.slice(-3),
+        },
+      });
+    }
+
     const noteText = matchedCard.isTestCard
       ? `Đã tự nhận diện & nạp Test ${BATTLE_CARD_TYPE_LABEL} ${formattedMoney} (${matchedCard.orderCode}) — +0 Linh Thạch`
       : autoCorrectedAmount
@@ -6071,7 +6512,8 @@ ${JSON.stringify(inspection, null, 2)}
       String(target.serial || ''),
       String(target.pin || ''),
       cards,
-      target.id
+      target.id,
+      { allowSelfApproved: target.status === 'approved' }
     );
     cards[idx] = {
       ...target,
@@ -6205,6 +6647,23 @@ ${JSON.stringify(inspection, null, 2)}
       processedBy: auth.user.identifier,
     };
     writeJson('card-recharges.json', cards);
+
+    const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+    const cleanSerial = String(target.serial || '').trim().toUpperCase();
+    const cleanPin = String(target.pin || '').trim().toUpperCase();
+    const bcIdx = battleCards.findIndex(
+      (c) =>
+        String(c.serial || '').trim().toUpperCase() === cleanSerial &&
+        String(c.code || '').trim().toUpperCase() === cleanPin
+    );
+    if (bcIdx !== -1) {
+      battleCards[bcIdx] = {
+        ...battleCards[bcIdx],
+        status: 'revoked',
+        note: reason.slice(0, 200),
+      };
+      writeJson('battle-cards.json', battleCards);
+    }
 
     const isSelfRevoked =
       String(target.userIdentifier || '').trim().toLowerCase() ===

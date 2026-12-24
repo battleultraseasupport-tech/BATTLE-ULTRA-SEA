@@ -46,11 +46,45 @@ interface BattleUltraSeaCardsViewProps {
   isOwner?: boolean;
   userProfile?: UserProfile;
   onRecoverToken?: () => Promise<string | null>;
+  onRefreshAuth?: () => Promise<string | null>;
   onProfileUpdated?: (profile: UserProfile) => void;
   onRequireAuth?: () => void;
   onOpenDonate?: () => void;
+  onOpenProfileCardManager?: () => void;
   onOpenCardSupport?: (draft: CardSupportDraft) => void;
   onBack: () => void;
+}
+
+const CARD_ADMIN_OWNER_IDS = new Set([
+  'battleultraseasupport@gmail.com',
+  'battleultraseasupport',
+  'hieuchoyyyyy',
+]);
+
+function readFallbackAuthToken(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return (
+      window.localStorage.getItem('bus_active_session_token_v1') ||
+      window.sessionStorage.getItem('bus_active_session_token_v1') ||
+      ''
+    );
+  } catch {
+    return '';
+  }
+}
+
+function readCardTabFromHash(): CardTab | null {
+  if (typeof window === 'undefined') return null;
+  const raw = window.location.hash || window.location.search || '';
+  const qIdx = raw.indexOf('?');
+  if (qIdx === -1) return null;
+  const params = new URLSearchParams(raw.slice(qIdx + 1));
+  const tab = (params.get('tab') || '').trim().toLowerCase();
+  if (tab === 'buy' || tab === 'redeem' || tab === 'my' || tab === 'admin') {
+    return tab;
+  }
+  return null;
 }
 
 type CardTab = 'buy' | 'redeem' | 'my' | 'admin';
@@ -126,13 +160,23 @@ export function BattleUltraSeaCardsView({
   isOwner = false,
   userProfile,
   onRecoverToken,
+  onRefreshAuth,
   onProfileUpdated,
   onRequireAuth,
   onOpenDonate,
+  onOpenProfileCardManager,
   onOpenCardSupport,
   onBack,
 }: BattleUltraSeaCardsViewProps) {
-  const [activeTab, setActiveTab] = useState<CardTab>('buy');
+  const canManageAdminCards = Boolean(
+    isOwner ||
+      currentUser?.isOwner ||
+      CARD_ADMIN_OWNER_IDS.has(String(currentUser?.identifier || '').trim().toLowerCase())
+  );
+  const [activeTab, setActiveTab] = useState<CardTab>(() => {
+    const requested = readCardTabFromHash();
+    return requested || 'buy';
+  });
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Buy state
@@ -206,6 +250,7 @@ export function BattleUltraSeaCardsView({
 
   const authFetch = useCallback(
     async (url: string, init: RequestInit = {}) => {
+      const effectiveToken = authToken || readFallbackAuthToken();
       const send = (tokenValue: string) =>
         apiFetch(url, {
           ...init,
@@ -214,8 +259,8 @@ export function BattleUltraSeaCardsView({
             ...(tokenValue ? { Authorization: `Bearer ${tokenValue}` } : {}),
           },
         });
-      let res = await send(authToken);
-      if (res.status === 401 && onRecoverToken) {
+      let res = await send(effectiveToken);
+      if ((res.status === 401 || res.status === 403) && onRecoverToken) {
         const recovered = await onRecoverToken();
         if (recovered) {
           res = await send(recovered);
@@ -246,7 +291,7 @@ export function BattleUltraSeaCardsView({
   }, [currentUser, authFetch]);
 
   const fetchAdminCards = useCallback(async () => {
-    if (!currentUser || !isAdmin) {
+    if (!currentUser || !canManageAdminCards) {
       setAdminCards([]);
       return;
     }
@@ -257,27 +302,62 @@ export function BattleUltraSeaCardsView({
         ok?: boolean;
         cards?: BattleUltraSeaCardRecord[];
         smtpConfigured?: boolean;
+        error?: string;
       }>(res);
       if (res.ok && Array.isArray(data.cards)) {
         setAdminCards(data.cards);
         setAdminSmtpReady(Boolean(data.smtpConfigured));
+      } else if (!res.ok) {
+        setAdminNotice({
+          ok: false,
+          text: data.error || `Không thể truy cập Quản Lý Thẻ (HTTP ${res.status}).`,
+        });
       }
     } catch {
-      // Ignore transient error
+      setAdminNotice({
+        ok: false,
+        text: 'Lỗi kết nối máy chủ khi tải danh sách Quản Lý Thẻ.',
+      });
     } finally {
       setLoadingAdminCards(false);
     }
-  }, [currentUser, isAdmin, authFetch]);
+  }, [currentUser, canManageAdminCards, authFetch]);
+
+  useEffect(() => {
+    if (currentUser && onRefreshAuth) {
+      void onRefreshAuth();
+    }
+  }, [onRefreshAuth, currentUser?.identifier, currentUser?.authType]);
+
+  const switchCardTab = useCallback((nextTab: CardTab) => {
+    setActiveTab(nextTab);
+    if (nextTab === 'admin') {
+      setAdminNotice(null);
+      if (onRefreshAuth) {
+        void onRefreshAuth();
+      }
+    }
+    if (typeof window !== 'undefined') {
+      const currentHash = window.location.hash || '#/cards';
+      const hasQrParams = /[?&](s|c)=/i.test(currentHash);
+      if (!hasQrParams) {
+        const targetHash = nextTab === 'buy' ? '#/cards' : `#/cards?tab=${nextTab}`;
+        if (window.location.hash !== targetHash) {
+          window.history.replaceState(null, '', targetHash);
+        }
+      }
+    }
+  }, [onRefreshAuth]);
 
   useEffect(() => {
     void fetchMyCards();
   }, [fetchMyCards]);
 
   useEffect(() => {
-    if (isAdmin && activeTab === 'admin') {
+    if (canManageAdminCards && activeTab === 'admin') {
       void fetchAdminCards();
     }
-  }, [isAdmin, activeTab, fetchAdminCards]);
+  }, [canManageAdminCards, activeTab, fetchAdminCards]);
 
   // Auto-detect exact purchased denomination as soon as Serial (14) & Code (12) are entered
   useEffect(() => {
@@ -337,14 +417,24 @@ export function BattleUltraSeaCardsView({
     };
   }, [currentUser, redeemSerial, redeemCode, authFetch]);
 
-  // Auto-fill from URL hash query params (e.g. #/cards?s=...&c=...) if opened via QR link
+  // Auto-fill from URL hash query params (e.g. #/cards?s=...&c=... or #/cards?tab=admin)
   useEffect(() => {
-    const parsed = parseCardQrPayload(window.location.hash || window.location.search || '');
-    if (parsed) {
-      setRedeemSerial(parsed.serial);
-      setRedeemCode(parsed.code);
-      setActiveTab('redeem');
-    }
+    const syncFromHash = () => {
+      const parsed = parseCardQrPayload(window.location.hash || window.location.search || '');
+      if (parsed) {
+        setRedeemSerial(parsed.serial);
+        setRedeemCode(parsed.code);
+        setActiveTab('redeem');
+        return;
+      }
+      const requestedTab = readCardTabFromHash();
+      if (requestedTab) {
+        setActiveTab(requestedTab);
+      }
+    };
+    syncFromHash();
+    window.addEventListener('hashchange', syncFromHash);
+    return () => window.removeEventListener('hashchange', syncFromHash);
   }, []);
 
   const handleBuySubmit = async (e: React.FormEvent) => {
@@ -420,7 +510,7 @@ export function BattleUltraSeaCardsView({
       }
 
       void fetchMyCards();
-      if (isAdmin) void fetchAdminCards();
+      if (canManageAdminCards) void fetchAdminCards();
     } catch {
       setBuyNotice({ ok: false, text: 'Lỗi kết nối máy chủ khi mua thẻ.' });
     } finally {
@@ -488,7 +578,7 @@ export function BattleUltraSeaCardsView({
           setRedeemCode('');
           setDetectedRedeemCard(null);
           void fetchMyCards();
-          if (isAdmin) void fetchAdminCards();
+          if (canManageAdminCards) void fetchAdminCards();
         } else {
           setRedeemNotice({
             ok: false,
@@ -501,7 +591,7 @@ export function BattleUltraSeaCardsView({
         setRedeemSubmitting(false);
       }
     },
-    [currentUser, authFetch, onProfileUpdated, fetchMyCards, isAdmin, fetchAdminCards]
+    [currentUser, authFetch, onProfileUpdated, fetchMyCards, canManageAdminCards, fetchAdminCards]
   );
 
   const handleRedeemSubmit = async (e: React.FormEvent) => {
@@ -616,17 +706,29 @@ export function BattleUltraSeaCardsView({
           <span>Quay lại</span>
         </button>
 
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-400/50 bg-cyan-500/15 shadow-lg">
-            <CreditCard className="h-5 w-5 text-cyan-300" />
-          </div>
-          <div>
-            <h1 className="font-display text-lg sm:text-xl font-extrabold text-white tracking-tight">
-              Thẻ Battle Ultra Sea
-            </h1>
-            <p className="text-xs text-slate-400">
-              Loại thẻ duy nhất của hệ thống · 10.000đ – 500.000đ
-            </p>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {canManageAdminCards && activeTab !== 'admin' && (
+            <button
+              type="button"
+              onClick={() => switchCardTab('admin')}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-400/70 bg-emerald-600/20 px-3 py-1.5 text-xs font-extrabold text-emerald-200 hover:bg-emerald-600/35 cursor-pointer"
+            >
+              <ShieldCheck className="h-4 w-4 shrink-0" />
+              <span>Quản Lý Thẻ (Owner)</span>
+            </button>
+          )}
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-400/50 bg-cyan-500/15 shadow-lg">
+              <CreditCard className="h-5 w-5 text-cyan-300" />
+            </div>
+            <div>
+              <h1 className="font-display text-lg sm:text-xl font-extrabold text-white tracking-tight">
+                Thẻ Battle Ultra Sea
+              </h1>
+              <p className="text-xs text-slate-400">
+                Loại thẻ duy nhất của hệ thống · 10.000đ – 500.000đ
+              </p>
+            </div>
           </div>
         </div>
       </div>
@@ -688,12 +790,12 @@ export function BattleUltraSeaCardsView({
         {/* Tab Bar */}
         <div
           className={`grid gap-1.5 rounded-xl border border-slate-800 bg-[#071222] p-1.5 ${
-            isAdmin ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
+            canManageAdminCards ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
           }`}
         >
           <button
             type="button"
-            onClick={() => setActiveTab('buy')}
+            onClick={() => switchCardTab('buy')}
             className={`flex items-center justify-center gap-1.5 rounded-lg py-2.5 px-2 text-xs sm:text-sm font-bold transition-all cursor-pointer ${
               activeTab === 'buy'
                 ? 'bg-cyan-600 text-white shadow-lg shadow-cyan-600/25'
@@ -706,7 +808,7 @@ export function BattleUltraSeaCardsView({
 
           <button
             type="button"
-            onClick={() => setActiveTab('redeem')}
+            onClick={() => switchCardTab('redeem')}
             className={`flex items-center justify-center gap-1.5 rounded-lg py-2.5 px-2 text-xs sm:text-sm font-bold transition-all cursor-pointer ${
               activeTab === 'redeem'
                 ? 'bg-pink-600 text-white shadow-lg shadow-pink-600/25'
@@ -719,7 +821,7 @@ export function BattleUltraSeaCardsView({
 
           <button
             type="button"
-            onClick={() => setActiveTab('my')}
+            onClick={() => switchCardTab('my')}
             className={`flex items-center justify-center gap-1.5 rounded-lg py-2.5 px-2 text-xs sm:text-sm font-bold transition-all cursor-pointer ${
               activeTab === 'my'
                 ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/25'
@@ -730,10 +832,10 @@ export function BattleUltraSeaCardsView({
             <span>Thẻ Đã Mua{myCards.length > 0 ? ` (${myCards.length})` : ''}</span>
           </button>
 
-          {isAdmin && (
+          {canManageAdminCards && (
             <button
               type="button"
-              onClick={() => setActiveTab('admin')}
+              onClick={() => switchCardTab('admin')}
               className={`flex items-center justify-center gap-1.5 rounded-lg py-2.5 px-2 text-xs sm:text-sm font-bold transition-all cursor-pointer ${
                 activeTab === 'admin'
                   ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/25'
@@ -1438,9 +1540,76 @@ export function BattleUltraSeaCardsView({
           </div>
         )}
 
-        {/* TAB 4: OWNER / ADMIN MANAGEMENT */}
-        {activeTab === 'admin' && isAdmin && (
+        {/* TAB 4: OWNER-ONLY CARD MANAGEMENT */}
+        {activeTab === 'admin' && !canManageAdminCards && (
+          <div className="rounded-xl border border-red-500/50 bg-red-500/10 p-5 text-xs sm:text-sm text-red-100 space-y-3">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="h-5 w-5 text-red-300 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-bold">
+                  {!currentUser
+                    ? 'Khu vực Quản Lý Thẻ chỉ dành riêng cho Chủ sở hữu (Owner). Vui lòng đăng nhập tài khoản Owner để truy cập.'
+                    : 'Quyền truy cập Quản Lý Thẻ trong mục Mua Thẻ đã được khóa đối với Admin và các tài khoản khác.'}
+                </p>
+                {currentUser && (
+                  <p className="text-xs text-red-200/85">
+                    Chỉ Chủ sở hữu (Owner) mới được phép xem, phát hành, xác nhận và quản lý thẻ Battle Ultra Sea tại đây.
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {!currentUser && onRequireAuth && (
+                <button
+                  type="button"
+                  onClick={onRequireAuth}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-amber-400 px-4 py-2 text-xs font-extrabold text-slate-950 hover:bg-amber-300 cursor-pointer"
+                >
+                  <LogIn className="h-4 w-4" />
+                  <span>Đăng nhập ngay</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => switchCardTab('buy')}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-600 bg-[#071222] px-4 py-2 text-xs font-bold text-slate-200 hover:border-cyan-400 cursor-pointer"
+              >
+                <span>Quay lại Mua Thẻ</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'admin' && canManageAdminCards && (
           <div className="space-y-5">
+            {onOpenProfileCardManager && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-pink-500/35 bg-pink-500/10 px-3.5 py-2.5 text-xs">
+                <span className="text-pink-100 font-medium">
+                  Quản lý &amp; kích hoạt thẻ đã nạp, thẻ lỗi hoặc chế độ duyệt tự động ở Hồ Sơ:
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenProfileCardManager}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-pink-400/60 bg-pink-600/25 px-3 py-1.5 text-[11px] font-bold text-pink-100 hover:bg-pink-600/40 cursor-pointer shrink-0"
+                >
+                  <CreditCard className="h-3.5 w-3.5" />
+                  <span>Mở Quản Lý Thẻ (Hồ Sơ)</span>
+                </button>
+              </div>
+            )}
+
+            {adminNotice && (
+              <div
+                className={`rounded-xl border p-3 text-xs font-medium ${
+                  adminNotice.ok
+                    ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-200'
+                    : 'border-red-500/50 bg-red-500/10 text-red-200'
+                }`}
+              >
+                {adminNotice.text}
+              </div>
+            )}
+
             {/* Manual Issue Card Form */}
             <form
               onSubmit={handleAdminIssue}
@@ -1509,18 +1678,6 @@ export function BattleUltraSeaCardsView({
                 </button>
               </div>
             </form>
-
-            {adminNotice && (
-              <div
-                className={`rounded-xl border p-3 text-xs font-medium ${
-                  adminNotice.ok
-                    ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-200'
-                    : 'border-red-500/50 bg-red-500/10 text-red-200'
-                }`}
-              >
-                {adminNotice.text}
-              </div>
-            )}
 
             {/* Filter & Refresh */}
             <div className="flex flex-wrap items-center justify-between gap-2">

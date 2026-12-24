@@ -51,6 +51,7 @@ export interface AuthUser {
   identifier: string;
   authType: AuthProviderType;
   role: UserRole;
+  isOwner?: boolean;
 }
 
 export interface UserProfile {

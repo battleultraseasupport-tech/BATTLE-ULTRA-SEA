@@ -122,22 +122,24 @@ function writeStoredSessions(sessions: SavedAccountSession[]): void {
 
 function readPageFromHash(): AppPage {
   if (typeof window === 'undefined') return 'announcement';
+  const rawHash = window.location.hash || '';
+  const hashPath = rawHash.split('?')[0];
   if (
-    window.location.hash.startsWith('#/reset-password') ||
+    hashPath.startsWith('#/reset-password') ||
     window.location.pathname === '/reset-password'
   ) {
     return 'reset-password';
   }
-  if (window.location.hash === '#/profile') return 'profile';
-  if (window.location.hash === '#/support') return 'support';
-  if (window.location.hash === '#/donate') return 'donate';
-  if (window.location.hash === '#/cards') return 'cards';
-  if (window.location.hash === '#/reviews') return 'reviews';
-  if (window.location.hash === '#/codes') return 'codes';
-  if (window.location.hash === '#/community') return 'community';
-  if (window.location.hash === '#/members') return 'members';
-  if (window.location.hash === '#/admin') return 'admin';
-  if (window.location.hash === '#/auth') return 'auth';
+  if (hashPath === '#/profile') return 'profile';
+  if (hashPath === '#/support') return 'support';
+  if (hashPath === '#/donate') return 'donate';
+  if (hashPath === '#/cards') return 'cards';
+  if (hashPath === '#/reviews') return 'reviews';
+  if (hashPath === '#/codes') return 'codes';
+  if (hashPath === '#/community') return 'community';
+  if (hashPath === '#/members') return 'members';
+  if (hashPath === '#/admin') return 'admin';
+  if (hashPath === '#/auth') return 'auth';
   return 'announcement';
 }
 
@@ -352,14 +354,16 @@ export default function App() {
     [authToken, currentUser, applyFetchedProfile]
   );
 
+  const normalizedRole = String(currentUser?.role || '').trim().toLowerCase();
   const isOwner =
+    Boolean(currentUser?.isOwner) ||
     currentUser?.identifier?.toLowerCase() === 'battleultraseasupport@gmail.com' ||
     currentUser?.identifier?.toLowerCase() === 'battleultraseasupport' ||
     currentUser?.identifier?.toLowerCase() === 'hieuchoyyyyy';
 
-  const isAdmin = isOwner || currentUser?.role === 'admin';
-  const isManager = currentUser?.role === 'manager';
-  const isTester = currentUser?.role === 'tester';
+  const isAdmin = isOwner || normalizedRole === 'admin';
+  const isManager = normalizedRole === 'manager';
+  const isTester = normalizedRole === 'tester';
 
   // Chỉ Owner và Admin mới thấy mục quản lý Thành Viên
   const canViewMembers = isAdmin;
@@ -501,7 +505,13 @@ export default function App() {
       try {
         const storedSessions = readStoredSessions();
         const candidateToken = readStoredToken() || storedSessions[0]?.token || null;
-        const data = await loadAuthStatusWithRetry(candidateToken);
+        let data = await loadAuthStatusWithRetry(candidateToken);
+        if ((!data || (!data.user && !data.banned)) && candidateToken) {
+          const cookieFallback = await loadAuthStatusWithRetry(null);
+          if (cookieFallback && (cookieFallback.user || cookieFallback.banned)) {
+            data = cookieFallback;
+          }
+        }
         if (active && data?.banned) {
           writeStoredToken(null);
           writeStoredSessions([]);
@@ -552,7 +562,7 @@ export default function App() {
     };
   }, []);
 
-  // Keep session cookie & local token sliding forward & sync latest Owner edits across tabs/devices
+  // Keep session cookie & local token sliding forward & sync latest Owner edits/roles across tabs/devices
   useEffect(() => {
     if (!currentUser) return;
     let lastSyncAt = Date.now();
@@ -560,7 +570,7 @@ export default function App() {
 
     const silentRefresh = async (force = false) => {
       if (inFlight) return;
-      if (!force && Date.now() - lastSyncAt < 5 * 60 * 1000) return;
+      if (!force && Date.now() - lastSyncAt < 5_000) return;
       inFlight = true;
       try {
         const activeToken = authToken || readStoredToken();
@@ -641,29 +651,97 @@ export default function App() {
     };
   }, []);
 
-  const navigateTo = (target: AppPage) => {
+  const recoverAuthToken = useCallback(async (): Promise<string | null> => {
+    const tryCandidate = async (candidate: string | null) => {
+      const res = await apiFetch('/api/auth/status', {
+        headers: candidate ? { Authorization: `Bearer ${candidate}` } : {},
+      });
+      if (!res.ok) return null;
+      const data = await readJsonSafe<{
+        user?: AuthUser | null;
+        token?: string | null;
+      }>(res);
+      if (data.user && data.token) {
+        return { user: data.user, token: data.token };
+      }
+      return null;
+    };
+
+    try {
+      const primaryCandidate = authToken || readStoredToken();
+      let recovered = await tryCandidate(primaryCandidate);
+
+      if (!recovered && currentUser) {
+        const storedMatch = readStoredSessions().find(
+          (s) =>
+            s.user.authType === currentUser.authType &&
+            s.user.identifier === currentUser.identifier &&
+            s.token !== primaryCandidate
+        );
+        if (storedMatch) {
+          recovered = await tryCandidate(storedMatch.token);
+        }
+      }
+
+      if (!recovered && primaryCandidate) {
+        recovered = await tryCandidate(null);
+      }
+
+      if (recovered) {
+        writeStoredToken(recovered.token);
+        setAuthToken(recovered.token);
+        setCurrentUser(recovered.user);
+        setSavedSessions((prev) => {
+          const next = [
+            ...prev.filter(
+              (s) =>
+                !(
+                  s.user.authType === recovered!.user.authType &&
+                  s.user.identifier === recovered!.user.identifier
+                )
+            ),
+            recovered!,
+          ];
+          writeStoredSessions(next);
+          return next;
+        });
+        return recovered.token;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, [authToken, currentUser]);
+
+  const navigateTo = (target: AppPage, query?: string) => {
     setPage(target);
+    const suffix = query ? `?${query.replace(/^\?/, '')}` : '';
     if (target === 'profile') {
-      window.location.hash = '#/profile';
+      window.location.hash = `#/profile${suffix}`;
+      void recoverAuthToken();
       void fetchUserProfile();
     } else if (target === 'support') {
-      window.location.hash = '#/support';
+      window.location.hash = `#/support${suffix}`;
     } else if (target === 'donate') {
-      window.location.hash = '#/donate';
+      window.location.hash = `#/donate${suffix}`;
     } else if (target === 'cards') {
-      window.location.hash = '#/cards';
+      window.location.hash = `#/cards${suffix}`;
+      if (currentUser) {
+        void recoverAuthToken();
+      }
     } else if (target === 'reviews') {
-      window.location.hash = '#/reviews';
+      window.location.hash = `#/reviews${suffix}`;
     } else if (target === 'codes') {
-      window.location.hash = '#/codes';
+      window.location.hash = `#/codes${suffix}`;
     } else if (target === 'community') {
-      window.location.hash = '#/community';
+      window.location.hash = `#/community${suffix}`;
     } else if (target === 'members') {
-      window.location.hash = '#/members';
+      window.location.hash = `#/members${suffix}`;
+      void recoverAuthToken();
     } else if (target === 'auth') {
-      window.location.hash = '#/auth';
+      window.location.hash = `#/auth${suffix}`;
     } else {
-      window.location.hash = '#/';
+      window.location.hash = `#/${suffix}`;
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -766,7 +844,7 @@ export default function App() {
     setAddAccountMode(null);
     setNotifyNotice(null);
     await Promise.all([
-      fetchState(activeSession.token),
+      fetchState(activeSession.token, activeSession.user),
       fetchNotifyPreference(activeSession.token),
       fetchUserProfile(activeSession.token, activeSession.user),
     ]);
@@ -852,63 +930,6 @@ export default function App() {
     }
   };
 
-  const recoverAuthToken = useCallback(async (): Promise<string | null> => {
-    const tryCandidate = async (candidate: string | null) => {
-      const res = await apiFetch('/api/auth/status', {
-        headers: candidate ? { Authorization: `Bearer ${candidate}` } : {},
-      });
-      if (!res.ok) return null;
-      const data = await readJsonSafe<{
-        user?: AuthUser | null;
-        token?: string | null;
-      }>(res);
-      if (data.user && data.token) {
-        return { user: data.user, token: data.token };
-      }
-      return null;
-    };
-
-    try {
-      const primaryCandidate = authToken || readStoredToken();
-      let recovered = await tryCandidate(primaryCandidate);
-
-      if (!recovered && currentUser) {
-        const storedMatch = readStoredSessions().find(
-          (s) =>
-            s.user.authType === currentUser.authType &&
-            s.user.identifier === currentUser.identifier &&
-            s.token !== primaryCandidate
-        );
-        if (storedMatch) {
-          recovered = await tryCandidate(storedMatch.token);
-        }
-      }
-
-      if (recovered) {
-        writeStoredToken(recovered.token);
-        setAuthToken(recovered.token);
-        setCurrentUser(recovered.user);
-        setSavedSessions((prev) => {
-          const next = [
-            ...prev.filter(
-              (s) =>
-                !(
-                  s.user.authType === recovered!.user.authType &&
-                  s.user.identifier === recovered!.user.identifier
-                )
-            ),
-            recovered!,
-          ];
-          writeStoredSessions(next);
-          return next;
-        });
-        return recovered.token;
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }, [authToken, currentUser]);
 
   const fetchWithSessionRetry = useCallback(
     async (url: string, body: unknown): Promise<Response> => {
@@ -1542,6 +1563,7 @@ export default function App() {
             onSwitchSession={handleSwitchSession}
             onOpenAuthGate={(mode) => setAddAccountMode(mode)}
             onOpenMembers={isAdmin ? () => navigateTo('members') : undefined}
+            onOpenBattleCardAdmin={isAdmin ? () => navigateTo('cards', 'tab=admin') : undefined}
             onRecoverToken={recoverAuthToken}
             onLogout={handleLogout}
             onBack={() => navigateTo('announcement')}
@@ -1593,8 +1615,12 @@ export default function App() {
             isOwner={isOwner}
             userProfile={userProfile}
             onRecoverToken={recoverAuthToken}
+            onRefreshAuth={recoverAuthToken}
             onProfileUpdated={handleProfileUpdated}
             onOpenDonate={() => navigateTo('donate')}
+            onOpenProfileCardManager={
+              isOwner ? () => navigateTo('profile', 'section=manage-cards') : undefined
+            }
             onOpenCardSupport={(draft) => {
               setPendingCardSupportDraft(draft);
               navigateTo('support');

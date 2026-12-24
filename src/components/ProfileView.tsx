@@ -85,6 +85,7 @@ interface ProfileViewProps {
   onSwitchSession: (session: SavedAccountSession) => Promise<void>;
   onOpenAuthGate: (mode: 'login' | 'register') => void;
   onOpenMembers?: () => void;
+  onOpenBattleCardAdmin?: () => void;
   onRecoverToken?: () => Promise<string | null>;
   onLogout: () => Promise<void>;
   onBack: () => void;
@@ -157,6 +158,7 @@ export function ProfileView({
   onSwitchSession,
   onOpenAuthGate,
   onOpenMembers,
+  onOpenBattleCardAdmin,
   onRecoverToken,
   onLogout,
   onBack,
@@ -389,11 +391,13 @@ export function ProfileView({
   }
 
   const isGmail = currentUser.authType === 'gmail';
+  const normalizedUserRole = String(currentUser.role || '').trim().toLowerCase();
   const isOwnerUser =
+    Boolean(currentUser.isOwner) ||
     currentUser.identifier.toLowerCase() === 'battleultraseasupport@gmail.com' ||
     currentUser.identifier.toLowerCase() === 'battleultraseasupport' ||
     currentUser.identifier.toLowerCase() === 'hieuchoyyyyy';
-  const isAdminUser = isOwnerUser || currentUser.role === 'admin';
+  const isAdminUser = isOwnerUser || normalizedUserRole === 'admin';
 
   const roleLabel = isOwnerUser
     ? 'Chủ sở hữu (Owner)'
@@ -408,6 +412,13 @@ export function ProfileView({
     : 'Thành viên (Roblox)';
 
   const profileApiFetch = async (path: string, init: RequestInit = {}): Promise<Response> => {
+    const fallbackToken =
+      typeof window !== 'undefined'
+        ? window.localStorage.getItem('bus_active_session_token_v1') ||
+          window.sessionStorage.getItem('bus_active_session_token_v1') ||
+          ''
+        : '';
+    const effectiveToken = authToken || fallbackToken;
     const sendWithToken = (tokenValue: string) => {
       const headers = new Headers(init.headers);
       if (tokenValue) {
@@ -417,8 +428,8 @@ export function ProfileView({
       }
       return apiFetch(path, { ...init, headers });
     };
-    const firstRes = await sendWithToken(authToken);
-    if (firstRes.status !== 401 || !onRecoverToken) {
+    const firstRes = await sendWithToken(effectiveToken);
+    if ((firstRes.status !== 401 && firstRes.status !== 403) || !onRecoverToken) {
       return firstRes;
     }
     const recoveredToken = await onRecoverToken();
@@ -500,6 +511,24 @@ export function ProfileView({
       void loadOwnerCards();
     }
   }, [authToken, currentUser.identifier, currentUser.authType, isAdminUser, isOwnerUser]);
+
+  useEffect(() => {
+    const syncSectionFromHash = () => {
+      const rawHash = window.location.hash || '';
+      const qIdx = rawHash.indexOf('?');
+      if (qIdx === -1) return;
+      const params = new URLSearchParams(rawHash.slice(qIdx + 1));
+      const requested = (params.get('section') || '').trim().toLowerCase();
+      if (requested === 'manage-cards' && isOwnerUser) {
+        setCardFilter('all');
+        setSection('manage-cards');
+        void loadOwnerCards();
+      }
+    };
+    syncSectionFromHash();
+    window.addEventListener('hashchange', syncSectionFromHash);
+    return () => window.removeEventListener('hashchange', syncSectionFromHash);
+  }, [isOwnerUser]);
 
   const handleVerifyCheckCard = async (cardId: string) => {
     if (!isOwnerUser) return;
@@ -1609,6 +1638,22 @@ export function ProfileView({
                   </button>
                 )}
 
+                {onOpenBattleCardAdmin && (
+                  <button
+                    type="button"
+                    onClick={onOpenBattleCardAdmin}
+                    className="flex w-full items-center justify-between rounded-xl border border-emerald-400/50 bg-emerald-500/15 px-4 py-3.5 text-left text-sm font-semibold text-emerald-100 transition-colors hover:border-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <CreditCard className="h-4 w-4 text-emerald-300 shrink-0" />
+                      <span>Quản Lý Thẻ (Mua &amp; Phát Hành)</span>
+                    </span>
+                    <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-bold text-emerald-300">
+                      Mở ngay
+                    </span>
+                  </button>
+                )}
+
                 {/* Nút Quản Lý Thẻ & Xác Minh Tích Xanh: Chỉ hiển thị cho mỗi Owner */}
                 {isOwnerUser && (
                   <>
@@ -1617,7 +1662,7 @@ export function ProfileView({
                       onClick={() => {
                         setCardActionError(null);
                         setCardActionSuccess(null);
-                        setCardFilter('pending');
+                        setCardFilter('all');
                         setCardSearch('');
                         setSection('manage-cards');
                         void loadOwnerCards();
@@ -1626,7 +1671,7 @@ export function ProfileView({
                     >
                       <span className="inline-flex items-center gap-2.5">
                         <CreditCard className="h-4 w-4 text-pink-300 shrink-0" />
-                        <span>Quản Lý Thẻ</span>
+                        <span>Quản Lý Thẻ (Đã Nạp &amp; Lỗi)</span>
                       </span>
                       <span className="rounded-md bg-slate-800 px-2 py-0.5 text-xs font-mono text-pink-200">
                         {pendingCardsCount > 0 ? `${pendingCardsCount} chờ duyệt` : ownerCards.length}
@@ -2049,7 +2094,7 @@ export function ProfileView({
         {/* Section: Quản Lý & Xác Thực Thẻ Cào (Chỉ dành riêng cho Owner) */}
         {isOwnerUser && section === 'manage-cards' && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => setSection('menu')}
@@ -2058,7 +2103,17 @@ export function ProfileView({
                 <ArrowLeft className="h-3.5 w-3.5" />
                 <span>Quay lại</span>
               </button>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenBattleCardAdmin && (
+                  <button
+                    type="button"
+                    onClick={onOpenBattleCardAdmin}
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/60 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+                  >
+                    <CreditCard className="h-3.5 w-3.5" />
+                    <span>Quản Lý Mua Thẻ</span>
+                  </button>
+                )}
                 <span className="text-xs sm:text-sm font-bold text-pink-200">
                   Quản Lý &amp; Xác Thực Thẻ (Owner)
                 </span>
@@ -2296,12 +2351,12 @@ export function ProfileView({
                         {card.status === 'approved' ? (
                           <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/50 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300 shrink-0">
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            <span>Đã Duyệt · Đã Cộng</span>
+                            <span>Đã Nạp · Đã Cộng</span>
                           </span>
                         ) : card.status === 'rejected' ? (
                           <span className="inline-flex items-center gap-1 rounded-lg border border-red-400/50 bg-red-500/15 px-2.5 py-1 text-[11px] font-bold text-red-300 shrink-0">
                             <XCircle className="h-3.5 w-3.5" />
-                            <span>Thẻ Không Dùng Được</span>
+                            <span>Thẻ Lỗi</span>
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 shrink-0">
@@ -2318,12 +2373,15 @@ export function ProfileView({
                             <span className="text-[10px] uppercase tracking-wider text-slate-400 block">
                               Số Seri
                             </span>
-                            <span className="font-mono font-bold text-white break-all">{card.serial}</span>
+                            <span className="font-mono font-bold text-white break-all">
+                              {card.serial || 'Không có'}
+                            </span>
                           </div>
                           <button
                             type="button"
+                            disabled={!card.serial}
                             onClick={() => void handleCopyCardText(`serial-${card.id}`, card.serial)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0b1628] px-2 py-1 text-[11px] font-semibold text-cyan-200 hover:border-cyan-400 cursor-pointer shrink-0"
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0b1628] px-2 py-1 text-[11px] font-semibold text-cyan-200 hover:border-cyan-400 cursor-pointer shrink-0 disabled:opacity-40"
                           >
                             {copiedCardField === `serial-${card.id}` ? (
                               <>
@@ -2345,12 +2403,17 @@ export function ProfileView({
                               Mã Thẻ (PIN)
                             </span>
                             <span className="font-mono font-bold text-amber-200 break-all">
-                              {pinVisible ? card.pin : '•'.repeat(Math.max(8, card.pin.length))}
+                              {card.pin
+                                ? pinVisible
+                                  ? card.pin
+                                  : '•'.repeat(Math.max(8, card.pin.length))
+                                : 'Không có'}
                             </span>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
+                              disabled={!card.pin}
                               onClick={() =>
                                 setRevealedCardPins((prev) => ({
                                   ...prev,
@@ -2358,14 +2421,15 @@ export function ProfileView({
                                 }))
                               }
                               aria-label={pinVisible ? 'Ẩn mã thẻ' : 'Hiện mã thẻ'}
-                              className="inline-flex items-center justify-center rounded-lg border border-slate-700 bg-[#0b1628] p-1.5 text-slate-300 hover:text-white cursor-pointer"
+                              className="inline-flex items-center justify-center rounded-lg border border-slate-700 bg-[#0b1628] p-1.5 text-slate-300 hover:text-white cursor-pointer disabled:opacity-40"
                             >
                               {pinVisible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                             </button>
                             <button
                               type="button"
+                              disabled={!card.pin}
                               onClick={() => void handleCopyCardText(`pin-${card.id}`, card.pin)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0b1628] px-2 py-1 text-[11px] font-semibold text-amber-200 hover:border-amber-400 cursor-pointer"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0b1628] px-2 py-1 text-[11px] font-semibold text-amber-200 hover:border-amber-400 cursor-pointer disabled:opacity-40"
                             >
                               {copiedCardField === `pin-${card.id}` ? (
                                 <>
