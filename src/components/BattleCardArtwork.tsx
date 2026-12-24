@@ -64,26 +64,30 @@ export async function renderBattleCardPngDataUrl(
 
   // SERI text (centered inside dark SERI bar)
   ctx.save();
-  ctx.font = '800 44px "Courier New", ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.font = '900 52px "JetBrains Mono", "Courier New", ui-monospace, SFMono-Regular, Menlo, monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#fde68a';
-  ctx.shadowColor = 'rgba(0,0,0,0.85)';
-  ctx.shadowBlur = 8;
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 8;
+  ctx.strokeStyle = '#020617';
+  ctx.fillStyle = '#fef08a';
   const serialCenterX = CARD_LAYOUT.serial.x + CARD_LAYOUT.serial.w / 2;
-  ctx.fillText(cleanSerial, serialCenterX, CARD_LAYOUT.serial.midY + 2, CARD_LAYOUT.serial.w - 24);
+  ctx.strokeText(cleanSerial, serialCenterX, CARD_LAYOUT.serial.midY + 2, CARD_LAYOUT.serial.w - 30);
+  ctx.fillText(cleanSerial, serialCenterX, CARD_LAYOUT.serial.midY + 2, CARD_LAYOUT.serial.w - 30);
   ctx.restore();
 
   // MÃ THẺ text (centered inside dark MÃ THẺ bar)
   ctx.save();
-  ctx.font = '900 48px "Courier New", ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.font = '900 56px "JetBrains Mono", "Courier New", ui-monospace, SFMono-Regular, Menlo, monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#7dd3fc';
-  ctx.shadowColor = 'rgba(0,0,0,0.85)';
-  ctx.shadowBlur = 8;
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 8;
+  ctx.strokeStyle = '#020617';
+  ctx.fillStyle = '#a5f3fc';
   const codeCenterX = CARD_LAYOUT.code.x + CARD_LAYOUT.code.w / 2;
-  ctx.fillText(cleanCode, codeCenterX, CARD_LAYOUT.code.midY + 2, CARD_LAYOUT.code.w - 24);
+  ctx.strokeText(cleanCode, codeCenterX, CARD_LAYOUT.code.midY + 2, CARD_LAYOUT.code.w - 30);
+  ctx.fillText(cleanCode, codeCenterX, CARD_LAYOUT.code.midY + 2, CARD_LAYOUT.code.w - 30);
   ctx.restore();
 
   // White rounded QR frame box + real QR code inside bottom-right viewfinder

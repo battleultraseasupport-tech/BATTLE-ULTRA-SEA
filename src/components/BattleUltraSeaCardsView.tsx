@@ -833,9 +833,27 @@ export function BattleUltraSeaCardsView({
               {/* Denomination Selector */}
               <div className="space-y-2">
                 <label className="block text-xs font-bold text-slate-200">
-                  1. Chọn mệnh giá thẻ Battle Ultra Sea (10k – 500k):
+                  1. Chọn mệnh giá thẻ Battle Ultra Sea (10k – 500k{isOwner ? ' · 0đ Test Owner' : ''}):
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  {isOwner && (
+                    <button
+                      type="button"
+                      onClick={() => setBuyAmount(0)}
+                      className={`rounded-xl border-2 p-3 text-center transition-all cursor-pointer sm:col-span-3 ${
+                        buyAmount === 0
+                          ? 'border-amber-400 bg-amber-500/25 text-amber-100 shadow-lg shadow-amber-500/20'
+                          : 'border-amber-500/50 bg-amber-500/10 text-amber-200 hover:border-amber-400'
+                      }`}
+                    >
+                      <div className="font-mono text-sm sm:text-base font-black">
+                        0 đ · Thẻ Test Owner (Riêng Owner)
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-amber-300 font-semibold">
+                        Không trừ Linh Thạch · Tạo ngay ảnh thẻ Seri, Mã &amp; QR gửi Gmail để test
+                      </div>
+                    </button>
+                  )}
                   {BATTLE_CARD_DENOMINATIONS.map((val) => {
                     const selected = buyAmount === val;
                     return (
@@ -889,52 +907,61 @@ export function BattleUltraSeaCardsView({
               </div>
 
               {/* Payment Method */}
-              <div className="space-y-2">
-                <label className="block text-xs font-bold text-slate-200">
-                  3. Phương thức thanh toán:
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setBuyMethod('linh_thach')}
-                    className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
-                      buyMethod === 'linh_thach'
-                        ? 'border-amber-400 bg-amber-500/15 text-white'
-                        : 'border-slate-700 bg-[#0b1628] text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <Wallet className="h-5 w-5 text-amber-300 shrink-0 mt-0.5" />
-                    <div>
-                      <div className="text-xs sm:text-sm font-bold">
-                        Mua Bằng Linh Thạch (Giao Ngay)
-                      </div>
-                      <div className="text-[11px] text-slate-300 mt-0.5">
-                        Trừ <strong>{buyCostLinhThach} Linh Thạch</strong> · Tạo thẻ &amp; gửi mail tức thì
-                      </div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setBuyMethod('qr')}
-                    className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
-                      buyMethod === 'qr'
-                        ? 'border-pink-400 bg-pink-500/15 text-white'
-                        : 'border-slate-700 bg-[#0b1628] text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <QrCode className="h-5 w-5 text-pink-300 shrink-0 mt-0.5" />
-                    <div>
-                      <div className="text-xs sm:text-sm font-bold">
-                        Chuyển Khoản / VietQR ZaloPay
-                      </div>
-                      <div className="text-[11px] text-slate-300 mt-0.5">
-                        Quét QR <strong>{formatVnd(buyAmount)}</strong> · Admin duyệt &amp; gửi mail
-                      </div>
-                    </div>
-                  </button>
+              {buyAmount === 0 && isOwner ? (
+                <div className="rounded-xl border border-amber-400/50 bg-amber-500/10 p-3.5 text-xs text-amber-100">
+                  <div className="font-bold text-amber-300">Chế độ Test riêng cho Owner (0 VNĐ)</div>
+                  <p className="mt-1">
+                    Không cần thanh toán QR và không trừ Linh Thạch. Hệ thống sẽ tạo ngay thẻ <strong className="font-mono">TEST-XXXXXX</strong> kèm ảnh thẻ có Số Seri, Mã Thẻ &amp; mã QR và gửi về Gmail ở trên.
+                  </p>
                 </div>
-              </div>
+              ) : (
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-slate-200">
+                    3. Phương thức thanh toán:
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setBuyMethod('linh_thach')}
+                      className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
+                        buyMethod === 'linh_thach'
+                          ? 'border-amber-400 bg-amber-500/15 text-white'
+                          : 'border-slate-700 bg-[#0b1628] text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      <Wallet className="h-5 w-5 text-amber-300 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="text-xs sm:text-sm font-bold">
+                          Mua Bằng Linh Thạch (Giao Ngay)
+                        </div>
+                        <div className="text-[11px] text-slate-300 mt-0.5">
+                          Trừ <strong>{buyCostLinhThach} Linh Thạch</strong> · Tạo thẻ &amp; gửi mail tức thì
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setBuyMethod('qr')}
+                      className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
+                        buyMethod === 'qr'
+                          ? 'border-pink-400 bg-pink-500/15 text-white'
+                          : 'border-slate-700 bg-[#0b1628] text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      <QrCode className="h-5 w-5 text-pink-300 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="text-xs sm:text-sm font-bold">
+                          Chuyển Khoản / VietQR ZaloPay
+                        </div>
+                        <div className="text-[11px] text-slate-300 mt-0.5">
+                          Quét QR <strong>{formatVnd(buyAmount)}</strong> · Admin duyệt &amp; gửi mail
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {buyNotice && (
                 <div
@@ -951,12 +978,21 @@ export function BattleUltraSeaCardsView({
               <button
                 type="submit"
                 disabled={buySubmitting || !currentUser}
-                className="flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 px-6 py-3 text-sm font-extrabold text-white shadow-lg transition-all hover:from-cyan-500 hover:to-blue-500 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                className={`flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-extrabold shadow-lg transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                  buyAmount === 0 && isOwner
+                    ? 'bg-gradient-to-r from-amber-400 to-orange-400 text-slate-950 hover:from-amber-300 hover:to-orange-300'
+                    : 'bg-gradient-to-r from-cyan-600 to-blue-600 text-white hover:from-cyan-500 hover:to-blue-500'
+                }`}
               >
                 {buySubmitting ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
                     <span>Đang xử lý giao dịch...</span>
+                  </>
+                ) : buyAmount === 0 && isOwner ? (
+                  <>
+                    <Sparkles className="h-4 w-4" />
+                    <span>Mua Thẻ Test 0đ (Giao Ngay + Ảnh QR)</span>
                   </>
                 ) : buyMethod === 'linh_thach' ? (
                   <>

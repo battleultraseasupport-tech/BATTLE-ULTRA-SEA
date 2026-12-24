@@ -6,6 +6,7 @@ import crypto from 'crypto';
 import nodemailer from 'nodemailer';
 import QRCode from 'qrcode';
 import sharp from 'sharp';
+import opentype from 'opentype.js';
 import { GoogleGenAI, Type } from '@google/genai';
 import {
   buildCardQrPayload,
@@ -17,8 +18,10 @@ import {
 const SEED_DATA_DIR = path.resolve(process.cwd(), 'data');
 const TMP_DATA_DIR = path.resolve(os.tmpdir(), 'battle-ultra-sea-data');
 const PUBLIC_ASSETS_DIR = path.resolve(process.cwd(), 'public', 'assets', 'aistudio');
+const PUBLIC_FONTS_DIR = path.resolve(process.cwd(), 'public', 'assets', 'fonts');
 const TICH_XANH_FILENAME = 't_ch_xanh_97c044b7.png';
 const BATTLE_CARD_TEMPLATE_FILENAME = 'download_13ac9405.png';
+const BATTLE_CARD_FONT_FILENAME = 'JetBrainsMono-ExtraBold.ttf';
 const OWNER_IDENTIFIERS = new Set([
   'battleultraseasupport@gmail.com',
   'battleultraseasupport',
@@ -826,7 +829,7 @@ async function processPendingVerifications(): Promise<void> {
                 linhThach: 100,
                 linhThachExact: '100',
                 linhThachInf: false,
-                linhThachUnlocked: isOwnerIdentifier(rec.identifier),
+                linhThachUnlocked: true,
                 giftBoxClaimed: false,
               };
             }
@@ -1518,7 +1521,7 @@ export function createApiApp(): express.Express {
       linhThach: 100,
       linhThachExact: '100',
       linhThachInf: false,
-      linhThachUnlocked: isOwnerIdentifier(user.identifier),
+      linhThachUnlocked: true,
       giftBoxClaimed: false,
     };
     const verRec = verifications[vKey];
@@ -1528,6 +1531,9 @@ export function createApiApp(): express.Express {
       ...existing,
       displayName: typeof existing.displayName === 'string' ? existing.displayName : '',
       avatarUrl: typeof existing.avatarUrl === 'string' ? existing.avatarUrl : '',
+      linhThachUnlocked:
+        isOwnerIdentifier(user.identifier) ||
+        (typeof existing.linhThachUnlocked === 'boolean' ? existing.linhThachUnlocked : true),
       verified,
       verifiedAt,
     };
@@ -2004,7 +2010,7 @@ export function createApiApp(): express.Express {
       linhThach: 100,
       linhThachExact: '100',
       linhThachInf: false,
-      linhThachUnlocked: isOwnerIdentifier(cleanEmail),
+      linhThachUnlocked: true,
       giftBoxClaimed: false,
       verified: false,
       verifiedAt: null,
@@ -2075,7 +2081,7 @@ export function createApiApp(): express.Express {
       linhThach: 100,
       linhThachExact: '100',
       linhThachInf: false,
-      linhThachUnlocked: isOwnerIdentifier(cleanId),
+      linhThachUnlocked: true,
       giftBoxClaimed: false,
       verified: false,
       verifiedAt: null,
@@ -2783,51 +2789,8 @@ export function createApiApp(): express.Express {
   app.put('/api/auth/profile/linh-thach', handleUpdateOwnerLinhThach);
   app.post('/api/auth/profile/linh-thach', handleUpdateOwnerLinhThach);
 
-  app.post('/api/auth/profile/claim-gift-box', (req, res) => {
-    const auth = getAuthUser(req);
-    if (!auth) return res.status(401).json({ error: 'Unauthorized' });
-    const rawKey = `${auth.user.authType}:${auth.user.identifier}`;
-    const profiles = readJson<Record<string, any>>('user-profiles.json', {});
-    const key = resolveRecordKey(profiles, rawKey);
-    const giftClaims = readJson<Record<string, any>>('gift-box-claims.json', {});
-    const giftKey = resolveRecordKey(giftClaims, rawKey);
-    if (profiles[key]?.giftBoxClaimed || giftClaims[giftKey]) {
-      return res.status(400).json({ error: 'Bạn đã mở Hộp Quà nhận Linh Thạch trước đó rồi.' });
-    }
-    if (!profiles[key]) {
-      profiles[key] = getOrBuildProfile(auth.user);
-    }
-    if (!profiles[key].linhThachInf) {
-      const curExact = safeBigInt(profiles[key].linhThachExact || profiles[key].linhThach);
-      const nextExact = curExact + 5n;
-      profiles[key].linhThachExact = nextExact.toString();
-      profiles[key].linhThach = Number(nextExact);
-    }
-    profiles[key].giftBoxClaimed = true;
-    profiles[key].updatedAt = new Date().toISOString();
-    writeJson('user-profiles.json', profiles);
-
-    giftClaims[key] = { claimedAt: new Date().toISOString() };
-    writeJson('gift-box-claims.json', giftClaims);
-
-    const txs = readJson<any[]>('linh-thach-transactions.json', []);
-    txs.unshift({
-      id: crypto.randomUUID(),
-      senderIdentifier: 'he-thong',
-      senderAuthType: 'gmail',
-      recipientIdentifier: auth.user.identifier,
-      recipientAuthType: auth.user.authType,
-      amount: 5,
-      amountExact: '5',
-      createdAt: new Date().toISOString(),
-    });
-    writeJson('linh-thach-transactions.json', txs);
-
-    return res.json({
-      ok: true,
-      rewardedAmount: 5,
-      profile: getOrBuildProfile(auth.user),
-    });
+  app.post('/api/auth/profile/claim-gift-box', (_req, res) => {
+    return res.status(410).json({ error: 'Hộp quà miễn phí 5 Linh Thạch đã ngừng hoạt động.' });
   });
 
   // Transfer Linh Thach
@@ -4088,6 +4051,88 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     return { serial, code };
   }
 
+  let cachedBattleCardFont: opentype.Font | null | undefined;
+
+  function loadBattleCardFont(): opentype.Font | null {
+    if (cachedBattleCardFont !== undefined) return cachedBattleCardFont;
+    const candidates = [
+      path.join(PUBLIC_FONTS_DIR, BATTLE_CARD_FONT_FILENAME),
+      '/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-ExtraBold.ttf',
+      '/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf',
+    ];
+    for (const fontPath of candidates) {
+      try {
+        if (!fs.existsSync(fontPath)) continue;
+        const buf = fs.readFileSync(fontPath);
+        const arrayBuf = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+        cachedBattleCardFont = opentype.parse(arrayBuf);
+        return cachedBattleCardFont;
+      } catch (err) {
+        console.warn('Could not load card font from', fontPath, err);
+      }
+    }
+    cachedBattleCardFont = null;
+    return null;
+  }
+
+  function buildCenteredVectorTextSvg(opts: {
+    font: opentype.Font | null;
+    text: string;
+    centerX: number;
+    centerY: number;
+    maxWidth: number;
+    fontSize: number;
+    letterSpacing?: number;
+    fill: string;
+    stroke?: string;
+    strokeWidth?: number;
+  }): string {
+    const {
+      font,
+      text,
+      centerX,
+      centerY,
+      maxWidth,
+      fontSize,
+      letterSpacing = 0.06,
+      fill,
+      stroke = '#020617',
+      strokeWidth = 6,
+    } = opts;
+    if (!text) return '';
+    if (!font) {
+      return `<text x="${centerX}" y="${centerY + Math.round(fontSize * 0.34)}" text-anchor="middle" font-family="DejaVu Sans Mono, JetBrains Mono, Liberation Mono, monospace" font-size="${fontSize}" font-weight="900" fill="${fill}" stroke="${stroke}" stroke-width="${strokeWidth}" stroke-linejoin="round">${escapeHtml(text)}</text>`;
+    }
+
+    const computePath = (size: number) => {
+      const pathObj = font.getPath(text, 0, 0, size, {
+        kerning: true,
+        letterSpacing,
+      });
+      const bbox = pathObj.getBoundingBox();
+      return { pathObj, width: bbox.x2 - bbox.x1, height: bbox.y2 - bbox.y1, bbox };
+    };
+
+    let activeSize = fontSize;
+    let measured = computePath(activeSize);
+    if (measured.width > maxWidth && measured.width > 0) {
+      activeSize = Math.max(14, (activeSize * maxWidth) / measured.width);
+      measured = computePath(activeSize);
+    }
+
+    const offsetX = centerX - (measured.bbox.x1 + measured.bbox.x2) / 2;
+    const offsetY = centerY - (measured.bbox.y1 + measured.bbox.y2) / 2;
+    const finalPath = font.getPath(text, offsetX, offsetY, activeSize, {
+      kerning: true,
+      letterSpacing,
+    });
+    const d = finalPath.toPathData(2);
+    return [
+      `<path d="${d}" fill="${stroke}" stroke="${stroke}" stroke-width="${strokeWidth}" stroke-linejoin="round"/>`,
+      `<path d="${d}" fill="${fill}"/>`,
+    ].join('\n  ');
+  }
+
   async function generateBattleCardImageBuffer(
     card: Pick<BattleUltraSeaCardRecord, 'serial' | 'code' | 'amount' | 'orderCode' | 'isTestCard'>
   ): Promise<Buffer | null> {
@@ -4106,7 +4151,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
         margin: 1,
         width: CARD_LAYOUT.qr.size - 8,
         color: {
-          dark: '#020617',
+          dark: '#000000',
           light: '#ffffff',
         },
       });
@@ -4116,22 +4161,61 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
           ? 'TEST 0đ'
           : `${Number(card.amount || 0).toLocaleString('vi-VN')}đ`;
 
+      const font = loadBattleCardFont();
+      const badgeX = CARD_TEMPLATE_WIDTH - 284;
+      const badgeY = 26;
+      const badgeW = 250;
+      const badgeH = 66;
+      const badgeSvg = buildCenteredVectorTextSvg({
+        font,
+        text: badgeLabel,
+        centerX: badgeX + badgeW / 2,
+        centerY: badgeY + badgeH / 2,
+        maxWidth: badgeW - 28,
+        fontSize: 34,
+        letterSpacing: 0.02,
+        fill: '#fef08a',
+        stroke: '#020617',
+        strokeWidth: 4,
+      });
+
       const serialCenterX = CARD_LAYOUT.serial.x + CARD_LAYOUT.serial.w / 2;
+      const serialSvg = buildCenteredVectorTextSvg({
+        font,
+        text: cleanSerial,
+        centerX: serialCenterX,
+        centerY: CARD_LAYOUT.serial.midY,
+        maxWidth: CARD_LAYOUT.serial.w - 30,
+        fontSize: 52,
+        letterSpacing: 0.05,
+        fill: '#fef08a',
+        stroke: '#020617',
+        strokeWidth: 7,
+      });
+
       const codeCenterX = CARD_LAYOUT.code.x + CARD_LAYOUT.code.w / 2;
+      const codeSvg = buildCenteredVectorTextSvg({
+        font,
+        text: cleanCode,
+        centerX: codeCenterX,
+        centerY: CARD_LAYOUT.code.midY,
+        maxWidth: CARD_LAYOUT.code.w - 30,
+        fontSize: 56,
+        letterSpacing: 0.06,
+        fill: '#a5f3fc',
+        stroke: '#020617',
+        strokeWidth: 7,
+      });
+
       const qx = CARD_LAYOUT.qr.x;
       const qy = CARD_LAYOUT.qr.y;
       const qs = CARD_LAYOUT.qr.size;
 
       const svgOverlay = Buffer.from(`<svg width="${CARD_TEMPLATE_WIDTH}" height="${CARD_TEMPLATE_HEIGHT}" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <filter id="ts" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#000000" flood-opacity="0.9"/>
-    </filter>
-  </defs>
-  <rect x="${CARD_TEMPLATE_WIDTH - 246}" y="28" width="212" height="58" rx="12" fill="rgba(5,12,24,0.88)" stroke="#fbbf24" stroke-width="2.5"/>
-  <text x="${CARD_TEMPLATE_WIDTH - 140}" y="67" text-anchor="middle" font-family="DejaVu Sans Mono, Courier New, monospace" font-size="30" font-weight="900" fill="#fde68a">${escapeHtml(badgeLabel)}</text>
-  <text x="${serialCenterX}" y="${CARD_LAYOUT.serial.midY + 15}" text-anchor="middle" font-family="DejaVu Sans Mono, Courier New, monospace" font-size="42" font-weight="800" letter-spacing="4" fill="#fde68a" filter="url(#ts)">${escapeHtml(cleanSerial)}</text>
-  <text x="${codeCenterX}" y="${CARD_LAYOUT.code.midY + 16}" text-anchor="middle" font-family="DejaVu Sans Mono, Courier New, monospace" font-size="46" font-weight="900" letter-spacing="5" fill="#7dd3fc" filter="url(#ts)">${escapeHtml(cleanCode)}</text>
+  <rect x="${badgeX}" y="${badgeY}" width="${badgeW}" height="${badgeH}" rx="14" fill="#050c18" fill-opacity="0.92" stroke="#fbbf24" stroke-width="3"/>
+  ${badgeSvg}
+  ${serialSvg}
+  ${codeSvg}
   <rect x="${qx}" y="${qy}" width="${qs}" height="${qs}" rx="12" fill="#ffffff"/>
 </svg>`);
 
@@ -4141,7 +4225,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
           { input: svgOverlay, top: 0, left: 0 },
           { input: qrPngBuf, top: qy + 4, left: qx + 4 },
         ])
-        .png()
+        .png({ compressionLevel: 6 })
         .toBuffer();
     } catch (err) {
       console.error('generateBattleCardImageBuffer error:', err);
@@ -4221,20 +4305,23 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
         ${
           cardImageBuf
             ? `<div style="margin:14px 0 18px 0;text-align:center;">
-                 <img src="cid:${cardCid}" alt="Thẻ Battle Ultra Sea ${safeOrder}" style="width:100%;max-width:540px;height:auto;border-radius:12px;border:1px solid #fbbf24;display:block;margin:0 auto;" />
-                 <div style="font-size:11px;color:#94a3b8;margin-top:6px;">
-                   Lưu ảnh thẻ này để quét mã QR góc dưới bên phải và tự nạp ngay trên web.
+                 <img src="cid:${cardCid}" alt="Thẻ Battle Ultra Sea ${safeOrder}" style="width:100%;max-width:580px;height:auto;border-radius:14px;border:2px solid #fbbf24;display:block;margin:0 auto;" />
+                 <div style="font-size:12px;color:#cbd5e1;margin-top:8px;">
+                   Ảnh thẻ đã in rõ <strong>Số Seri</strong>, <strong>Mã Thẻ</strong> &amp; <strong>QR góc phải dưới</strong> để quét tự nạp trên web.
                  </div>
                </div>`
             : ''
         }
 
-        <div style="background:#0d1e36;border:1px solid #334155;border-radius:12px;padding:18px;margin:16px 0;">
+        <div style="background:#0d1e36;border:1px solid #334155;border-radius:12px;padding:16px 18px;margin:16px 0;">
+          <div style="font-size:11px;font-weight:bold;color:#fbbf24;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:12px;text-align:center;">
+            Bản chữ để sao chép nhanh (trùng khớp với ảnh thẻ ở trên)
+          </div>
           <div style="margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid #1e293b;">
             <div style="font-size:11px;font-weight:bold;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">
               SỐ SERI (14 ký tự chữ &amp; số)
             </div>
-            <div style="font-family:'Courier New',monospace;font-size:20px;font-weight:bold;color:#38bdf8;letter-spacing:3px;word-break:break-all;">
+            <div style="font-family:'Courier New',monospace;font-size:21px;font-weight:bold;color:#fef08a;letter-spacing:3px;word-break:break-all;">
               ${safeSerial}
             </div>
           </div>
@@ -4243,7 +4330,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
             <div style="font-size:11px;font-weight:bold;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">
               MÃ THẺ (12 ký tự chữ &amp; số)
             </div>
-            <div style="font-family:'Courier New',monospace;font-size:22px;font-weight:bold;color:#fbbf24;letter-spacing:3px;word-break:break-all;">
+            <div style="font-family:'Courier New',monospace;font-size:23px;font-weight:bold;color:#a5f3fc;letter-spacing:3px;word-break:break-all;">
               ${safeCode}
             </div>
           </div>
@@ -4463,7 +4550,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
         linhThach: 0,
         linhThachExact: '0',
         linhThachInf: false,
-        linhThachUnlocked: isOwnerIdentifier(target.userIdentifier),
+        linhThachUnlocked: true,
       };
     }
     const targetProfile = profiles[pKey];
@@ -4559,7 +4646,75 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     }
 
     const { amount, recipientEmail, paymentMethod } = req.body || {};
-    const cleanAmount = Math.floor(Number(amount) || 0);
+    const rawAmount = amount === 0 || amount === '0' ? 0 : Math.floor(Number(amount) || 0);
+    const isZeroTestRequest = rawAmount === 0 && (amount === 0 || amount === '0');
+
+    if (isZeroTestRequest) {
+      if (!isOwnerIdentifier(auth.user.identifier)) {
+        return res.status(403).json({
+          error: 'Mệnh giá 0đ chỉ dành riêng cho Owner để test hệ thống.',
+        });
+      }
+      const defaultOwnerEmail =
+        auth.user.authType === 'gmail' ? auth.user.identifier.trim().toLowerCase() : '';
+      const cleanEmail = String(recipientEmail || defaultOwnerEmail).trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return res.status(400).json({
+          error: 'Vui lòng nhập địa chỉ Gmail hợp lệ để nhận Mã thẻ, Số seri & ảnh QR.',
+        });
+      }
+
+      const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+      const { serial, code } = generateUniqueBattleCardPair(battleCards);
+      const nowIso = new Date().toISOString();
+      const orderCode = `TEST-${crypto.randomInt(100000, 999999)}`;
+
+      const testCard: BattleUltraSeaCardRecord = {
+        id: crypto.randomUUID(),
+        orderCode,
+        cardType: BATTLE_CARD_TYPE_LABEL,
+        amount: 0,
+        linhThachValue: 0,
+        serial,
+        code,
+        buyerIdentifier: auth.user.identifier,
+        buyerAuthType: auth.user.authType,
+        buyerDisplayName: 'Owner (Thẻ Test 0đ)',
+        recipientEmail: cleanEmail,
+        paymentMethod: 'owner_test',
+        isTestCard: true,
+        status: 'issued',
+        emailSent: false,
+        emailSentAt: null,
+        note: 'Mua thẻ test 0đ riêng cho Owner',
+        createdAt: nowIso,
+        issuedAt: nowIso,
+        issuedBy: auth.user.identifier,
+        redeemedAt: null,
+        redeemedBy: null,
+        redeemedAuthType: null,
+      };
+
+      const mailRes = await sendBattleCardEmail(cleanEmail, testCard);
+      testCard.emailSent = mailRes.sent;
+      testCard.emailSentAt = mailRes.sent ? new Date().toISOString() : null;
+      testCard.emailNote = mailRes.note;
+
+      battleCards.unshift(testCard);
+      writeJson('battle-cards.json', battleCards);
+
+      return res.json({
+        ok: true,
+        pending: false,
+        card: testCard,
+        profile: getOrBuildProfile(auth.user),
+        emailSent: mailRes.sent,
+        emailNote: mailRes.note,
+        message: `Đã mua thành công thẻ test 0đ (${orderCode}) kèm ảnh QR! ${mailRes.note}`,
+      });
+    }
+
+    const cleanAmount = rawAmount;
     if (!(BATTLE_CARD_DENOMINATIONS as readonly number[]).includes(cleanAmount)) {
       return res.status(400).json({
         error:
@@ -6563,7 +6718,7 @@ ${JSON.stringify(inspection, null, 2)}
         linhThach: 100,
         linhThachExact: '100',
         linhThachInf: false,
-        linhThachUnlocked: isOwnerIdentifier(targetIdentifier),
+        linhThachUnlocked: true,
         giftBoxClaimed: false,
         verified: false,
         verifiedAt: null,

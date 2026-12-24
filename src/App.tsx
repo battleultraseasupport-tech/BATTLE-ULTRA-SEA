@@ -171,12 +171,6 @@ export default function App() {
     linhThachUnlocked: false,
   });
   const [profileLoading, setProfileLoading] = useState(false);
-  const [pendingGiftBoxClaim, setPendingGiftBoxClaim] = useState(false);
-  const [claimingGiftBox, setClaimingGiftBox] = useState(false);
-  const [giftBoxNotice, setGiftBoxNotice] = useState<{
-    type: 'success' | 'error';
-    text: string;
-  } | null>(null);
 
   const PORTAL_STATE_CACHE_KEY = 'bus_portal_state_cache_v1';
 
@@ -356,49 +350,6 @@ export default function App() {
       }
     },
     [authToken, currentUser, applyFetchedProfile]
-  );
-
-  const claimGiftBoxWithToken = useCallback(
-    async (tokenOverride?: string | null, fromLogin = false) => {
-      const activeToken = tokenOverride !== undefined ? tokenOverride : authToken;
-      if (!activeToken || claimingGiftBox) return;
-      setClaimingGiftBox(true);
-      setGiftBoxNotice(null);
-      try {
-        const res = await apiFetch('/api/auth/profile/claim-gift-box', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${activeToken}`,
-          },
-          body: JSON.stringify({}),
-        });
-        const data = await readJsonSafe<{
-          ok?: boolean;
-          rewardedAmount?: number;
-          profile?: UserProfile;
-          error?: string;
-        }>(res);
-        if (!res.ok || !data.profile) {
-          throw new Error(data.error || 'Không thể mở Hộp Quà vào lúc này.');
-        }
-        handleProfileUpdated(data.profile);
-        setGiftBoxNotice({
-          type: 'success',
-          text: fromLogin
-            ? 'Đã mở Hộp Quà khi đăng nhập và nhận thành công +5 Linh Thạch!'
-            : 'Đã mở Hộp Quà và nhận thành công +5 Linh Thạch!',
-        });
-      } catch (err) {
-        setGiftBoxNotice({
-          type: 'error',
-          text: err instanceof Error ? err.message : 'Không thể mở Hộp Quà.',
-        });
-      } finally {
-        setClaimingGiftBox(false);
-      }
-    },
-    [authToken, claimingGiftBox]
   );
 
   const isOwner =
@@ -754,21 +705,15 @@ export default function App() {
       writeStoredSessions(next);
       return next;
     });
-    const shouldAutoClaimGiftBox = pendingGiftBoxClaim;
-    setPendingGiftBoxClaim(false);
     setAddAccountMode(null);
     const returnTarget = pendingAuthReturnPage;
     setPendingAuthReturnPage(null);
     setNotifyNotice(null);
-    setGiftBoxNotice(null);
     await Promise.all([
       fetchState(session.token, session.user),
       fetchNotifyPreference(session.token),
       fetchUserProfile(session.token, session.user),
     ]);
-    if (shouldAutoClaimGiftBox) {
-      await claimGiftBoxWithToken(session.token, true);
-    }
     navigateTo(
       returnTarget ??
         (page === 'support'
@@ -820,7 +765,6 @@ export default function App() {
     });
     setAddAccountMode(null);
     setNotifyNotice(null);
-    setGiftBoxNotice(null);
     await Promise.all([
       fetchState(activeSession.token),
       fetchNotifyPreference(activeSession.token),
@@ -843,8 +787,6 @@ export default function App() {
     setAddAccountMode(null);
     setNotificationsEnabled(false);
     setNotifyNotice(null);
-    setPendingGiftBoxClaim(false);
-    setGiftBoxNotice(null);
     await fetchState(null);
     navigateTo('announcement');
   };
@@ -1353,8 +1295,6 @@ export default function App() {
               discordUrl={portalState?.discordUrl}
               canManageDiscord={Boolean(currentUser && isAdmin)}
               onUpdateDiscordUrl={handleUpdateDiscordUrl}
-              giftBoxArmed={pendingGiftBoxClaim}
-              onToggleGiftBoxArmed={() => setPendingGiftBoxClaim((prev) => !prev)}
             />
           )}
         </main>
@@ -1697,11 +1637,6 @@ export default function App() {
             notificationsEnabled={notificationsEnabled}
             notifyBusy={notifyBusy}
             notifyNotice={notifyNotice}
-            userProfile={userProfile}
-            claimingGiftBox={claimingGiftBox}
-            giftBoxNotice={giftBoxNotice}
-            onDismissGiftBoxNotice={() => setGiftBoxNotice(null)}
-            onClaimGiftBox={() => claimGiftBoxWithToken(undefined, false)}
             onUpdateAnnouncement={handleUpdateAnnouncement}
             onToggleInterest={handleToggleInterest}
             onToggleNotifications={handleToggleNotifications}
