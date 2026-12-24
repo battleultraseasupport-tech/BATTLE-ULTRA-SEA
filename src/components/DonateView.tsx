@@ -510,19 +510,6 @@ export function DonateView({
                 Mệnh giá thẻ (hệ thống tự nhận diện đúng số tiền mua khi nhập đủ Seri &amp; Mã thẻ):
               </label>
               <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-                {isOwner && (
-                  <button
-                    type="button"
-                    onClick={() => setCardAmount('0')}
-                    className={`rounded-xl border px-2 py-2 text-xs font-bold transition-colors cursor-pointer ${
-                      cardAmount === '0'
-                        ? 'border-amber-400 bg-amber-500/25 text-amber-100'
-                        : 'border-amber-500/40 bg-[#0b1628] text-amber-300 hover:border-amber-400'
-                    }`}
-                  >
-                    0đ (Test)
-                  </button>
-                )}
                 {BATTLE_CARD_DENOMINATIONS.map((num) => {
                   const val = String(num);
                   return (

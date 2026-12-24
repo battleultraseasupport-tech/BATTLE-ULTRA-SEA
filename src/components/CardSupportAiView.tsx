@@ -502,7 +502,6 @@ export function CardSupportAiView({
                 {formatVnd(val)}
               </option>
             ))}
-            <option value={0}>0 VNĐ (Thẻ Test Owner)</option>
           </select>
           <button
             type="button"

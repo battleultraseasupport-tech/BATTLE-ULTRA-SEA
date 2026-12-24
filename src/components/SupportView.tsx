@@ -27,7 +27,7 @@ import {
   type CardSupportDraft,
   type SupportConfig,
 } from '../types.ts';
-import { CardSupportAiView, OwnerCardTicketsPanel } from './CardSupportAiView.tsx';
+import { CardSupportAiView } from './CardSupportAiView.tsx';
 import { HumanVerifyModal } from './HumanVerifyBox.tsx';
 import { ConfirmButton, DeclineButton } from './TactileButtons.tsx';
 
@@ -1510,9 +1510,6 @@ export function SupportView({
           )}
         </section>
       )}
-
-      {/* Owner Card Recharge Error Support Tickets Panel */}
-      {isOwner && authToken && <OwnerCardTicketsPanel authToken={authToken} />}
 
       {/* Main Support Form */}
       <section className="rounded-2xl border border-slate-700/60 bg-[#0d1e36] p-4 sm:p-8 shadow-2xl">

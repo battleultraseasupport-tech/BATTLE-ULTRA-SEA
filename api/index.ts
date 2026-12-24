@@ -4278,18 +4278,21 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       `Xin chào ${card.buyerDisplayName || card.buyerIdentifier || 'bạn'},`,
       `Bạn đã mua thành công thẻ Battle Ultra Sea mệnh giá ${formattedMoney} (Mã đơn: ${card.orderCode}).`,
       '',
-      '=== THÔNG TIN THẺ CỦA BẠN ===',
       `LOẠI THẺ: Battle Ultra Sea`,
       `MỆNH GIÁ: ${formattedMoney} (+${card.linhThachValue} Linh Thạch)`,
-      `SỐ SERI (14 ký tự chữ & số): ${card.serial}`,
-      `MÃ THẺ (12 ký tự chữ & số): ${card.code}`,
-      '============================',
       '',
-      'Ảnh thẻ Battle Ultra Sea đã đính kèm trong email (có ghi đúng Số Seri, Mã Thẻ và mã QR ở góc phải dưới để quét tự nạp trên web).',
+      ...(cardImageBuf
+        ? [
+            'Số Seri (14 ký tự), Mã Thẻ (12 ký tự) và mã QR đã được in trực tiếp trong ảnh thẻ đính kèm email này.',
+          ]
+        : [
+            `SỐ SERI (14 ký tự chữ & số): ${card.serial}`,
+            `MÃ THẺ (12 ký tự chữ & số): ${card.code}`,
+          ]),
       '',
       BATTLE_CARD_WARNING,
       '',
-      'Vui lòng giữ bí mật Mã Thẻ và Số Seri để tránh bị người khác sử dụng.',
+      'Vui lòng giữ bí mật ảnh thẻ để tránh bị người khác sử dụng.',
     ].join('\n');
 
     const htmlBody = `
@@ -4307,38 +4310,32 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
             ? `<div style="margin:14px 0 18px 0;text-align:center;">
                  <img src="cid:${cardCid}" alt="Thẻ Battle Ultra Sea ${safeOrder}" style="width:100%;max-width:580px;height:auto;border-radius:14px;border:2px solid #fbbf24;display:block;margin:0 auto;" />
                  <div style="font-size:12px;color:#cbd5e1;margin-top:8px;">
-                   Ảnh thẻ đã in rõ <strong>Số Seri</strong>, <strong>Mã Thẻ</strong> &amp; <strong>QR góc phải dưới</strong> để quét tự nạp trên web.
+                   Lưu ảnh thẻ để quét <strong>mã QR góc phải dưới</strong> và tự nạp ngay trên web.
                  </div>
                </div>`
-            : ''
+            : `<div style="background:#0d1e36;border:1px solid #334155;border-radius:12px;padding:16px 18px;margin:16px 0;">
+                 <div style="margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid #1e293b;">
+                   <div style="font-size:11px;font-weight:bold;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">
+                     SỐ SERI (14 ký tự chữ &amp; số)
+                   </div>
+                   <div style="font-family:'Courier New',monospace;font-size:21px;font-weight:bold;color:#fef08a;letter-spacing:3px;word-break:break-all;">
+                     ${safeSerial}
+                   </div>
+                 </div>
+                 <div>
+                   <div style="font-size:11px;font-weight:bold;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">
+                     MÃ THẺ (12 ký tự chữ &amp; số)
+                   </div>
+                   <div style="font-family:'Courier New',monospace;font-size:23px;font-weight:bold;color:#a5f3fc;letter-spacing:3px;word-break:break-all;">
+                     ${safeCode}
+                   </div>
+                 </div>
+               </div>`
         }
 
-        <div style="background:#0d1e36;border:1px solid #334155;border-radius:12px;padding:16px 18px;margin:16px 0;">
-          <div style="font-size:11px;font-weight:bold;color:#fbbf24;text-transform:uppercase;letter-spacing:0.8px;margin-bottom:12px;text-align:center;">
-            Bản chữ để sao chép nhanh (trùng khớp với ảnh thẻ ở trên)
-          </div>
-          <div style="margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid #1e293b;">
-            <div style="font-size:11px;font-weight:bold;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">
-              SỐ SERI (14 ký tự chữ &amp; số)
-            </div>
-            <div style="font-family:'Courier New',monospace;font-size:21px;font-weight:bold;color:#fef08a;letter-spacing:3px;word-break:break-all;">
-              ${safeSerial}
-            </div>
-          </div>
-
-          <div style="margin-bottom:10px;">
-            <div style="font-size:11px;font-weight:bold;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;">
-              MÃ THẺ (12 ký tự chữ &amp; số)
-            </div>
-            <div style="font-family:'Courier New',monospace;font-size:23px;font-weight:bold;color:#a5f3fc;letter-spacing:3px;word-break:break-all;">
-              ${safeCode}
-            </div>
-          </div>
-
-          <div style="font-size:12px;color:#cbd5e1;margin-top:12px;padding-top:10px;border-top:1px solid #1e293b;">
-            Loại thẻ: <strong style="color:#ffffff;">Battle Ultra Sea</strong> &nbsp;·&nbsp;
-            Mệnh giá: <strong style="color:#34d399;">${safeMoney}</strong> (+${card.linhThachValue} Linh Thạch)
-          </div>
+        <div style="background:#0d1e36;border:1px solid #1e293b;border-radius:10px;padding:12px 16px;margin:14px 0;text-align:center;font-size:12px;color:#cbd5e1;">
+          Loại thẻ: <strong style="color:#ffffff;">Battle Ultra Sea</strong> &nbsp;·&nbsp;
+          Mệnh giá: <strong style="color:#34d399;">${safeMoney}</strong> (+${card.linhThachValue} Linh Thạch)
         </div>
 
         <div style="background:#450a0a;border:2px solid #ef4444;border-radius:12px;padding:14px 16px;margin:18px 0;text-align:center;">
@@ -4348,7 +4345,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
         </div>
 
         <p style="margin:14px 0 0 0;color:#94a3b8;font-size:12px;text-align:center;">
-          Hãy bảo mật Mã Thẻ và Số Seri của bạn. Vào mục Cổng Nạp Linh Thạch hoặc Thẻ Game → Quét QR &amp; Tự Nạp.
+          Hãy bảo mật ảnh thẻ của bạn. Vào mục Cổng Nạp Linh Thạch hoặc Thẻ Game → Quét QR &amp; Tự Nạp.
         </p>
       </div>
     `;
@@ -4646,75 +4643,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     }
 
     const { amount, recipientEmail, paymentMethod } = req.body || {};
-    const rawAmount = amount === 0 || amount === '0' ? 0 : Math.floor(Number(amount) || 0);
-    const isZeroTestRequest = rawAmount === 0 && (amount === 0 || amount === '0');
-
-    if (isZeroTestRequest) {
-      if (!isOwnerIdentifier(auth.user.identifier)) {
-        return res.status(403).json({
-          error: 'Mệnh giá 0đ chỉ dành riêng cho Owner để test hệ thống.',
-        });
-      }
-      const defaultOwnerEmail =
-        auth.user.authType === 'gmail' ? auth.user.identifier.trim().toLowerCase() : '';
-      const cleanEmail = String(recipientEmail || defaultOwnerEmail).trim().toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-        return res.status(400).json({
-          error: 'Vui lòng nhập địa chỉ Gmail hợp lệ để nhận Mã thẻ, Số seri & ảnh QR.',
-        });
-      }
-
-      const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
-      const { serial, code } = generateUniqueBattleCardPair(battleCards);
-      const nowIso = new Date().toISOString();
-      const orderCode = `TEST-${crypto.randomInt(100000, 999999)}`;
-
-      const testCard: BattleUltraSeaCardRecord = {
-        id: crypto.randomUUID(),
-        orderCode,
-        cardType: BATTLE_CARD_TYPE_LABEL,
-        amount: 0,
-        linhThachValue: 0,
-        serial,
-        code,
-        buyerIdentifier: auth.user.identifier,
-        buyerAuthType: auth.user.authType,
-        buyerDisplayName: 'Owner (Thẻ Test 0đ)',
-        recipientEmail: cleanEmail,
-        paymentMethod: 'owner_test',
-        isTestCard: true,
-        status: 'issued',
-        emailSent: false,
-        emailSentAt: null,
-        note: 'Mua thẻ test 0đ riêng cho Owner',
-        createdAt: nowIso,
-        issuedAt: nowIso,
-        issuedBy: auth.user.identifier,
-        redeemedAt: null,
-        redeemedBy: null,
-        redeemedAuthType: null,
-      };
-
-      const mailRes = await sendBattleCardEmail(cleanEmail, testCard);
-      testCard.emailSent = mailRes.sent;
-      testCard.emailSentAt = mailRes.sent ? new Date().toISOString() : null;
-      testCard.emailNote = mailRes.note;
-
-      battleCards.unshift(testCard);
-      writeJson('battle-cards.json', battleCards);
-
-      return res.json({
-        ok: true,
-        pending: false,
-        card: testCard,
-        profile: getOrBuildProfile(auth.user),
-        emailSent: mailRes.sent,
-        emailNote: mailRes.note,
-        message: `Đã mua thành công thẻ test 0đ (${orderCode}) kèm ảnh QR! ${mailRes.note}`,
-      });
-    }
-
-    const cleanAmount = rawAmount;
+    const cleanAmount = Math.floor(Number(amount) || 0);
     if (!(BATTLE_CARD_DENOMINATIONS as readonly number[]).includes(cleanAmount)) {
       return res.status(400).json({
         error:
@@ -4960,72 +4889,9 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     });
   });
 
-  // Owner-only 0đ test card generator (strictly for Owner testing purchase/email/redeem/AI support)
-  app.post('/api/owner/battle-cards/issue-test', async (req, res) => {
-    const auth = getAuthUser(req);
-    if (!auth || !isOwnerIdentifier(auth.user.identifier)) {
-      return res.status(403).json({
-        error: 'Chỉ Owner mới có quyền tạo mã thẻ test 0đ.',
-      });
-    }
-
-    const defaultOwnerEmail =
-      auth.user.authType === 'gmail'
-        ? auth.user.identifier.trim().toLowerCase()
-        : 'battleultraseasupport@gmail.com';
-    const rawEmail = String(req.body?.recipientEmail || defaultOwnerEmail).trim().toLowerCase();
-    const shouldSendMail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail);
-    const recipientEmail = shouldSendMail ? rawEmail : defaultOwnerEmail;
-
-    const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
-    const { serial, code } = generateUniqueBattleCardPair(battleCards);
-    const nowIso = new Date().toISOString();
-    const orderCode = `TEST-${crypto.randomInt(100000, 999999)}`;
-
-    const testCard: BattleUltraSeaCardRecord = {
-      id: crypto.randomUUID(),
-      orderCode,
-      cardType: BATTLE_CARD_TYPE_LABEL,
-      amount: 0,
-      linhThachValue: 0,
-      serial,
-      code,
-      buyerIdentifier: auth.user.identifier,
-      buyerAuthType: auth.user.authType,
-      buyerDisplayName: 'Owner (Thẻ Test 0đ)',
-      recipientEmail,
-      paymentMethod: 'owner_test',
-      isTestCard: true,
-      status: 'issued',
-      emailSent: false,
-      emailSentAt: null,
-      note: String(req.body?.note || 'Thẻ test 0đ nội bộ riêng cho Owner').trim().slice(0, 200),
-      createdAt: nowIso,
-      issuedAt: nowIso,
-      issuedBy: auth.user.identifier,
-      redeemedAt: null,
-      redeemedBy: null,
-      redeemedAuthType: null,
-    };
-
-    const mailRes = shouldSendMail
-      ? await sendBattleCardEmail(recipientEmail, testCard)
-      : { sent: false, configured: false, note: 'Đã tạo nội bộ không gửi Gmail.' };
-    testCard.emailSent = mailRes.sent;
-    testCard.emailSentAt = mailRes.sent ? new Date().toISOString() : null;
-    testCard.emailNote = mailRes.note;
-
-    battleCards.unshift(testCard);
-    writeJson('battle-cards.json', battleCards);
-
-    return res.json({
-      ok: true,
-      card: testCard,
-      emailSent: mailRes.sent,
-      emailNote: mailRes.note,
-      message: mailRes.sent
-        ? `Đã tạo thẻ test 0đ (${orderCode}) và gửi Mã thẻ (12 ký tự) & Số seri (14 ký tự) về ${recipientEmail}.`
-        : `Đã tạo thẻ test 0đ (${orderCode}) thành công! Dùng Số Seri (14 ký tự) & Mã Thẻ (12 ký tự) với mệnh giá 0đ để test nạp hoặc test AI.`,
+  app.post('/api/owner/battle-cards/issue-test', (_req, res) => {
+    return res.status(410).json({
+      error: 'Chức năng tạo thẻ test 0đ đã bị loại bỏ.',
     });
   });
 
@@ -5579,7 +5445,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
   function buildCardSupportSystemInstruction(inspection: CardSupportInspection): string {
     return `Bạn là Trợ Lý AI Hỗ Trợ Lỗi Nạp Thẻ chính thức của cổng game BATTLE ULTRA SEA.
 Quy tắc BẮT BUỘC:
-1. Chỉ hỗ trợ duy nhất loại thẻ "Battle Ultra Sea" (Số Seri: 14 ký tự chữ & số, Mã Thẻ: 12 ký tự chữ & số, mệnh giá 10.000đ - 500.000đ; riêng Owner có thể dùng thẻ test 0đ dạng TEST-XXXXXX). Hệ thống đã ngừng hỗ trợ Viettel, Zing, Garena.
+1. Chỉ hỗ trợ duy nhất loại thẻ "Battle Ultra Sea" (Số Seri: 14 ký tự chữ & số, Mã Thẻ: 12 ký tự chữ & số, mệnh giá 10.000đ - 500.000đ). Hệ thống đã ngừng hỗ trợ Viettel, Zing, Garena.
 2. Dựa TUYỆT ĐỐI vào dữ liệu kiểm tra thực tế từ máy chủ bên dưới — KHÔNG được bịa đặt số dư, mệnh giá, trạng thái hay hứa cộng tiền tự động.
 3. Giải thích ngắn gọn, rõ ràng, thân thiện bằng tiếng Việt (tối đa 5-7 dòng), đi thẳng vào nguyên nhân thẻ lỗi HOẶC xác nhận đúng thẻ đã nạp, và hướng dẫn bước tiếp theo cụ thể.
 4. Nếu người chơi thắc mắc vì sao không nạp được bên khác, nhắc lại cảnh báo: "${BATTLE_CARD_WARNING}".

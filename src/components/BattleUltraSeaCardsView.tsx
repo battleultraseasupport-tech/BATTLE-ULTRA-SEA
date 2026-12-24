@@ -185,11 +185,6 @@ export function BattleUltraSeaCardsView({
   const [issueNote, setIssueNote] = useState('');
   const [issuing, setIssuing] = useState(false);
   const [lastIssuedCard, setLastIssuedCard] = useState<BattleUltraSeaCardRecord | null>(null);
-  const [testEmail, setTestEmail] = useState(
-    currentUser?.authType === 'gmail' ? currentUser.identifier : ''
-  );
-  const [issuingTest, setIssuingTest] = useState(false);
-  const [lastTestCard, setLastTestCard] = useState<BattleUltraSeaCardRecord | null>(null);
 
   useEffect(() => {
     if (currentUser?.authType === 'gmail' && !buyEmail) {
@@ -566,43 +561,6 @@ export function BattleUltraSeaCardsView({
     }
   };
 
-  const handleIssueOwnerTestCard = async () => {
-    if (!isOwner || issuingTest) return;
-    setAdminNotice(null);
-    setLastTestCard(null);
-    setIssuingTest(true);
-    try {
-      const res = await authFetch('/api/owner/battle-cards/issue-test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          recipientEmail: testEmail.trim(),
-        }),
-      });
-      const data = await readJsonSafe<{
-        ok?: boolean;
-        card?: BattleUltraSeaCardRecord;
-        message?: string;
-        error?: string;
-      }>(res);
-      if (!res.ok || !data.ok || !data.card) {
-        setAdminNotice({ ok: false, text: data.error || 'Không thể tạo thẻ test 0đ.' });
-        return;
-      }
-      setLastTestCard(data.card);
-      setAdminNotice({
-        ok: true,
-        text: data.message || `Đã tạo thẻ test 0đ (${data.card.orderCode}) thành công.`,
-      });
-      void fetchAdminCards();
-      void fetchMyCards();
-    } catch {
-      setAdminNotice({ ok: false, text: 'Lỗi kết nối khi tạo thẻ test 0đ.' });
-    } finally {
-      setIssuingTest(false);
-    }
-  };
-
   const handleAdminAction = async (
     cardId: string,
     action: 'confirm-payment' | 'resend-email' | 'cancel'
@@ -833,27 +791,9 @@ export function BattleUltraSeaCardsView({
               {/* Denomination Selector */}
               <div className="space-y-2">
                 <label className="block text-xs font-bold text-slate-200">
-                  1. Chọn mệnh giá thẻ Battle Ultra Sea (10k – 500k{isOwner ? ' · 0đ Test Owner' : ''}):
+                  1. Chọn mệnh giá thẻ Battle Ultra Sea (10k – 500k):
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                  {isOwner && (
-                    <button
-                      type="button"
-                      onClick={() => setBuyAmount(0)}
-                      className={`rounded-xl border-2 p-3 text-center transition-all cursor-pointer sm:col-span-3 ${
-                        buyAmount === 0
-                          ? 'border-amber-400 bg-amber-500/25 text-amber-100 shadow-lg shadow-amber-500/20'
-                          : 'border-amber-500/50 bg-amber-500/10 text-amber-200 hover:border-amber-400'
-                      }`}
-                    >
-                      <div className="font-mono text-sm sm:text-base font-black">
-                        0 đ · Thẻ Test Owner (Riêng Owner)
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-amber-300 font-semibold">
-                        Không trừ Linh Thạch · Tạo ngay ảnh thẻ Seri, Mã &amp; QR gửi Gmail để test
-                      </div>
-                    </button>
-                  )}
                   {BATTLE_CARD_DENOMINATIONS.map((val) => {
                     const selected = buyAmount === val;
                     return (
@@ -907,61 +847,52 @@ export function BattleUltraSeaCardsView({
               </div>
 
               {/* Payment Method */}
-              {buyAmount === 0 && isOwner ? (
-                <div className="rounded-xl border border-amber-400/50 bg-amber-500/10 p-3.5 text-xs text-amber-100">
-                  <div className="font-bold text-amber-300">Chế độ Test riêng cho Owner (0 VNĐ)</div>
-                  <p className="mt-1">
-                    Không cần thanh toán QR và không trừ Linh Thạch. Hệ thống sẽ tạo ngay thẻ <strong className="font-mono">TEST-XXXXXX</strong> kèm ảnh thẻ có Số Seri, Mã Thẻ &amp; mã QR và gửi về Gmail ở trên.
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <label className="block text-xs font-bold text-slate-200">
-                    3. Phương thức thanh toán:
-                  </label>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setBuyMethod('linh_thach')}
-                      className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
-                        buyMethod === 'linh_thach'
-                          ? 'border-amber-400 bg-amber-500/15 text-white'
-                          : 'border-slate-700 bg-[#0b1628] text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      <Wallet className="h-5 w-5 text-amber-300 shrink-0 mt-0.5" />
-                      <div>
-                        <div className="text-xs sm:text-sm font-bold">
-                          Mua Bằng Linh Thạch (Giao Ngay)
-                        </div>
-                        <div className="text-[11px] text-slate-300 mt-0.5">
-                          Trừ <strong>{buyCostLinhThach} Linh Thạch</strong> · Tạo thẻ &amp; gửi mail tức thì
-                        </div>
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-slate-200">
+                  3. Phương thức thanh toán:
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setBuyMethod('linh_thach')}
+                    className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
+                      buyMethod === 'linh_thach'
+                        ? 'border-amber-400 bg-amber-500/15 text-white'
+                        : 'border-slate-700 bg-[#0b1628] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Wallet className="h-5 w-5 text-amber-300 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-xs sm:text-sm font-bold">
+                        Mua Bằng Linh Thạch (Giao Ngay)
                       </div>
-                    </button>
+                      <div className="text-[11px] text-slate-300 mt-0.5">
+                        Trừ <strong>{buyCostLinhThach} Linh Thạch</strong> · Tạo thẻ &amp; gửi mail tức thì
+                      </div>
+                    </div>
+                  </button>
 
-                    <button
-                      type="button"
-                      onClick={() => setBuyMethod('qr')}
-                      className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
-                        buyMethod === 'qr'
-                          ? 'border-pink-400 bg-pink-500/15 text-white'
-                          : 'border-slate-700 bg-[#0b1628] text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      <QrCode className="h-5 w-5 text-pink-300 shrink-0 mt-0.5" />
-                      <div>
-                        <div className="text-xs sm:text-sm font-bold">
-                          Chuyển Khoản / VietQR ZaloPay
-                        </div>
-                        <div className="text-[11px] text-slate-300 mt-0.5">
-                          Quét QR <strong>{formatVnd(buyAmount)}</strong> · Admin duyệt &amp; gửi mail
-                        </div>
+                  <button
+                    type="button"
+                    onClick={() => setBuyMethod('qr')}
+                    className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
+                      buyMethod === 'qr'
+                        ? 'border-pink-400 bg-pink-500/15 text-white'
+                        : 'border-slate-700 bg-[#0b1628] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <QrCode className="h-5 w-5 text-pink-300 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-xs sm:text-sm font-bold">
+                        Chuyển Khoản / VietQR ZaloPay
                       </div>
-                    </button>
-                  </div>
+                      <div className="text-[11px] text-slate-300 mt-0.5">
+                        Quét QR <strong>{formatVnd(buyAmount)}</strong> · Admin duyệt &amp; gửi mail
+                      </div>
+                    </div>
+                  </button>
                 </div>
-              )}
+              </div>
 
               {buyNotice && (
                 <div
@@ -978,21 +909,12 @@ export function BattleUltraSeaCardsView({
               <button
                 type="submit"
                 disabled={buySubmitting || !currentUser}
-                className={`flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-extrabold shadow-lg transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                  buyAmount === 0 && isOwner
-                    ? 'bg-gradient-to-r from-amber-400 to-orange-400 text-slate-950 hover:from-amber-300 hover:to-orange-300'
-                    : 'bg-gradient-to-r from-cyan-600 to-blue-600 text-white hover:from-cyan-500 hover:to-blue-500'
-                }`}
+                className="flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 px-6 py-3 text-sm font-extrabold text-white shadow-lg transition-all hover:from-cyan-500 hover:to-blue-500 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {buySubmitting ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
                     <span>Đang xử lý giao dịch...</span>
-                  </>
-                ) : buyAmount === 0 && isOwner ? (
-                  <>
-                    <Sparkles className="h-4 w-4" />
-                    <span>Mua Thẻ Test 0đ (Giao Ngay + Ảnh QR)</span>
                   </>
                 ) : buyMethod === 'linh_thach' ? (
                   <>
@@ -1010,83 +932,44 @@ export function BattleUltraSeaCardsView({
               </button>
             </form>
 
-            {/* Instant Purchase Result */}
+            {/* Instant Purchase Result (no duplicate card image rendered below the buy button) */}
             {purchasedCard && (
-              <div className="rounded-2xl border-2 border-emerald-400/60 bg-[#071a2b] p-5 space-y-4 shadow-xl">
+              <div className="rounded-2xl border-2 border-emerald-400/60 bg-[#071a2b] p-5 space-y-3 shadow-xl">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-emerald-300 font-extrabold text-sm sm:text-base">
                     <CheckCircle2 className="h-5 w-5 shrink-0" />
-                    <span>Thẻ Battle Ultra Sea Đã Được Phát Hành!</span>
+                    <span>Giao Dịch Mua Thẻ Thành Công!</span>
                   </div>
                   <span className="font-mono text-xs text-slate-300">
                     Đơn: {purchasedCard.orderCode} · {formatVnd(purchasedCard.amount)}
                   </span>
                 </div>
 
-                {/* Official Card Image with exact SERI, MÃ THẺ & embedded QR */}
-                <BattleCardArtwork
-                  serial={purchasedCard.serial}
-                  code={purchasedCard.code}
-                  amount={purchasedCard.amount}
-                  orderCode={purchasedCard.orderCode}
-                  isTestCard={purchasedCard.isTestCard}
-                />
+                <p className="text-xs text-slate-200 leading-relaxed">
+                  {purchasedCard.emailSent ? (
+                    <>
+                      Ảnh thẻ Battle Ultra Sea (gồm Số Seri, Mã Thẻ &amp; mã QR) đã được gửi tới Gmail{' '}
+                      <strong className="text-white">{purchasedCard.recipientEmail}</strong>. Bạn cũng có thể xem lại trong mục{' '}
+                      <strong className="text-cyan-300">Thẻ Đã Mua</strong>.
+                    </>
+                  ) : (
+                    <>
+                      Thẻ Battle Ultra Sea của bạn đã được lưu an toàn trong mục{' '}
+                      <strong className="text-cyan-300">Thẻ Đã Mua</strong> (Gmail nhận:{' '}
+                      <strong className="text-white">{purchasedCard.recipientEmail}</strong>).
+                    </>
+                  )}
+                </p>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {/* SERIAL */}
-                  <div className="rounded-xl border border-amber-400/60 bg-[#0b1628] p-3.5 space-y-1.5">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
-                      Số Seri (14 ký tự chữ &amp; số)
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-base sm:text-lg font-black tracking-widest text-white break-all">
-                        {purchasedCard.serial}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void copyText('new-serial', purchasedCard.serial)}
-                        className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-amber-400/60 bg-amber-500/15 px-2.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 cursor-pointer"
-                      >
-                        {copiedKey === 'new-serial' ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-400" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                        <span>{copiedKey === 'new-serial' ? 'Đã chép' : 'Chép'}</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* CODE */}
-                  <div className="rounded-xl border border-cyan-400/60 bg-[#0b1628] p-3.5 space-y-1.5">
-                    <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
-                      Mã Thẻ (12 ký tự chữ &amp; số)
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-base sm:text-lg font-black tracking-widest text-white break-all">
-                        {purchasedCard.code}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void copyText('new-code', purchasedCard.code)}
-                        className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-cyan-400/60 bg-cyan-500/15 px-2.5 text-[11px] font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
-                      >
-                        {copiedKey === 'new-code' ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-400" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                        <span>{copiedKey === 'new-code' ? 'Đã chép' : 'Chép'}</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <span className="text-xs text-slate-300">
-                    Gmail nhận: <strong className="text-white">{purchasedCard.recipientEmail}</strong>{' '}
-                    ({purchasedCard.emailSent ? 'Đã gửi Gmail' : 'Lưu trong Thẻ Đã Mua'})
-                  </span>
+                <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('my')}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-400/60 bg-cyan-500/15 px-4 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                  >
+                    <Eye className="h-4 w-4" />
+                    <span>Xem Thẻ Đã Mua</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => prefillRedeemFromCard(purchasedCard)}
@@ -1214,19 +1097,6 @@ export function BattleUltraSeaCardsView({
                 Mệnh giá thẻ (hệ thống tự nhận diện đúng số tiền mua khi nhập đủ Seri &amp; Mã thẻ):
               </label>
               <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-                {isOwner && (
-                  <button
-                    type="button"
-                    onClick={() => setRedeemAmount(0)}
-                    className={`rounded-xl border px-2 py-2.5 text-xs font-bold transition-colors cursor-pointer ${
-                      redeemAmount === 0
-                        ? 'border-amber-400 bg-amber-500/25 text-amber-100'
-                        : 'border-amber-500/40 bg-[#0b1628] text-amber-300 hover:border-amber-400'
-                    }`}
-                  >
-                    0đ (Test)
-                  </button>
-                )}
                 {BATTLE_CARD_DENOMINATIONS.map((val) => (
                   <button
                     key={val}
@@ -1609,102 +1479,6 @@ export function BattleUltraSeaCardsView({
         {/* TAB 4: OWNER / ADMIN MANAGEMENT */}
         {activeTab === 'admin' && isAdmin && (
           <div className="space-y-5">
-            {/* Owner-Only 0đ Test Card Generator */}
-            {isOwner && (
-              <div className="rounded-xl border-2 border-amber-400/60 bg-gradient-to-br from-amber-500/10 via-[#071222] to-[#0b1628] p-4 sm:p-5 space-y-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-sm font-extrabold text-amber-300">
-                    <Sparkles className="h-4 w-4" />
-                    <span>Thẻ Test 0đ (Riêng Owner)</span>
-                  </div>
-                  <span className="rounded-lg border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-200">
-                    Không cộng / trừ tiền thật
-                  </span>
-                </div>
-                <p className="text-xs text-slate-300">
-                  Tạo mã thẻ <strong>Battle Ultra Sea 0 VNĐ</strong> (Số Seri 14 ký tự + Mã Thẻ 12 ký tự, mã đơn <code>TEST-XXXXXX</code>) để test nạp thẻ, test gửi mail và test AI kiểm tra lỗi nạp thẻ.
-                </p>
-                <div className="flex flex-col sm:flex-row gap-2.5">
-                  <input
-                    type="email"
-                    value={testEmail}
-                    onChange={(e) => setTestEmail(e.target.value)}
-                    placeholder="Gmail nhận thẻ test (để trống nếu chỉ tạo nội bộ)"
-                    className="flex-1 rounded-xl border border-amber-500/40 bg-[#0b1628] px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    disabled={issuingTest}
-                    onClick={() => void handleIssueOwnerTestCard()}
-                    className="inline-flex min-h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-5 py-2 text-xs font-extrabold text-slate-950 hover:bg-amber-300 disabled:opacity-50 cursor-pointer"
-                  >
-                    {issuingTest ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-4 w-4" />
-                    )}
-                    <span>{issuingTest ? 'Đang tạo...' : 'Tạo Mã Thẻ Test 0đ'}</span>
-                  </button>
-                </div>
-
-                {lastTestCard && (
-                  <div className="rounded-xl border border-amber-400/50 bg-[#071222] p-3.5 space-y-2.5 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-extrabold text-amber-300">
-                        {lastTestCard.orderCode} · 0 VNĐ (Thẻ Test Owner)
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => prefillRedeemFromCard(lastTestCard)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-pink-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-pink-500 cursor-pointer"
-                      >
-                        <CreditCard className="h-3.5 w-3.5" />
-                        <span>Nạp Test Ngay</span>
-                      </button>
-                    </div>
-                    <BattleCardArtwork
-                      serial={lastTestCard.serial}
-                      code={lastTestCard.code}
-                      amount={0}
-                      orderCode={lastTestCard.orderCode}
-                      isTestCard
-                      compact
-                    />
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-400/40 bg-[#0b1628] px-3 py-2">
-                        <span className="font-mono text-white">
-                          <span className="text-[10px] font-bold text-amber-300 block">SỐ SERI (14)</span>
-                          {lastTestCard.serial}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => void copyText('test-s', lastTestCard.serial)}
-                          className="text-amber-300 hover:text-white cursor-pointer"
-                          title="Chép Số Seri"
-                        >
-                          {copiedKey === 'test-s' ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4" />}
-                        </button>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 rounded-lg border border-cyan-400/40 bg-[#0b1628] px-3 py-2">
-                        <span className="font-mono text-white">
-                          <span className="text-[10px] font-bold text-cyan-300 block">MÃ THẺ (12)</span>
-                          {lastTestCard.code}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => void copyText('test-c', lastTestCard.code)}
-                          className="text-cyan-300 hover:text-white cursor-pointer"
-                          title="Chép Mã Thẻ"
-                        >
-                          {copiedKey === 'test-c' ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4" />}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
             {/* Manual Issue Card Form */}
             <form
               onSubmit={handleAdminIssue}
