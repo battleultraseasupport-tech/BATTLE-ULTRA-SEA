@@ -1,17 +1,29 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { ArrowLeft, Check, Clock, Copy, CreditCard, Loader2, QrCode, RefreshCw, ShieldCheck, Wallet, AlertTriangle, CheckCircle2, XCircle, Wrench } from 'lucide-react';
-import type { AuthUser, CardRechargeRecord, QrMaintenanceConfig } from '../types.ts';
+import { ArrowLeft, Bot, Check, Clock, Copy, CreditCard, Eye, EyeOff, Loader2, QrCode, RefreshCw, ShieldCheck, ShoppingBag, Wallet, AlertTriangle, CheckCircle2, XCircle, Wrench } from 'lucide-react';
+import {
+  BATTLE_CARD_DENOMINATIONS,
+  BATTLE_CARD_TYPE_LABEL,
+  BATTLE_CARD_WARNING,
+  type AuthUser,
+  type CardRechargeRecord,
+  type CardSupportDraft,
+  type QrMaintenanceConfig,
+} from '../types.ts';
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
 import { LINH_THACH_ICON_URL } from '../lib/linhThach.ts';
+import { QrCardScannerModal } from './QrCardScannerModal.tsx';
 import { ConfirmButton } from './TactileButtons.tsx';
 
 interface DonateViewProps {
   currentUser: AuthUser | null;
   authToken?: string;
   isAdmin?: boolean;
+  isOwner?: boolean;
   initialQrMaintenance?: QrMaintenanceConfig;
   onQrMaintenanceUpdated?: (next: QrMaintenanceConfig) => void;
   onRecoverToken?: () => Promise<string | null>;
+  onOpenCardStore?: () => void;
+  onOpenCardSupport?: (draft: CardSupportDraft) => void;
   onBack: () => void;
   onProfileUpdated?: (profile: any) => void;
 }
@@ -23,9 +35,12 @@ export function DonateView({
   currentUser,
   authToken = '',
   isAdmin = false,
+  isOwner = false,
   initialQrMaintenance,
   onQrMaintenanceUpdated,
   onRecoverToken,
+  onOpenCardStore,
+  onOpenCardSupport,
   onBack,
   onProfileUpdated,
 }: DonateViewProps) {
@@ -36,13 +51,24 @@ export function DonateView({
   const [donateAmount, setDonateAmount] = useState('50000');
   const [qrError, setQrError] = useState(false);
 
-  // Card recharge states
-  const [cardType, setCardType] = useState<'viettel' | 'zing' | 'garena'>('viettel');
+  // Exclusive Battle Ultra Sea card recharge states
   const [cardAmount, setCardAmount] = useState('50000');
   const [cardSerial, setCardSerial] = useState('');
   const [cardPin, setCardPin] = useState('');
+  const [showCardPin, setShowCardPin] = useState(true);
   const [cardSubmitting, setCardSubmitting] = useState(false);
   const [cardMsg, setCardMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [detectedCard, setDetectedCard] = useState<{
+    loading: boolean;
+    found?: boolean;
+    amount?: number;
+    linhThachValue?: number;
+    isTestCard?: boolean;
+    orderCode?: string;
+    status?: string;
+    error?: string;
+  } | null>(null);
   const [myCards, setMyCards] = useState<CardRechargeRecord[]>([]);
   const [loadingMyCards, setLoadingMyCards] = useState(false);
 
@@ -131,6 +157,73 @@ export function DonateView({
     void fetchMyCards();
   }, [fetchMyCards]);
 
+  // Auto-detect exact purchased denomination as soon as Serial (14) & Code (12) are entered
+  useEffect(() => {
+    const cleanSerial = cardSerial.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 14);
+    const cleanPin = cardPin.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+    if (!currentUser || cleanSerial.length !== 14 || cleanPin.length !== 12) {
+      setDetectedCard(null);
+      return;
+    }
+    let active = true;
+    setDetectedCard({ loading: true });
+    const timer = window.setTimeout(async () => {
+      try {
+        const sendLookup = (tokenValue: string) =>
+          apiFetch('/api/battle-cards/lookup', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(tokenValue ? { Authorization: `Bearer ${tokenValue}` } : {}),
+            },
+            body: JSON.stringify({ serial: cleanSerial, pin: cleanPin }),
+          });
+        let res = await sendLookup(authToken);
+        if (res.status === 401 && onRecoverToken) {
+          const recovered = await onRecoverToken();
+          if (recovered) res = await sendLookup(recovered);
+        }
+        const data = await readJsonSafe<{
+          ok?: boolean;
+          found?: boolean;
+          card?: {
+            amount: number;
+            linhThachValue: number;
+            isTestCard: boolean;
+            orderCode: string;
+            status: string;
+          };
+          error?: string;
+        }>(res);
+        if (!active) return;
+        if (res.ok && data.found && data.card) {
+          setDetectedCard({
+            loading: false,
+            found: true,
+            amount: data.card.amount,
+            linhThachValue: data.card.linhThachValue,
+            isTestCard: data.card.isTestCard,
+            orderCode: data.card.orderCode,
+            status: data.card.status,
+          });
+          setCardAmount(String(data.card.amount));
+        } else {
+          setDetectedCard({
+            loading: false,
+            found: false,
+            error: data.error || 'Không tìm thấy thẻ khớp với Số Seri và Mã Thẻ này.',
+          });
+        }
+      } catch {
+        if (active) setDetectedCard(null);
+      }
+    }, 180);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [currentUser, cardSerial, cardPin, authToken, onRecoverToken]);
+
   const handleCopyPhone = async () => {
     try {
       await navigator.clipboard.writeText('0374396155');
@@ -143,7 +236,7 @@ export function DonateView({
 
   const transferContent = `Donate-${donateCode}`;
   const parsedAmount = Number(donateAmount) || 50000;
-  const parsedCardAmount = Number(cardAmount) || 50000;
+  const parsedCardAmount = cardAmount === '0' ? 0 : Number(cardAmount) || 50000;
   const linhThachEarned = Math.floor(parsedAmount / 1000);
   const cardLinhThachEarned = Math.floor(parsedCardAmount / 1000);
 
@@ -202,64 +295,91 @@ export function DonateView({
     }
   };
 
+  const executeCardRedeem = useCallback(
+    async (rawSerial: string, rawPin: string, requestedAmount?: number) => {
+      setCardMsg(null);
+      if (!currentUser) {
+        setCardMsg({
+          ok: false,
+          text: 'Bạn cần đăng nhập để nạp thẻ Battle Ultra Sea và cộng Linh Thạch vào tài khoản.',
+        });
+        return;
+      }
+      const cleanSerial = rawSerial.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 14);
+      const cleanPin = rawPin.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+      if (cleanSerial.length !== 14) {
+        setCardMsg({
+          ok: false,
+          text: `Số Seri thẻ Battle Ultra Sea phải gồm đúng 14 ký tự chữ và số (hiện có ${cleanSerial.length}/14).`,
+        });
+        return;
+      }
+      if (cleanPin.length !== 12) {
+        setCardMsg({
+          ok: false,
+          text: `Mã Thẻ Battle Ultra Sea phải gồm đúng 12 ký tự chữ và số (hiện có ${cleanPin.length}/12).`,
+        });
+        return;
+      }
+
+      setCardSubmitting(true);
+      try {
+        const sendCardWithToken = (tokenValue: string) =>
+          apiFetch('/api/donate/card', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(tokenValue ? { Authorization: `Bearer ${tokenValue}` } : {}),
+            },
+            body: JSON.stringify({
+              cardType: BATTLE_CARD_TYPE_LABEL,
+              ...(requestedAmount !== undefined ? { amount: requestedAmount } : {}),
+              serial: cleanSerial,
+              pin: cleanPin,
+            }),
+          });
+
+        let res = await sendCardWithToken(authToken);
+        if (res.status === 401 && onRecoverToken) {
+          const recovered = await onRecoverToken();
+          if (recovered) {
+            res = await sendCardWithToken(recovered);
+          }
+        }
+        const data = await readJsonSafe<{
+          ok?: boolean;
+          pending?: boolean;
+          message?: string;
+          profile?: any;
+          error?: string;
+        }>(res);
+        if (res.ok && data.ok) {
+          setCardMsg({
+            ok: true,
+            text: data.message || 'Đã nạp thẻ Battle Ultra Sea thành công!',
+          });
+          if (data.profile && onProfileUpdated) {
+            onProfileUpdated(data.profile);
+          }
+          setCardSerial('');
+          setCardPin('');
+          setDetectedCard(null);
+          void fetchMyCards();
+        } else {
+          setCardMsg({ ok: false, text: data.error || 'Gửi thẻ thất bại. Vui lòng thử lại.' });
+        }
+      } catch {
+        setCardMsg({ ok: false, text: 'Lỗi kết nối máy chủ khi gửi thẻ.' });
+      } finally {
+        setCardSubmitting(false);
+      }
+    },
+    [currentUser, authToken, onRecoverToken, onProfileUpdated, fetchMyCards]
+  );
+
   const handleCardSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setCardMsg(null);
-    if (!currentUser) {
-      setCardMsg({ ok: false, text: 'Bạn cần đăng nhập để nạp thẻ và cộng Linh Thạch vào tài khoản.' });
-      return;
-    }
-    if (!cardSerial.trim() || !cardPin.trim()) {
-      setCardMsg({ ok: false, text: 'Vui lòng nhập đầy đủ Số seri và Mã thẻ cào.' });
-      return;
-    }
-
-    setCardSubmitting(true);
-    try {
-      const sendCardWithToken = (tokenValue: string) =>
-        apiFetch('/api/donate/card', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(tokenValue ? { Authorization: `Bearer ${tokenValue}` } : {}),
-          },
-          body: JSON.stringify({
-            cardType,
-            amount: parsedCardAmount,
-            serial: cardSerial.trim(),
-            pin: cardPin.trim(),
-          }),
-        });
-
-      let res = await sendCardWithToken(authToken);
-      if (res.status === 401 && onRecoverToken) {
-        const recovered = await onRecoverToken();
-        if (recovered) {
-          res = await sendCardWithToken(recovered);
-        }
-      }
-      const data = await readJsonSafe<{ ok?: boolean; pending?: boolean; message?: string; profile?: any; error?: string }>(res);
-      if (res.ok && data.ok) {
-        setCardMsg({
-          ok: true,
-          text:
-            data.message ||
-            `Đã gửi thẻ ${cardType.toUpperCase()} thành công! Thẻ đang chờ Owner xác thực có dùng được không trước khi cộng +${cardLinhThachEarned} Linh Thạch.`,
-        });
-        if (data.profile && onProfileUpdated) {
-          onProfileUpdated(data.profile);
-        }
-        setCardSerial('');
-        setCardPin('');
-        void fetchMyCards();
-      } else {
-        setCardMsg({ ok: false, text: data.error || 'Gửi thẻ thất bại. Vui lòng thử lại.' });
-      }
-    } catch {
-      setCardMsg({ ok: false, text: 'Lỗi kết nối máy chủ khi gửi thẻ.' });
-    } finally {
-      setCardSubmitting(false);
-    }
+    await executeCardRedeem(cardSerial, cardPin, parsedCardAmount);
   };
 
   return (
@@ -305,7 +425,7 @@ export function DonateView({
             </div>
           </div>
           <div className="text-xs text-slate-300 bg-[#071222]/80 px-3 py-1.5 rounded-lg border border-slate-700">
-            Nhận ngay <strong className="text-pink-300 font-mono">+{linhThachEarned}</strong> Linh Thạch khi nạp
+            Nhận ngay <strong className="text-pink-300 font-mono">+{activeTab === 'card' ? cardLinhThachEarned : linhThachEarned}</strong> Linh Thạch khi nạp
           </div>
         </div>
 
@@ -320,8 +440,8 @@ export function DonateView({
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <CreditCard className="h-4 w-4" />
-            <span>Nạp Thẻ Cào (Zing, Garena, Viettel)</span>
+            <CreditCard className="h-4 w-4 shrink-0" />
+            <span>Nạp Thẻ Battle Ultra Sea</span>
           </button>
           <button
             type="button"
@@ -332,107 +452,229 @@ export function DonateView({
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <QrCode className="h-4 w-4" />
+            <QrCode className="h-4 w-4 shrink-0" />
             <span>Chuyển Khoản / QR Zalo Pay</span>
           </button>
         </div>
 
-        {/* TAB 1: CARD RECHARGE */}
+        {/* TAB 1: EXCLUSIVE BATTLE ULTRA SEA CARD RECHARGE */}
         {activeTab === 'card' ? (
           <form onSubmit={handleCardSubmit} className="space-y-5 rounded-xl border border-pink-500/30 bg-[#071222] p-4 sm:p-6">
-            {/* Warning Note as requested */}
-            <div className="rounded-xl border border-red-500/60 bg-red-500/15 p-4 text-xs sm:text-sm leading-relaxed text-red-200">
-              <p className="font-bold text-white mb-1 flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
-                <span>Lưu ý quan trọng:</span>
-              </p>
-              Vui lòng kiểm tra mệnh giá và thẻ nạp, nếu nạp sai bạn mất tiền không hoàn trả.
+            {/* Mandatory Warning Banner */}
+            <div className="rounded-xl border border-red-500/65 bg-red-500/15 p-4 text-xs sm:text-sm leading-relaxed text-red-100">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                <p className="font-bold">{BATTLE_CARD_WARNING}</p>
+              </div>
             </div>
 
-            {/* Card Type Selection */}
-            <div className="space-y-2">
-              <label className="block text-xs font-semibold text-slate-200">
-                Chọn loại thẻ cào:
-              </label>
-              <div className="grid grid-cols-3 gap-2 sm:gap-3">
-                {[
-                  { id: 'viettel', label: 'Viettel', color: 'from-red-600/30 to-orange-600/20 border-red-500/50 text-red-200' },
-                  { id: 'zing', label: 'Zing', color: 'from-blue-600/30 to-cyan-600/20 border-blue-500/50 text-blue-200' },
-                  { id: 'garena', label: 'Garena', color: 'from-amber-600/30 to-yellow-600/20 border-amber-500/50 text-amber-200' },
-                ].map((item) => (
+            {/* Locked Single Card Type Badge + Store Link */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-cyan-400/50 bg-gradient-to-r from-cyan-500/15 via-[#0b1628] to-pink-500/10 p-4">
+              <div className="space-y-1">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+                  Loại thẻ duy nhất được hỗ trợ
+                </div>
+                <div className="text-base sm:text-lg font-black text-white">
+                  BATTLE ULTRA SEA
+                </div>
+                <div className="text-[11px] text-slate-300">
+                  Số Seri: <strong className="text-amber-300">14 ký tự chữ &amp; số</strong> · Mã Thẻ:{' '}
+                  <strong className="text-cyan-300">12 ký tự chữ &amp; số</strong> · 10k – 500k
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setScannerOpen(true)}
+                  className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-amber-400/70 bg-amber-500/20 px-4 py-2 text-xs font-bold text-amber-200 hover:bg-amber-500/30 cursor-pointer transition-colors"
+                >
+                  <QrCode className="h-4 w-4" />
+                  <span>Quét QR &amp; Tự Nạp</span>
+                </button>
+                {onOpenCardStore && (
                   <button
-                    key={item.id}
                     type="button"
-                    onClick={() => setCardType(item.id as any)}
-                    className={`rounded-xl border p-3 text-center transition-all cursor-pointer font-bold text-xs sm:text-sm ${
-                      cardType === item.id
-                        ? 'border-pink-400 bg-pink-500/25 text-white shadow-lg shadow-pink-500/20'
-                        : 'border-slate-700 bg-[#0b1628] text-slate-300 hover:text-white'
-                    }`}
+                    onClick={onOpenCardStore}
+                    className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-cyan-400/70 bg-cyan-600 px-4 py-2 text-xs font-bold text-white hover:bg-cyan-500 cursor-pointer transition-colors"
                   >
-                    {item.label}
+                    <ShoppingBag className="h-4 w-4" />
+                    <span>Mua Thẻ Battle Ultra Sea</span>
                   </button>
-                ))}
+                )}
               </div>
             </div>
 
             {/* Denomination Selector */}
             <div className="space-y-2">
-              <label htmlFor="card-amount-select" className="block text-xs font-semibold text-slate-200">
-                Chọn mệnh giá thẻ:
+              <label className="block text-xs font-semibold text-slate-200">
+                Mệnh giá thẻ (hệ thống tự nhận diện đúng số tiền mua khi nhập đủ Seri &amp; Mã thẻ):
               </label>
               <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-                {['10000', '20000', '50000', '100000', '200000', '500000'].map((val) => (
+                {isOwner && (
                   <button
-                    key={val}
                     type="button"
-                    onClick={() => setCardAmount(val)}
+                    onClick={() => setCardAmount('0')}
                     className={`rounded-xl border px-2 py-2 text-xs font-bold transition-colors cursor-pointer ${
-                      cardAmount === val
-                        ? 'border-pink-400 bg-pink-500/20 text-pink-200'
-                        : 'border-slate-700 bg-[#0b1628] text-slate-300 hover:text-white'
+                      cardAmount === '0'
+                        ? 'border-amber-400 bg-amber-500/25 text-amber-100'
+                        : 'border-amber-500/40 bg-[#0b1628] text-amber-300 hover:border-amber-400'
                     }`}
                   >
-                    {Number(val).toLocaleString('vi-VN')} đ
+                    0đ (Test)
                   </button>
-                ))}
+                )}
+                {BATTLE_CARD_DENOMINATIONS.map((num) => {
+                  const val = String(num);
+                  return (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setCardAmount(val)}
+                      className={`rounded-xl border px-2 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                        cardAmount === val
+                          ? 'border-pink-400 bg-pink-500/20 text-pink-200'
+                          : 'border-slate-700 bg-[#0b1628] text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {num.toLocaleString('vi-VN')} đ
+                    </button>
+                  );
+                })}
               </div>
               <div className="text-[11px] text-slate-400 text-right">
-                Quy đổi: <strong className="text-emerald-300 font-mono">+{cardLinhThachEarned} Linh Thạch</strong>
+                {detectedCard?.found ? 'Nhận theo thẻ đã mua: ' : 'Quy đổi dự kiến: '}
+                <strong className="text-emerald-300 font-mono">
+                  +{detectedCard?.found ? detectedCard.linhThachValue ?? 0 : cardLinhThachEarned} Linh Thạch
+                </strong>
               </div>
             </div>
 
-            {/* Serial & PIN Inputs */}
+            {/* Serial (14 chars) & Code (12 chars) Inputs */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-200">
-                  Số Seri Thẻ:
-                </label>
+                <div className="flex items-center justify-between text-xs">
+                  <label className="font-semibold text-amber-300">
+                    Số Seri (14 ký tự chữ &amp; số):
+                  </label>
+                  <span className={`font-mono text-[11px] font-bold ${cardSerial.length === 14 ? 'text-emerald-300' : 'text-slate-400'}`}>
+                    {cardSerial.length}/14
+                  </span>
+                </div>
                 <input
                   type="text"
+                  maxLength={14}
                   value={cardSerial}
-                  onChange={(e) => setCardSerial(e.target.value)}
-                  placeholder="Nhập số seri trên thẻ..."
-                  className="w-full rounded-xl border border-slate-700 bg-[#0b1628] px-4 py-2.5 font-mono text-sm text-white placeholder-slate-500 focus:border-pink-400 focus:outline-none"
+                  onChange={(e) => setCardSerial(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 14))}
+                  placeholder="Nhập 14 ký tự Số Seri..."
+                  className="w-full rounded-xl border border-slate-700 bg-[#0b1628] px-4 py-2.5 font-mono text-sm tracking-wider uppercase text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-200">
-                  Mã Thẻ (PIN):
-                </label>
-                <input
-                  type="password"
-                  value={cardPin}
-                  onChange={(e) => setCardPin(e.target.value)}
-                  placeholder="Nhập mã thẻ cào..."
-                  className="w-full rounded-xl border border-slate-700 bg-[#0b1628] px-4 py-2.5 font-mono text-sm text-white placeholder-slate-500 focus:border-pink-400 focus:outline-none"
-                />
+                <div className="flex items-center justify-between text-xs">
+                  <label className="font-semibold text-cyan-300">
+                    Mã Thẻ (12 ký tự chữ &amp; số):
+                  </label>
+                  <span className={`font-mono text-[11px] font-bold ${cardPin.length === 12 ? 'text-emerald-300' : 'text-slate-400'}`}>
+                    {cardPin.length}/12
+                  </span>
+                </div>
+                <div className="relative">
+                  <input
+                    type={showCardPin ? 'text' : 'password'}
+                    maxLength={12}
+                    value={cardPin}
+                    onChange={(e) => setCardPin(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12))}
+                    placeholder="Nhập 12 ký tự Mã Thẻ..."
+                    className="w-full rounded-xl border border-slate-700 bg-[#0b1628] py-2.5 pl-4 pr-10 font-mono text-sm tracking-wider uppercase text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCardPin((prev) => !prev)}
+                    aria-label={showCardPin ? 'Ẩn mã thẻ' : 'Hiện mã thẻ'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    {showCardPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
               </div>
             </div>
 
+            {detectedCard && (
+              <div
+                className={`rounded-xl border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                  detectedCard.loading
+                    ? 'border-cyan-500/40 bg-cyan-950/25 text-cyan-200'
+                    : detectedCard.found && detectedCard.status === 'issued'
+                    ? 'border-emerald-400/60 bg-emerald-950/35 text-emerald-200'
+                    : detectedCard.found
+                    ? 'border-amber-400/60 bg-amber-950/35 text-amber-200'
+                    : 'border-red-500/50 bg-red-950/30 text-red-200'
+                }`}
+              >
+                {detectedCard.loading ? (
+                  <span className="inline-flex items-center gap-2">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Đang tự động nhận diện số tiền mua của thẻ...</span>
+                  </span>
+                ) : detectedCard.found ? (
+                  <>
+                    <span className="inline-flex items-center gap-1.5 font-bold">
+                      {detectedCard.status === 'issued' ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+                      )}
+                      <span>
+                        Tự nhận diện:{' '}
+                        {detectedCard.isTestCard
+                          ? '0 VNĐ (Thẻ Test Owner)'
+                          : `${Number(detectedCard.amount || 0).toLocaleString('vi-VN')} VNĐ`}
+                        {detectedCard.isTestCard
+                          ? ' (+0 Linh Thạch)'
+                          : ` (+${detectedCard.linhThachValue || 0} Linh Thạch)`}
+                      </span>
+                    </span>
+                    <span className="font-mono text-[11px] opacity-90">
+                      {detectedCard.orderCode} ·{' '}
+                      {detectedCard.status === 'issued'
+                        ? 'Sẵn sàng nạp'
+                        : detectedCard.status === 'redeemed'
+                        ? 'Đã nạp trước đó'
+                        : detectedCard.status === 'pending_payment'
+                        ? 'Chờ thanh toán'
+                        : 'Đã hủy / thu hồi'}
+                    </span>
+                  </>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5">
+                    <XCircle className="h-4 w-4 text-red-400 shrink-0" />
+                    <span>{detectedCard.error}</span>
+                  </span>
+                )}
+              </div>
+            )}
+
             {cardMsg && (
-              <div className={`p-3.5 rounded-xl text-xs font-medium border ${cardMsg.ok ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-200' : 'border-red-500/50 bg-red-500/10 text-red-200'}`}>
-                {cardMsg.text}
+              <div className={`p-3.5 rounded-xl text-xs font-medium border space-y-2.5 ${cardMsg.ok ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-200' : 'border-red-500/50 bg-red-500/10 text-red-200'}`}>
+                <p>{cardMsg.text}</p>
+                {!cardMsg.ok && onOpenCardSupport && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenCardSupport({
+                        amount: parsedCardAmount,
+                        serial: cardSerial,
+                        code: cardPin,
+                        issueCategory: 'Nạp báo lỗi / không nhận',
+                        description: `Nạp thẻ báo lỗi: ${cardMsg.text}`,
+                      })
+                    }
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-cyan-400/70 bg-cyan-500/20 px-3 py-1.5 text-[11px] font-bold text-cyan-200 hover:bg-cyan-500/30 cursor-pointer"
+                  >
+                    <Bot className="h-3.5 w-3.5" />
+                    <span>Báo lỗi &amp; kiểm tra thẻ bằng AI</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -442,10 +684,10 @@ export function DonateView({
                 disabled={cardSubmitting}
                 className="w-full min-h-[46px] rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 px-6 py-3 text-sm font-bold text-white shadow-lg hover:from-pink-500 hover:to-purple-500 cursor-pointer transition-all disabled:opacity-50"
               >
-                {cardSubmitting ? 'Đang xác thực & nạp thẻ...' : `Nạp Thẻ ${cardType.toUpperCase()} (+${cardLinhThachEarned} Linh Thạch)`}
+                {cardSubmitting ? 'Đang xác thực & nạp thẻ...' : `Nạp Thẻ Battle Ultra Sea (+${cardLinhThachEarned} Linh Thạch)`}
               </button>
               <p className="mt-2 text-center text-[11px] text-slate-400">
-                Hệ thống tự động kiểm tra chuẩn thẻ {cardType.toUpperCase()} và cộng ngay Linh Thạch vào tài khoản khi thẻ hợp lệ (không cần chờ).
+                Hệ thống xác thực trực tiếp thẻ Battle Ultra Sea chính hãng và cộng ngay Linh Thạch vào tài khoản.
               </p>
             </div>
 
@@ -453,7 +695,7 @@ export function DonateView({
               <div className="mt-4 border-t border-slate-800 pt-4 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-slate-200">
-                    Thẻ bạn đã gửi ({myCards.length})
+                    Lịch sử nạp thẻ ({myCards.length})
                   </span>
                   <button
                     type="button"
@@ -468,7 +710,7 @@ export function DonateView({
                   <div className="py-4 text-center text-xs text-slate-400">Đang tải danh sách thẻ...</div>
                 ) : myCards.length === 0 ? (
                   <div className="rounded-xl border border-slate-800 bg-[#0b1628] p-3 text-center text-xs text-slate-400">
-                    Bạn chưa gửi thẻ cào nào.
+                    Bạn chưa nạp thẻ Battle Ultra Sea nào.
                   </div>
                 ) : (
                   <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
@@ -522,6 +764,32 @@ export function DonateView({
                           {c.status === 'rejected' && c.rejectReason && (
                             <div className="text-[11px] text-red-300">
                               Lý do: {c.rejectReason}
+                            </div>
+                          )}
+                          {onOpenCardSupport && (
+                            <div className="flex justify-end pt-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenCardSupport({
+                                    amount: shownAmount,
+                                    serial: c.serial,
+                                    code: c.pin,
+                                    issueCategory:
+                                      c.status === 'approved'
+                                        ? 'Đã nạp nhưng chưa cộng Linh Thạch'
+                                        : 'Nạp báo lỗi / không nhận',
+                                    description:
+                                      c.status === 'approved'
+                                        ? `Kiểm tra giúp tôi thẻ đã nạp ${c.serial} (${shownAmount.toLocaleString('vi-VN')} VNĐ).`
+                                        : `Hỗ trợ kiểm tra thẻ lỗi ${c.serial}: ${c.rejectReason || 'Nạp không thành công'}.`,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/50 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                              >
+                                <Bot className="h-3.5 w-3.5" />
+                                <span>Hỗ trợ AI</span>
+                              </button>
                             </div>
                           )}
                         </div>
@@ -614,7 +882,7 @@ export function DonateView({
                   className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-pink-400/70 bg-pink-600/80 px-5 py-2 text-xs sm:text-sm font-bold text-white hover:bg-pink-500 cursor-pointer transition-colors"
                 >
                   <CreditCard className="h-4 w-4" />
-                  <span>Chuyển sang Nạp Thẻ Cào</span>
+                  <span>Chuyển sang Nạp Thẻ Battle Ultra Sea</span>
                 </button>
               </div>
             ) : (
@@ -774,6 +1042,19 @@ export function DonateView({
           />
         </div>
       </div>
+
+      <QrCardScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onDecoded={({ serial, code, autoRedeem }) => {
+          setCardSerial(serial);
+          setCardPin(code);
+          setActiveTab('card');
+          if (autoRedeem && currentUser) {
+            void executeCardRedeem(serial, code);
+          }
+        }}
+      />
     </div>
   );
 }

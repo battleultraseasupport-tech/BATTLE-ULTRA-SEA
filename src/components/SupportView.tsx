@@ -1,10 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Anchor,
   ArrowLeft,
   Bot,
   CheckCircle2,
   Clock,
+  CreditCard,
+  Eye,
+  EyeOff,
   KeyRound,
   Mail,
   Pencil,
@@ -16,7 +20,14 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
-import type { AuthUser, SupportConfig } from '../types.ts';
+import {
+  BATTLE_CARD_DENOMINATIONS,
+  BATTLE_CARD_WARNING,
+  type AuthUser,
+  type CardSupportDraft,
+  type SupportConfig,
+} from '../types.ts';
+import { CardSupportAiView, OwnerCardTicketsPanel } from './CardSupportAiView.tsx';
 import { HumanVerifyModal } from './HumanVerifyBox.tsx';
 import { ConfirmButton, DeclineButton } from './TactileButtons.tsx';
 
@@ -53,19 +64,23 @@ interface SupportViewProps {
   }>;
   onRefreshState: () => Promise<void>;
   onReturnToAnnouncement?: () => void;
+  initialCardSupportDraft?: CardSupportDraft | null;
+  onClearCardSupportDraft?: () => void;
 }
 
 export function SupportView({
   isAdmin,
   currentUser = null,
   authToken,
-  userEmail: _userEmail,
+  userEmail,
   userRobloxName,
   supportConfig,
   onUpdateSupportConfig,
   onSubmitSupport,
   onRefreshState,
   onReturnToAnnouncement,
+  initialCardSupportDraft = null,
+  onClearCardSupportDraft,
 }: SupportViewProps) {
   const isStrictOwner =
     currentUser?.identifier?.toLowerCase() === 'battleultraseasupport@gmail.com' ||
@@ -85,6 +100,56 @@ export function SupportView({
   const [loginAccountIdentifier, setLoginAccountIdentifier] = useState('');
   const [loginIssueType, setLoginIssueType] = useState<'Quên mật khẩu' | 'Tài khoản bị hack' | ''>('');
   const [description, setDescription] = useState('');
+
+  // Card recharge error support ("Lỗi nạp thẻ") states
+  const [cardErrorAmount, setCardErrorAmount] = useState<number>(50000);
+  const [cardErrorSerial, setCardErrorSerial] = useState('');
+  const [cardErrorCode, setCardErrorCode] = useState('');
+  const [showCardErrorCode, setShowCardErrorCode] = useState(true);
+  const [cardErrorOrderCode, setCardErrorOrderCode] = useState('');
+  const [cardErrorIssueType, setCardErrorIssueType] = useState('Nạp báo lỗi / không nhận');
+  const [dedicatedAiCardView, setDedicatedAiCardView] = useState(false);
+
+  useEffect(() => {
+    if (!initialCardSupportDraft) return;
+    setDedicatedAiView(false);
+    setDedicatedAiCardView(false);
+    setSupportType('Lỗi nạp thẻ');
+    if (typeof initialCardSupportDraft.amount === 'number') {
+      setCardErrorAmount(initialCardSupportDraft.amount);
+    }
+    if (typeof initialCardSupportDraft.serial === 'string') {
+      setCardErrorSerial(
+        initialCardSupportDraft.serial.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 14)
+      );
+    }
+    if (typeof initialCardSupportDraft.code === 'string') {
+      setCardErrorCode(
+        initialCardSupportDraft.code.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12)
+      );
+    }
+    if (typeof initialCardSupportDraft.orderCode === 'string') {
+      setCardErrorOrderCode(initialCardSupportDraft.orderCode.toUpperCase().trim());
+    }
+    if (initialCardSupportDraft.issueCategory) {
+      setCardErrorIssueType(initialCardSupportDraft.issueCategory);
+    }
+    if (initialCardSupportDraft.description) {
+      setDescription(initialCardSupportDraft.description);
+    }
+    if (userEmail) {
+      setSenderEmail((prev) => prev || userEmail);
+      setConfirmSenderEmail((prev) => prev || userEmail);
+    }
+    setErrorMsg(null);
+    onClearCardSupportDraft?.();
+    window.setTimeout(() => {
+      document.getElementById('support-card-issue-type')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }, 100);
+  }, [initialCardSupportDraft, onClearCardSupportDraft, userEmail]);
 
   // Captcha + OTP steps for all support categories
   const [humanVerifyOpen, setHumanVerifyOpen] = useState(false);
@@ -154,13 +219,20 @@ export function SupportView({
   }, [aiMessages, supportType, dedicatedAiView, aiOtpToken, aiScheduledResult]);
 
   const displayCategories = useMemo(() => {
-    const raw = supportConfig.categories || [];
-    if (raw.includes('Không thể đăng nhập')) return raw;
-    const khacIdx = raw.findIndex((c) => c.trim().toLowerCase() === 'khác');
-    if (khacIdx >= 0) {
-      return [...raw.slice(0, khacIdx), 'Không thể đăng nhập', ...raw.slice(khacIdx)];
-    }
-    return [...raw, 'Không thể đăng nhập'];
+    const raw = [...(supportConfig.categories || [])];
+    const ensureCategory = (name: string) => {
+      if (!raw.includes(name)) {
+        const khacIdx = raw.findIndex((c) => c.trim().toLowerCase() === 'khác');
+        if (khacIdx >= 0) {
+          raw.splice(khacIdx, 0, name);
+        } else {
+          raw.push(name);
+        }
+      }
+    };
+    ensureCategory('Lỗi nạp thẻ');
+    ensureCategory('Không thể đăng nhập');
+    return raw;
   }, [supportConfig.categories]);
 
   useEffect(() => {
@@ -561,6 +633,15 @@ export function SupportView({
 
       // Khi nhấn xác nhận sau khi nhập mô tả xong -> chuyển sang trang AI riêng, giữ nguyên mô tả và AI trả lời ngay
       void startDedicatedAiRecovery(description.trim());
+      return;
+    }
+    if (chosenType === 'Lỗi nạp thẻ') {
+      if (!description.trim()) {
+        setErrorMsg('Vui lòng nhập Mô tả chi tiết sự cố nạp thẻ.');
+        return;
+      }
+      setDedicatedAiCardView(true);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
     if (!description.trim()) {
@@ -1010,6 +1091,33 @@ export function SupportView({
     }
   };
 
+  if (dedicatedAiCardView) {
+    return (
+      <CardSupportAiView
+        displayName={displayName.trim()}
+        robloxId={robloxId.trim()}
+        senderEmail={senderEmail.trim()}
+        initialSerial={cardErrorSerial}
+        initialCode={cardErrorCode}
+        initialOrderCode={cardErrorOrderCode}
+        initialAmount={cardErrorAmount}
+        initialIssueCategory={cardErrorIssueType}
+        initialDescription={description.trim()}
+        authToken={authToken}
+        onBack={() => setDedicatedAiCardView(false)}
+        onRefreshState={onRefreshState}
+        onReturnToAnnouncement={() => {
+          setDedicatedAiCardView(false);
+          if (onReturnToAnnouncement) {
+            onReturnToAnnouncement();
+          } else {
+            window.location.hash = '#/';
+          }
+        }}
+      />
+    );
+  }
+
   if (dedicatedAiView) {
     return (
       <div className="mx-auto w-full max-w-4xl px-3.5 pb-16 pt-4 sm:px-6 sm:pb-20 sm:pt-6 space-y-5">
@@ -1402,6 +1510,9 @@ export function SupportView({
           )}
         </section>
       )}
+
+      {/* Owner Card Recharge Error Support Tickets Panel */}
+      {isOwner && authToken && <OwnerCardTicketsPanel authToken={authToken} />}
 
       {/* Main Support Form */}
       <section className="rounded-2xl border border-slate-700/60 bg-[#0d1e36] p-4 sm:p-8 shadow-2xl">
@@ -1796,6 +1907,143 @@ export function SupportView({
                   <option value="Tài khoản bị hack">Tài khoản bị hack</option>
                 </select>
               </div>
+            </div>
+          )}
+
+          {/* Các trường thông tin thẻ khi chọn "Lỗi nạp thẻ" */}
+          {supportType === 'Lỗi nạp thẻ' && (
+            <div className="rounded-xl border border-cyan-400/50 bg-[#071222] p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-cyan-300">
+                  <CreditCard className="h-4 w-4 shrink-0" />
+                  <span>Thông tin thẻ Battle Ultra Sea gặp lỗi (AI kiểm tra trực tiếp)</span>
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  Chỉ hỗ trợ duy nhất thẻ Battle Ultra Sea
+                </span>
+              </div>
+
+              <div className="rounded-xl border border-red-500/50 bg-red-500/10 px-3.5 py-2.5 text-[11px] font-bold text-red-100 flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                <span>{BATTLE_CARD_WARNING}</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="space-y-1.5">
+                  <label htmlFor="support-card-issue-type" className="block text-xs font-semibold text-slate-200">
+                    Tình trạng gặp phải
+                  </label>
+                  <select
+                    id="support-card-issue-type"
+                    value={cardErrorIssueType}
+                    onChange={(e) => setCardErrorIssueType(e.target.value)}
+                    className="w-full rounded-xl border border-slate-700 bg-[#0d1e36] px-3.5 py-2.5 text-sm text-white focus:border-cyan-400 focus:outline-none"
+                  >
+                    <option value="Nạp báo lỗi / không nhận">Nạp báo lỗi / không nhận</option>
+                    <option value="Đã nạp nhưng chưa cộng Linh Thạch">Đã nạp nhưng chưa cộng Linh Thạch</option>
+                    <option value="Thẻ báo đã sử dụng">Thẻ báo đã sử dụng</option>
+                    <option value="Nghi ngờ nhập sai mệnh giá / ký tự">Nghi ngờ nhập sai mệnh giá / ký tự</option>
+                    <option value="Chưa nhận được mail thẻ">Chưa nhận được mail thẻ</option>
+                    <option value="Đơn mua QR chờ duyệt lâu">Đơn mua QR chờ duyệt lâu</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="support-card-amount" className="block text-xs font-semibold text-slate-200">
+                    Mệnh giá đã chọn
+                  </label>
+                  <select
+                    id="support-card-amount"
+                    value={cardErrorAmount}
+                    onChange={(e) => setCardErrorAmount(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-700 bg-[#0d1e36] px-3.5 py-2.5 text-sm text-white focus:border-cyan-400 focus:outline-none"
+                  >
+                    {isStrictOwner && (
+                      <option value={0}>0 VNĐ (Thẻ Test Owner)</option>
+                    )}
+                    {BATTLE_CARD_DENOMINATIONS.map((val) => (
+                      <option key={val} value={val}>
+                        {val.toLocaleString('vi-VN')} VNĐ ({Math.floor(val / 1000)} Linh Thạch)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <label htmlFor="support-card-serial" className="font-semibold text-amber-300">
+                      Số Seri (14 ký tự chữ &amp; số)
+                    </label>
+                    <span className={`font-mono text-[11px] font-bold ${cardErrorSerial.length === 14 ? 'text-emerald-300' : 'text-slate-400'}`}>
+                      {cardErrorSerial.length}/14
+                    </span>
+                  </div>
+                  <input
+                    id="support-card-serial"
+                    type="text"
+                    maxLength={14}
+                    value={cardErrorSerial}
+                    onChange={(e) =>
+                      setCardErrorSerial(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 14))
+                    }
+                    placeholder="VD: AB12CD34EF56GH"
+                    className="w-full rounded-xl border border-slate-700 bg-[#0d1e36] px-3.5 py-2.5 font-mono text-sm uppercase tracking-wider text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <label htmlFor="support-card-code" className="font-semibold text-cyan-300">
+                      Mã Thẻ (12 ký tự chữ &amp; số)
+                    </label>
+                    <span className={`font-mono text-[11px] font-bold ${cardErrorCode.length === 12 ? 'text-emerald-300' : 'text-slate-400'}`}>
+                      {cardErrorCode.length}/12
+                    </span>
+                  </div>
+                  <div className="relative">
+                    <input
+                      id="support-card-code"
+                      type={showCardErrorCode ? 'text' : 'password'}
+                      maxLength={12}
+                      value={cardErrorCode}
+                      onChange={(e) =>
+                        setCardErrorCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12))
+                      }
+                      placeholder="VD: X9K2M4P7Q1R8"
+                      className="w-full rounded-xl border border-slate-700 bg-[#0d1e36] py-2.5 pl-3.5 pr-10 font-mono text-sm uppercase tracking-wider text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCardErrorCode((prev) => !prev)}
+                      aria-label={showCardErrorCode ? 'Ẩn mã thẻ' : 'Hiện mã thẻ'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      {showCardErrorCode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="support-card-order" className="block text-xs font-semibold text-slate-200">
+                  Mã đơn mua thẻ (tùy chọn — VD: BUS-123456)
+                </label>
+                <input
+                  id="support-card-order"
+                  type="text"
+                  maxLength={16}
+                  value={cardErrorOrderCode}
+                  onChange={(e) => setCardErrorOrderCode(e.target.value.toUpperCase().replace(/\s+/g, ''))}
+                  placeholder="BUS-XXXXXX (nếu có)"
+                  className="w-full rounded-xl border border-slate-700 bg-[#0d1e36] px-3.5 py-2.5 font-mono text-sm uppercase text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                />
+              </div>
+
+              <p className="text-[11px] text-cyan-200/90">
+                * Sau khi nhập mô tả chi tiết và bấm <strong>Xác Nhận</strong>, hệ thống sẽ chuyển sang trang <strong>AI Kiểm Tra Thẻ</strong> để đối chiếu trực tiếp trạng thái thẻ lỗi hoặc đã nạp và hỗ trợ gửi phiếu cho Admin.
+              </p>
             </div>
           )}
 

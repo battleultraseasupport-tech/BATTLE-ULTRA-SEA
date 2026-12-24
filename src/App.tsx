@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Bell,
   Bot,
+  CreditCard,
   Gift,
   LifeBuoy,
   Loader2,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { AnnouncementView } from './components/AnnouncementView.tsx';
 import { AuthView } from './components/AuthView.tsx';
+import { BattleUltraSeaCardsView } from './components/BattleUltraSeaCardsView.tsx';
 import { CodesView } from './components/CodesView.tsx';
 import { DiscordButton } from './components/DiscordButton.tsx';
 import { DonateView } from './components/DonateView.tsx';
@@ -29,6 +31,7 @@ import { LINH_THACH_ICON_URL } from './lib/linhThach.ts';
 import type {
   AppPage,
   AuthUser,
+  CardSupportDraft,
   GiftCodeRow,
   MaintenanceConfig,
   PortalState,
@@ -128,6 +131,7 @@ function readPageFromHash(): AppPage {
   if (window.location.hash === '#/profile') return 'profile';
   if (window.location.hash === '#/support') return 'support';
   if (window.location.hash === '#/donate') return 'donate';
+  if (window.location.hash === '#/cards') return 'cards';
   if (window.location.hash === '#/reviews') return 'reviews';
   if (window.location.hash === '#/codes') return 'codes';
   if (window.location.hash === '#/community') return 'community';
@@ -152,6 +156,9 @@ export default function App() {
   );
   const [addAccountMode, setAddAccountMode] = useState<'login' | 'register' | null>(null);
   const [pendingAuthReturnPage, setPendingAuthReturnPage] = useState<AppPage | null>(null);
+  const [pendingCardSupportDraft, setPendingCardSupportDraft] = useState<CardSupportDraft | null>(
+    null
+  );
 
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
   const [notifyBusy, setNotifyBusy] = useState(false);
@@ -692,6 +699,8 @@ export default function App() {
       window.location.hash = '#/support';
     } else if (target === 'donate') {
       window.location.hash = '#/donate';
+    } else if (target === 'cards') {
+      window.location.hash = '#/cards';
     } else if (target === 'reviews') {
       window.location.hash = '#/reviews';
     } else if (target === 'codes') {
@@ -766,6 +775,8 @@ export default function App() {
           ? 'support'
           : page === 'donate'
           ? 'donate'
+          : page === 'cards'
+          ? 'cards'
           : page === 'reviews'
           ? 'reviews'
           : page === 'codes'
@@ -1161,15 +1172,17 @@ export default function App() {
   }
 
   // Require login / registration gate when unauthenticated or adding another account
-  // (Allows opening Support, Donate, and Reviews outside the login screen)
+  // (Allows opening Support, Donate, Cards, and Reviews outside the login screen)
   if (!currentUser || addAccountMode !== null) {
     const isGuestSupportPage = !currentUser && page === 'support';
     const isGuestDonatePage = !currentUser && page === 'donate';
+    const isGuestCardsPage = !currentUser && page === 'cards';
     const isGuestReviewsPage = !currentUser && page === 'reviews';
     const fallbackSupportConfig = portalState?.support ?? {
       categories: [
         'Tố cáo tài khoản hack',
         'Báo lỗi trong game',
+        'Lỗi nạp thẻ',
         'Khiếu nại',
         'Mất đồ',
         'Không thể đăng nhập',
@@ -1183,7 +1196,7 @@ export default function App() {
         <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0b1020]/85 backdrop-blur-md">
           <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-3 py-2.5 sm:px-6 sm:py-3.5 lg:px-8">
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              {isGuestSupportPage || isGuestDonatePage || isGuestReviewsPage ? (
+              {isGuestSupportPage || isGuestDonatePage || isGuestCardsPage || isGuestReviewsPage ? (
                 <button
                   type="button"
                   onClick={() => navigateTo('announcement')}
@@ -1225,6 +1238,17 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setAddAccountMode(null);
+                      navigateTo('cards');
+                    }}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-cyan-400/70 bg-cyan-500/15 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <CreditCard className="h-4 w-4 shrink-0" />
+                    <span>Thẻ Game</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddAccountMode(null);
                       navigateTo('reviews');
                     }}
                     className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-400/70 bg-emerald-500/15 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm font-bold text-emerald-200 transition-colors hover:bg-emerald-500/25 whitespace-nowrap shrink-0 cursor-pointer"
@@ -1242,6 +1266,8 @@ export default function App() {
                   ? 'Hỗ Trợ Roblox'
                   : isGuestDonatePage
                   ? 'Cổng Nạp Linh Thạch'
+                  : isGuestCardsPage
+                  ? 'Thẻ Battle Ultra Sea'
                   : isGuestReviewsPage
                   ? 'Đánh Giá Website'
                   : 'Đăng Nhập Tài Khoản'}
@@ -1274,11 +1300,35 @@ export default function App() {
               onSubmitSupport={handleSubmitSupport}
               onRefreshState={() => fetchState(null)}
               onReturnToAnnouncement={() => navigateTo('announcement')}
+              initialCardSupportDraft={pendingCardSupportDraft}
+              onClearCardSupportDraft={() => setPendingCardSupportDraft(null)}
             />
           ) : isGuestDonatePage ? (
             <DonateView
               currentUser={null}
               initialQrMaintenance={portalState?.qrMaintenance}
+              onOpenCardStore={() => navigateTo('cards')}
+              onOpenCardSupport={(draft) => {
+                setPendingCardSupportDraft(draft);
+                navigateTo('support');
+              }}
+              onBack={() => navigateTo('announcement')}
+            />
+          ) : isGuestCardsPage ? (
+            <BattleUltraSeaCardsView
+              currentUser={null}
+              authToken=""
+              isAdmin={false}
+              onRequireAuth={() => {
+                setPendingAuthReturnPage('cards');
+                setAddAccountMode(null);
+                navigateTo('auth');
+              }}
+              onOpenDonate={() => navigateTo('donate')}
+              onOpenCardSupport={(draft) => {
+                setPendingCardSupportDraft(draft);
+                navigateTo('support');
+              }}
               onBack={() => navigateTo('announcement')}
             />
           ) : isGuestReviewsPage ? (
@@ -1340,6 +1390,8 @@ export default function App() {
                 ? 'Support'
                 : page === 'donate'
                 ? 'Cổng Nạp Linh Thạch'
+                : page === 'cards'
+                ? 'Thẻ Game'
                 : page === 'reviews'
                 ? 'Đánh Giá'
                 : page === 'codes'
@@ -1379,6 +1431,16 @@ export default function App() {
                   className="h-4 w-4 shrink-0 object-contain drop-shadow-[0_0_6px_rgba(245,158,11,0.55)]"
                 />
                 <span>Cổng Nạp Linh Thạch</span>
+              </button>
+            )}
+            {page !== 'cards' && (
+              <button
+                type="button"
+                onClick={() => navigateTo('cards')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-400/70 bg-cyan-500/15 px-2.5 lg:px-3.5 py-2 text-xs lg:text-sm font-bold text-cyan-200 transition-colors hover:bg-cyan-500/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+              >
+                <CreditCard className="h-4 w-4 shrink-0" />
+                <span>Thẻ Game</span>
               </button>
             )}
             {page !== 'support' && (
@@ -1446,6 +1508,10 @@ export default function App() {
             ) : page === 'donate' ? (
               <span className="text-white underline underline-offset-8 decoration-pink-400 whitespace-nowrap shrink-0">
                 Cổng Nạp Linh Thạch
+              </span>
+            ) : page === 'cards' ? (
+              <span className="text-white underline underline-offset-8 decoration-cyan-400 whitespace-nowrap shrink-0">
+                Thẻ Battle Ultra Sea
               </span>
             ) : page === 'reviews' ? (
               <span className="text-white underline underline-offset-8 decoration-emerald-400 whitespace-nowrap shrink-0">
@@ -1552,12 +1618,15 @@ export default function App() {
             onSubmitSupport={handleSubmitSupport}
             onRefreshState={() => fetchState()}
             onReturnToAnnouncement={() => navigateTo('announcement')}
+            initialCardSupportDraft={pendingCardSupportDraft}
+            onClearCardSupportDraft={() => setPendingCardSupportDraft(null)}
           />
         ) : page === 'donate' ? (
           <DonateView
             currentUser={currentUser}
             authToken={authToken || ''}
             isAdmin={isAdmin}
+            isOwner={isOwner}
             initialQrMaintenance={portalState?.qrMaintenance}
             onQrMaintenanceUpdated={(nextQr) => {
               setPortalState((prev) => {
@@ -1569,6 +1638,27 @@ export default function App() {
             }}
             onRecoverToken={recoverAuthToken}
             onProfileUpdated={handleProfileUpdated}
+            onOpenCardStore={() => navigateTo('cards')}
+            onOpenCardSupport={(draft) => {
+              setPendingCardSupportDraft(draft);
+              navigateTo('support');
+            }}
+            onBack={() => navigateTo('announcement')}
+          />
+        ) : page === 'cards' ? (
+          <BattleUltraSeaCardsView
+            currentUser={currentUser}
+            authToken={authToken || ''}
+            isAdmin={isAdmin}
+            isOwner={isOwner}
+            userProfile={userProfile}
+            onRecoverToken={recoverAuthToken}
+            onProfileUpdated={handleProfileUpdated}
+            onOpenDonate={() => navigateTo('donate')}
+            onOpenCardSupport={(draft) => {
+              setPendingCardSupportDraft(draft);
+              navigateTo('support');
+            }}
             onBack={() => navigateTo('announcement')}
           />
         ) : page === 'reviews' ? (
@@ -1666,6 +1756,17 @@ export default function App() {
               className="h-5 w-5 shrink-0 object-contain drop-shadow-[0_0_6px_rgba(245,158,11,0.55)]"
             />
             <span className="whitespace-nowrap">Cổng Nạp Linh Thạch</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateTo('cards')}
+            className={`flex-1 min-w-[58px] px-1 flex flex-col items-center justify-center gap-0.5 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer ${
+              page === 'cards' ? 'text-cyan-300' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <CreditCard className="h-5 w-5 shrink-0" />
+            <span className="whitespace-nowrap">Thẻ Game</span>
           </button>
 
           <button
