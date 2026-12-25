@@ -4771,13 +4771,202 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     creditedAt: string | null;
   }
 
-  function buildVietQrImageUrl(amount: number, addInfo: string): string {
-    return `https://img.vietqr.io/image/mbbank-0374396155-compact2.png?amount=${amount}&addInfo=${encodeURIComponent(
-      addInfo
-    )}&accountName=ZaloPay`;
+  const VIETNAM_BANK_BIN_MAP: Record<string, { bin: string; label: string }> = {
+    '970422': { bin: '970422', label: 'MBBank' },
+    mb: { bin: '970422', label: 'MBBank' },
+    mbbank: { bin: '970422', label: 'MBBank' },
+    '970436': { bin: '970436', label: 'Vietcombank' },
+    vcb: { bin: '970436', label: 'Vietcombank' },
+    vietcombank: { bin: '970436', label: 'Vietcombank' },
+    '970407': { bin: '970407', label: 'Techcombank' },
+    tcb: { bin: '970407', label: 'Techcombank' },
+    techcombank: { bin: '970407', label: 'Techcombank' },
+    '970416': { bin: '970416', label: 'ACB' },
+    acb: { bin: '970416', label: 'ACB' },
+    '970418': { bin: '970418', label: 'BIDV' },
+    bidv: { bin: '970418', label: 'BIDV' },
+    '970415': { bin: '970415', label: 'VietinBank' },
+    icb: { bin: '970415', label: 'VietinBank' },
+    ctg: { bin: '970415', label: 'VietinBank' },
+    vietinbank: { bin: '970415', label: 'VietinBank' },
+    '970423': { bin: '970423', label: 'TPBank' },
+    tpb: { bin: '970423', label: 'TPBank' },
+    tpbank: { bin: '970423', label: 'TPBank' },
+    '970432': { bin: '970432', label: 'VPBank' },
+    vpb: { bin: '970432', label: 'VPBank' },
+    vpbank: { bin: '970432', label: 'VPBank' },
+    '970405': { bin: '970405', label: 'Agribank' },
+    vba: { bin: '970405', label: 'Agribank' },
+    agribank: { bin: '970405', label: 'Agribank' },
+    '970403': { bin: '970403', label: 'Sacombank' },
+    stb: { bin: '970403', label: 'Sacombank' },
+    sacombank: { bin: '970403', label: 'Sacombank' },
+    '970454': { bin: '970454', label: 'BVBank (Bản Việt)' },
+    vccb: { bin: '970454', label: 'BVBank (Bản Việt)' },
+    bvbank: { bin: '970454', label: 'BVBank (Bản Việt)' },
+    vietcapitalbank: { bin: '970454', label: 'BVBank (Bản Việt)' },
+    '971101': { bin: '971101', label: 'ZaloPay' },
+    zalopay: { bin: '971101', label: 'ZaloPay' },
+    zalo: { bin: '971101', label: 'ZaloPay' },
+    '971025': { bin: '971025', label: 'MoMo' },
+    momo: { bin: '971025', label: 'MoMo' },
+    '546034': { bin: '546034', label: 'CAKE by VPBank' },
+    cake: { bin: '546034', label: 'CAKE by VPBank' },
+    '963388': { bin: '963388', label: 'Timo' },
+    timo: { bin: '963388', label: 'Timo' },
+    '970448': { bin: '970448', label: 'OCB' },
+    ocb: { bin: '970448', label: 'OCB' },
+    '970441': { bin: '970441', label: 'VIB' },
+    vib: { bin: '970441', label: 'VIB' },
+    '970426': { bin: '970426', label: 'MSB' },
+    msb: { bin: '970426', label: 'MSB' },
+    '970443': { bin: '970443', label: 'SHB' },
+    shb: { bin: '970443', label: 'SHB' },
+    '970437': { bin: '970437', label: 'HDBank' },
+    hdb: { bin: '970437', label: 'HDBank' },
+    hdbank: { bin: '970437', label: 'HDBank' },
+    '970440': { bin: '970440', label: 'SeABank' },
+    seab: { bin: '970440', label: 'SeABank' },
+    seabank: { bin: '970440', label: 'SeABank' },
+    '970449': { bin: '970449', label: 'LPBank' },
+    lpb: { bin: '970449', label: 'LPBank' },
+    lpbank: { bin: '970449', label: 'LPBank' },
+    '970431': { bin: '970431', label: 'Eximbank' },
+    eib: { bin: '970431', label: 'Eximbank' },
+    eximbank: { bin: '970431', label: 'Eximbank' },
+    '970428': { bin: '970428', label: 'Nam A Bank' },
+    nab: { bin: '970428', label: 'Nam A Bank' },
+    namabank: { bin: '970428', label: 'Nam A Bank' },
+  };
+
+  function stripVietnameseDiacritics(input: string): string {
+    return input
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'D');
   }
 
-  app.post('/api/donate/qr-order', (req, res) => {
+  function getBankQrConfig() {
+    const rawBank = (process.env.BANK_CODE || process.env.VIETQR_BANK_ID || '').trim();
+    const rawAccountNo = (process.env.BANK_ACCOUNT_NO || process.env.VIETQR_ACCOUNT_NO || '').trim();
+    const rawAccountName = (process.env.BANK_ACCOUNT_NAME || process.env.VIETQR_ACCOUNT_NAME || '').trim();
+    const rawDisplayName = (process.env.BANK_DISPLAY_NAME || '').trim();
+
+    const configured = Boolean(rawBank && rawAccountNo);
+    const normalizedBankKey = rawBank.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const mapped = VIETNAM_BANK_BIN_MAP[normalizedBankKey];
+
+    const bankBin = mapped?.bin || (normalizedBankKey ? rawBank.replace(/[^A-Za-z0-9]/g, '') : '970422');
+    const bankLabel = rawDisplayName || mapped?.label || (rawBank ? rawBank : 'MBBank');
+    const accountNo = (rawAccountNo || 'VQRQAOSEW9987').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    const accountName = rawAccountName
+      ? stripVietnameseDiacritics(rawAccountName).toUpperCase().replace(/[^A-Z0-9\s]/g, '').trim()
+      : 'TRAN THAI TOAN';
+
+    return {
+      bankCode: bankBin,
+      bankBin,
+      bankLabel,
+      accountNo,
+      accountName,
+      configured,
+    };
+  }
+
+  function emvTlv(id: string, value: string): string {
+    return `${id}${String(value.length).padStart(2, '0')}${value}`;
+  }
+
+  function crc16CcittFalse(input: string): string {
+    let crc = 0xffff;
+    for (let i = 0; i < input.length; i++) {
+      crc ^= input.charCodeAt(i) << 8;
+      for (let j = 0; j < 8; j++) {
+        crc = (crc & 0x8000) !== 0 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+      }
+    }
+    return crc.toString(16).toUpperCase().padStart(4, '0');
+  }
+
+  function buildVietQrPayload(amount: number, addInfo: string): string {
+    const cfg = getBankQrConfig();
+    const cleanAmount = Math.max(0, Math.floor(Number(amount) || 0));
+    const cleanInfo = stripVietnameseDiacritics(String(addInfo || ''))
+      .replace(/[^A-Za-z0-9\s-]/g, '')
+      .trim()
+      .slice(0, 25);
+
+    const beneficiary = emvTlv('00', cfg.bankBin) + emvTlv('01', cfg.accountNo);
+    const merchantInfo = emvTlv('00', 'A000000727') + emvTlv('01', beneficiary) + emvTlv('02', 'QRIBFTTA');
+
+    let payload = '';
+    payload += emvTlv('00', '01');
+    payload += emvTlv('01', cleanAmount > 0 || cleanInfo ? '12' : '11');
+    payload += emvTlv('38', merchantInfo);
+    payload += emvTlv('53', '704');
+    if (cleanAmount > 0) {
+      payload += emvTlv('54', String(cleanAmount));
+    }
+    payload += emvTlv('58', 'VN');
+    if (cleanInfo) {
+      payload += emvTlv('62', emvTlv('08', cleanInfo));
+    }
+    payload += '6304';
+    return payload + crc16CcittFalse(payload);
+  }
+
+  function buildVietQrImageUrl(amount: number, addInfo: string): string {
+    const cfg = getBankQrConfig();
+    return `https://img.vietqr.io/image/${encodeURIComponent(cfg.bankBin)}-${encodeURIComponent(
+      cfg.accountNo
+    )}-compact2.png?amount=${Math.max(0, Math.floor(amount))}&addInfo=${encodeURIComponent(
+      addInfo
+    )}&accountName=${encodeURIComponent(cfg.accountName)}`;
+  }
+
+  async function buildVietQrDataUrl(amount: number, addInfo: string): Promise<string> {
+    try {
+      const payload = buildVietQrPayload(amount, addInfo);
+      return await QRCode.toDataURL(payload, {
+        errorCorrectionLevel: 'M',
+        margin: 2,
+        width: 420,
+        color: { dark: '#000000', light: '#FFFFFF' },
+      });
+    } catch {
+      return buildVietQrImageUrl(amount, addInfo);
+    }
+  }
+
+  app.get('/api/bank/info', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    return res.json({
+      ok: true,
+      bankInfo: getBankQrConfig(),
+    });
+  });
+
+  app.get('/api/bank/qr.png', async (req, res) => {
+    const amount = Math.max(0, Math.min(100_000_000, Math.floor(Number(req.query.amount) || 0)));
+    const addInfo = String(req.query.addInfo || '').trim().slice(0, 25);
+    try {
+      const payload = buildVietQrPayload(amount, addInfo);
+      const buf = await QRCode.toBuffer(payload, {
+        errorCorrectionLevel: 'M',
+        margin: 2,
+        width: 420,
+        color: { dark: '#000000', light: '#FFFFFF' },
+      });
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      return res.send(buf);
+    } catch {
+      return res.status(500).json({ error: 'Không thể tạo mã QR.' });
+    }
+  });
+
+  app.post('/api/donate/qr-order', async (req, res) => {
     const auth = getAuthUser(req);
     if (!auth) {
       return res.status(401).json({ error: 'Vui lòng đăng nhập tài khoản để tạo đơn nạp QR tự động.' });
@@ -4842,8 +5031,13 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     }
     writeJson('donate-orders.json', orders);
 
+    const qrDataUrl = await buildVietQrDataUrl(amount, orderCode);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-    return res.json({ ok: true, order });
+    return res.json({
+      ok: true,
+      order: { ...order, qrUrl: qrDataUrl },
+      bankInfo: getBankQrConfig(),
+    });
   });
 
   app.get('/api/donate/qr-orders/my', async (req, res) => {
@@ -4859,7 +5053,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       await syncCustomBankHistoryApi(false).catch(() => null);
     }
     const orders = readJson<DonateQrOrderRecord[]>('donate-orders.json', []);
-    const myOrders = orders
+    const filteredOrders = orders
       .filter(
         (o) =>
           String(o.userIdentifier || '').trim().toLowerCase() ===
@@ -4867,10 +5061,18 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
           o.userAuthType === auth.user.authType
       )
       .slice(0, 20);
+    const myOrders = await Promise.all(
+      filteredOrders.map(async (o) =>
+        o.status === 'pending_payment'
+          ? { ...o, qrUrl: await buildVietQrDataUrl(o.amount, o.orderCode) }
+          : o
+      )
+    );
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     return res.json({
       ok: true,
       orders: myOrders,
+      bankInfo: getBankQrConfig(),
       profile: getOrBuildProfile(auth.user),
     });
   });
@@ -4902,11 +5104,16 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     }
 
     const updatedOrders = readJson<DonateQrOrderRecord[]>('donate-orders.json', []);
-    const latest = updatedOrders.find((o) => o.id === orderId) || existing;
+    const rawLatest = updatedOrders.find((o) => o.id === orderId) || existing;
+    const latest =
+      rawLatest.status === 'pending_payment'
+        ? { ...rawLatest, qrUrl: await buildVietQrDataUrl(rawLatest.amount, rawLatest.orderCode) }
+        : rawLatest;
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     return res.json({
       ok: true,
       order: latest,
+      bankInfo: getBankQrConfig(),
       credited: latest.status === 'credited',
       profile: getOrBuildProfile(auth.user),
     });
@@ -5920,13 +6127,15 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     battleCards.unshift(pendingOrder);
     writeJson('battle-cards.json', battleCards);
 
-    const qrUrl = `https://img.vietqr.io/image/mbbank-0374396155-compact2.png?amount=${cleanAmount}&addInfo=${encodeURIComponent(orderCode)}&accountName=ZaloPay`;
+    const bankInfo = getBankQrConfig();
+    const qrUrl = await buildVietQrDataUrl(cleanAmount, orderCode);
     return res.json({
       ok: true,
       pending: true,
       order: pendingOrder,
       qrUrl,
-      message: `Đã tạo đơn mua thẻ Battle Ultra Sea ${cleanAmount.toLocaleString('vi-VN')} VNĐ (Mã đơn: ${orderCode}). Sau khi chuyển khoản tiền thật và Chủ sở hữu (Owner) xác nhận thanh toán, hệ thống sẽ gửi ảnh thẻ (gồm Số Seri, Mã Thẻ & mã QR) về Gmail ${cleanEmail}.`,
+      bankInfo,
+      message: `Đã tạo đơn mua thẻ Battle Ultra Sea ${cleanAmount.toLocaleString('vi-VN')} VNĐ (Mã đơn: ${orderCode}). Sau khi chuyển khoản tiền thật và xác nhận thanh toán, hệ thống sẽ gửi ảnh thẻ (gồm Số Seri, Mã Thẻ & mã QR) về Gmail ${cleanEmail}.`,
     });
   });
 

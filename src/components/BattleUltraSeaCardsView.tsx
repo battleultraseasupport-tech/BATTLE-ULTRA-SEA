@@ -193,6 +193,39 @@ export function BattleUltraSeaCardsView({
   } | null>(null);
   const [qrImgError, setQrImgError] = useState(false);
   const [checkingPendingQr, setCheckingPendingQr] = useState(false);
+  const [bankInfo, setBankInfo] = useState<{
+    bankCode: string;
+    bankBin: string;
+    bankLabel: string;
+    accountNo: string;
+    accountName: string;
+    configured: boolean;
+  }>({
+    bankCode: '970422',
+    bankBin: '970422',
+    bankLabel: 'MBBank',
+    accountNo: 'VQRQAOSEW9987',
+    accountName: 'TRAN THAI TOAN',
+    configured: true,
+  });
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await apiFetch('/api/bank/info');
+        const data = await readJsonSafe<{ ok?: boolean; bankInfo?: typeof bankInfo }>(res);
+        if (active && res.ok && data.ok && data.bankInfo) {
+          setBankInfo(data.bankInfo);
+        }
+      } catch {
+        // Keep defaults
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Redeem state
   const [redeemAmount, setRedeemAmount] = useState<number>(50000);
@@ -535,6 +568,7 @@ export function BattleUltraSeaCardsView({
         card?: BattleUltraSeaCardRecord;
         order?: BattleUltraSeaCardRecord;
         qrUrl?: string;
+        bankInfo?: typeof bankInfo;
         profile?: UserProfile;
         message?: string;
         error?: string;
@@ -545,7 +579,11 @@ export function BattleUltraSeaCardsView({
         return;
       }
 
+      if (data.bankInfo) {
+        setBankInfo(data.bankInfo);
+      }
       if (data.pending && data.order && data.qrUrl) {
+        setQrImgError(false);
         setPendingQrOrder({ order: data.order, qrUrl: data.qrUrl });
         setBuyNotice({
           ok: true,
@@ -1013,10 +1051,10 @@ export function BattleUltraSeaCardsView({
                   <QrCode className="h-5 w-5 text-pink-300 shrink-0 mt-0.5" />
                   <div className="space-y-0.5">
                     <div className="text-xs sm:text-sm font-bold">
-                      Chuyển Khoản / VietQR ZaloPay ({formatVnd(buyAmount)})
+                      Chuyển Khoản / VietQR {bankInfo.bankLabel} ({formatVnd(buyAmount)})
                     </div>
                     <div className="text-[11px] text-slate-300">
-                      Thanh toán bằng tiền thật đúng số tiền <strong>{formatVnd(buyAmount)}</strong>. Sau khi Owner/Admin xác nhận đã nhận tiền, ảnh thẻ Battle Ultra Sea (Số Seri, Mã Thẻ &amp; mã QR) sẽ được gửi về Gmail ở trên.
+                      Thanh toán bằng tiền thật đúng số tiền <strong>{formatVnd(buyAmount)}</strong>. Sau khi hệ thống ngân hàng xác nhận đã nhận tiền, ảnh thẻ Battle Ultra Sea (Số Seri, Mã Thẻ &amp; mã QR) sẽ được gửi về Gmail ở trên.
                     </div>
                   </div>
                 </div>
@@ -1127,11 +1165,20 @@ export function BattleUltraSeaCardsView({
                       className="h-auto w-full object-contain rounded-xl"
                     />
                   ) : (
-                    <div className="p-6 text-slate-800">
-                      <QrCode className="mx-auto h-14 w-14 text-pink-500 mb-2" />
-                      <div className="text-xs font-bold">ZaloPay SĐT: 0374396155</div>
-                    </div>
+                    <img
+                      src="/assets/aistudio/giaodich_857c3049.png"
+                      alt="VietQR MBBank thanh toán thẻ Battle Ultra Sea"
+                      className="h-auto w-full object-contain rounded-xl"
+                    />
                   )}
+                </div>
+
+                <div className="text-xs font-bold text-slate-300">
+                  {bankInfo.bankLabel} · STK:{' '}
+                  <span className="font-mono text-amber-300">{bankInfo.accountNo}</span>
+                  {bankInfo.accountName ? (
+                    <span className="text-slate-400"> · {bankInfo.accountName}</span>
+                  ) : null}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-center gap-2.5">
@@ -1151,7 +1198,7 @@ export function BattleUltraSeaCardsView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void copyText('qr-phone', '0374396155')}
+                    onClick={() => void copyText('qr-phone', bankInfo.accountNo)}
                     className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-400/60 bg-amber-500/15 px-3.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25 cursor-pointer"
                   >
                     {copiedKey === 'qr-phone' ? (
@@ -1159,7 +1206,7 @@ export function BattleUltraSeaCardsView({
                     ) : (
                       <Copy className="h-3.5 w-3.5" />
                     )}
-                    <span>{copiedKey === 'qr-phone' ? 'Đã chép SĐT' : 'SĐT: 0374396155'}</span>
+                    <span>{copiedKey === 'qr-phone' ? 'Đã chép STK' : `STK: ${bankInfo.accountNo}`}</span>
                   </button>
                   <button
                     type="button"

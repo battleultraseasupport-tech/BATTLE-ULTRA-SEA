@@ -64,6 +64,39 @@ export function DonateView({
   const [qrOrderCreating, setQrOrderCreating] = useState(false);
   const [qrOrderChecking, setQrOrderChecking] = useState(false);
   const [qrOrderNotice, setQrOrderNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [bankInfo, setBankInfo] = useState<{
+    bankCode: string;
+    bankBin: string;
+    bankLabel: string;
+    accountNo: string;
+    accountName: string;
+    configured: boolean;
+  }>({
+    bankCode: '970422',
+    bankBin: '970422',
+    bankLabel: 'MBBank',
+    accountNo: 'VQRQAOSEW9987',
+    accountName: 'TRAN THAI TOAN',
+    configured: true,
+  });
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await apiFetch('/api/bank/info');
+        const data = await readJsonSafe<{ ok?: boolean; bankInfo?: typeof bankInfo }>(res);
+        if (active && res.ok && data.ok && data.bankInfo) {
+          setBankInfo(data.bankInfo);
+        }
+      } catch {
+        // Keep defaults
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Exclusive Battle Ultra Sea card recharge states
   const [cardAmount, setCardAmount] = useState('50000');
@@ -240,7 +273,7 @@ export function DonateView({
 
   const handleCopyPhone = async () => {
     try {
-      await navigator.clipboard.writeText('0374396155');
+      await navigator.clipboard.writeText(bankInfo.accountNo);
       setCopiedPhone(true);
       setTimeout(() => setCopiedPhone(false), 2500);
     } catch {
@@ -257,7 +290,11 @@ export function DonateView({
   // VietQR dynamic QR code URL embedding real money amount & addInfo
   const dynamicVietQrUrl =
     qrOrder?.qrUrl ||
-    `https://img.vietqr.io/image/mbbank-0374396155-compact2.png?amount=${parsedAmount}&addInfo=${encodeURIComponent(transferContent)}&accountName=ZaloPay`;
+    `https://img.vietqr.io/image/${encodeURIComponent(bankInfo.bankBin)}-${encodeURIComponent(
+      bankInfo.accountNo
+    )}-compact2.png?amount=${parsedAmount}&addInfo=${encodeURIComponent(
+      transferContent
+    )}&accountName=${encodeURIComponent(bankInfo.accountName)}`;
 
   const handleCopyCode = async () => {
     try {
@@ -300,11 +337,12 @@ export function DonateView({
         const recovered = await onRecoverToken();
         if (recovered) res = await sendReq(recovered);
       }
-      const data = await readJsonSafe<{ ok?: boolean; order?: any; error?: string }>(res);
+      const data = await readJsonSafe<{ ok?: boolean; order?: any; bankInfo?: typeof bankInfo; error?: string }>(res);
       if (!res.ok || !data.ok || !data.order) {
         setQrOrderNotice({ ok: false, text: data.error || 'Không thể tạo đơn nạp QR.' });
         return;
       }
+      if (data.bankInfo) setBankInfo(data.bankInfo);
       setQrOrder(data.order);
       setQrOrderNotice({
         ok: true,
@@ -379,8 +417,9 @@ export function DonateView({
           const recovered = await onRecoverToken();
           if (recovered) res = await sendReq(recovered);
         }
-        const data = await readJsonSafe<{ ok?: boolean; orders?: any[] }>(res);
+        const data = await readJsonSafe<{ ok?: boolean; orders?: any[]; bankInfo?: typeof bankInfo }>(res);
         if (!active || !res.ok || !Array.isArray(data.orders)) return;
+        if (data.bankInfo) setBankInfo(data.bankInfo);
         const pending = data.orders.find((o) => o?.status === 'pending_payment');
         if (pending) {
           setQrOrder(pending);
@@ -604,7 +643,7 @@ export function DonateView({
             }`}
           >
             <QrCode className="h-4 w-4 shrink-0" />
-            <span>Chuyển Khoản / QR Zalo Pay</span>
+            <span>Chuyển Khoản / VietQR {bankInfo.bankLabel}</span>
           </button>
         </div>
 
@@ -1145,10 +1184,11 @@ export function DonateView({
                       className="h-auto w-full object-contain rounded-xl"
                     />
                   ) : (
-                    <div className="flex flex-col items-center justify-center p-6 text-slate-800">
-                      <QrCode className="h-16 w-16 text-pink-500 mb-2" />
-                      <span className="text-xs font-bold">Mã QR Zalo Pay / SĐT: 0374396155</span>
-                    </div>
+                    <img
+                      src="/assets/aistudio/giaodich_857c3049.png"
+                      alt="Mã QR VietQR MBBank"
+                      className="h-auto w-full object-contain rounded-xl"
+                    />
                   )}
                 </div>
 
@@ -1159,7 +1199,11 @@ export function DonateView({
                 </div>
 
                 <div className="text-xs font-bold text-slate-300">
-                  Ngân hàng / Zalo Pay SĐT: <span className="text-amber-300 font-mono">0374396155</span>
+                  {bankInfo.bankLabel} · STK:{' '}
+                  <span className="text-amber-300 font-mono">{bankInfo.accountNo}</span>
+                  {bankInfo.accountName ? (
+                    <span className="text-slate-400"> · {bankInfo.accountName}</span>
+                  ) : null}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-center gap-2.5">
@@ -1171,12 +1215,12 @@ export function DonateView({
                     {copiedPhone ? (
                       <>
                         <Check className="h-3.5 w-3.5 text-emerald-400" />
-                        <span>Đã chép SĐT</span>
+                        <span>Đã chép STK</span>
                       </>
                     ) : (
                       <>
                         <Copy className="h-3.5 w-3.5" />
-                        <span>SĐT: 0374396155</span>
+                        <span>STK: {bankInfo.accountNo}</span>
                       </>
                     )}
                   </button>
@@ -1252,7 +1296,7 @@ export function DonateView({
                 </div>
 
                 <p className="text-[11px] text-slate-400 leading-relaxed">
-                  * Khi bạn quét mã QR trên bằng Zalo Pay hoặc ứng dụng ngân hàng, số tiền <strong className="text-emerald-300">{parsedAmount.toLocaleString('vi-VN')} VNĐ</strong> và nội dung <strong className="text-slate-200 font-mono">{transferContent}</strong> sẽ được điền sẵn để tự động cộng Linh Thạch.
+                  * Khi bạn quét mã QR trên bằng ứng dụng ngân hàng hoặc ví điện tử, số tiền <strong className="text-emerald-300">{parsedAmount.toLocaleString('vi-VN')} VNĐ</strong> và nội dung <strong className="text-slate-200 font-mono">{transferContent}</strong> sẽ được điền sẵn để tự động cộng Linh Thạch.
                 </p>
               </div>
             )}
