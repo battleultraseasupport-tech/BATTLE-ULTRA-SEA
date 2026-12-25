@@ -4,10 +4,15 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.ts": {
-      "includeFiles": "{data/**,public/assets/aistudio/file_00000000cea4820bac20e8512f3c088e_dd84808b.png,public/assets/aistudio/t_ch_xanh_97c044b7.png}"
+      "maxDuration": 30,
+      "includeFiles": "{data/**,public/assets/fonts/**,public/assets/aistudio/download_13ac9405.png,public/assets/aistudio/file_00000000cea4820bac20e8512f3c088e_dd84808b.png,public/assets/aistudio/t_ch_xanh_97c044b7.png,public/assets/aistudio/BATTLE_ULTRA_SEA_dd84808b.png}"
     }
   },
   "rewrites": [
+    {
+      "source": "/api",
+      "destination": "/api/index"
+    },
     {
       "source": "/api/(.*)",
       "destination": "/api/index"
@@ -17,7 +22,7 @@
       "destination": "/api/index"
     },
     {
-      "source": "/((?!api/|assets/|src/|vqr).*)",
+      "source": "/((?!api(?:/|$)|assets/|src/|vqr(?:/|$)).*)",
       "destination": "/index.html"
     }
   ]

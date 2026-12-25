@@ -1349,34 +1349,53 @@ export function createApiApp(): express.Express {
   const app = express();
   app.set('trust proxy', 1);
 
-  const allowedOrigins = new Set(
-    (process.env.ALLOWED_ORIGINS || '')
-      .split(',')
-      .map((s) => s.trim().replace(/\/+$/, ''))
-      .filter(Boolean)
-  );
-  if (allowedOrigins.size > 0) {
-    app.use((req, res, next) => {
-      const originHeader =
-        typeof req.headers.origin === 'string'
-          ? req.headers.origin.trim().replace(/\/+$/, '')
-          : '';
-      if (originHeader && allowedOrigins.has(originHeader)) {
-        res.setHeader('Access-Control-Allow-Origin', originHeader);
-        res.setHeader('Vary', 'Origin');
-        res.setHeader('Access-Control-Allow-Credentials', 'true');
-        res.setHeader(
-          'Access-Control-Allow-Headers',
-          'Content-Type, Authorization, X-Requested-With, X-Device-Id, X-Device-Fingerprint'
-        );
-        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-        if (req.method === 'OPTIONS') {
-          return res.status(204).end();
-        }
-      }
-      return next();
-    });
+  const allowedOrigins = new Set<string>([
+    'https://battle-ultra-sea.vercel.app',
+    'https://battleultrasea.vn',
+    'https://www.battleultrasea.vn',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+  ]);
+  const envAppOrigin = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (envAppOrigin && /^https?:\/\//i.test(envAppOrigin)) {
+    try {
+      allowedOrigins.add(new URL(envAppOrigin).origin);
+    } catch {
+      // Ignore invalid APP_URL
+    }
   }
+  for (const rawOrigin of (process.env.ALLOWED_ORIGINS || '').split(',')) {
+    const cleaned = rawOrigin.trim().replace(/\/+$/, '');
+    if (cleaned) {
+      allowedOrigins.add(cleaned);
+    }
+  }
+  const isAllowedOrigin = (origin: string): boolean => {
+    if (!origin) return false;
+    if (allowedOrigins.has(origin)) return true;
+    return /^https:\/\/battle-ultra-sea(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(origin);
+  };
+
+  app.use((req, res, next) => {
+    const originHeader =
+      typeof req.headers.origin === 'string'
+        ? req.headers.origin.trim().replace(/\/+$/, '')
+        : '';
+    if (originHeader && isAllowedOrigin(originHeader)) {
+      res.setHeader('Access-Control-Allow-Origin', originHeader);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-API-Key, X-Requested-With, X-Device-Id, X-Device-Fingerprint'
+      );
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      if (req.method === 'OPTIONS') {
+        return res.status(204).end();
+      }
+    }
+    return next();
+  });
 
   // Wrap async route handlers so rejected Promises are forwarded to Express error middleware
   for (const method of ['get', 'post', 'put', 'patch', 'delete'] as const) {
@@ -1776,6 +1795,511 @@ export function createApiApp(): express.Express {
     }
     return 'http://localhost:3000';
   }
+
+  // 0. Public API Index, Health & REST v1 Endpoints (https://battle-ultra-sea.vercel.app/#/)
+  const handleApiHealth = (req: express.Request, res: express.Response) => {
+    const baseUrl = resolveBaseUrlFromRequest(req);
+    const kv = getRemoteKvConfig();
+    const storageMode = kv ? 'remote_kv' : DATA_DIR ? 'local_file' : 'memory';
+    const smtpConfigured = Boolean(createSmtpTransporter());
+    const aiConfigured = Boolean(getGeminiClient());
+    const robloxApiKeyConfigured = Boolean((process.env.ROBLOX_API_KEY || '').trim());
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    return res.json({
+      ok: true,
+      service: 'BATTLE ULTRA SEA API',
+      version: '1.0.0',
+      website: 'https://battle-ultra-sea.vercel.app/#/',
+      apiBase: `${baseUrl}/api`,
+      storageMode,
+      smtpConfigured,
+      aiConfigured,
+      robloxApiKeyConfigured,
+      timestamp: new Date().toISOString(),
+      endpoints: {
+        health: 'GET /api/health',
+        portal: 'GET /api/v1/portal',
+        playerCheck: 'GET /api/v1/players/check?identifier=<gmail_or_roblox>&authType=gmail|roblox',
+        cardVerify: 'POST /api/v1/cards/verify',
+        robloxPlayer: 'GET /api/v1/roblox/player/:username',
+        robloxRedeemCard: 'POST /api/v1/roblox/redeem-card (requires X-API-Key)',
+        robloxSyncLinhThach: 'POST /api/v1/roblox/sync-linh-thach (requires X-API-Key)',
+        state: 'GET /api/state',
+        publicMembers: 'GET /api/members/public',
+        authStatus: 'GET /api/auth/status',
+        supportAi: 'POST /api/support/ai-chat',
+        cardSupportAi: 'POST /api/card-support/ai-chat',
+      },
+    });
+  };
+
+  app.get(['/api', '/api/', '/api/health', '/api/v1', '/api/v1/health'], handleApiHealth);
+
+  app.get('/api/v1/portal', async (_req, res) => {
+    await processPendingVerifications();
+    const state = readJson<any>('portal-state.json', {});
+    const users = readJson<StoredUser[]>('users.json', []);
+    const profiles = readJson<Record<string, any>>('user-profiles.json', {});
+    const verifications = readJson<Record<string, VerificationRecord>>('verifications.json', {});
+
+    const activeUsers = users.filter((u) => !u.banned);
+    let verifiedCount = 0;
+    const leaderboardTop = activeUsers
+      .map((u) => {
+        const rawKey = `${u.authType}:${u.identifier}`;
+        const pKey = resolveRecordKey(profiles, rawKey);
+        const vKey = resolveRecordKey(verifications, rawKey);
+        const profile = profiles[pKey] || {};
+        const verRec = verifications[vKey];
+        const verified = Boolean(profile.verified || verRec?.status === 'verified');
+        if (verified) verifiedCount += 1;
+        const publicId = crypto
+          .createHash('sha256')
+          .update(`pub:${rawKey.toLowerCase()}`)
+          .digest('hex')
+          .slice(0, 16);
+        const linhThachNum = Number(profile.linhThach ?? 100);
+        return {
+          publicId,
+          displayName: buildSafePublicDisplayName(profile.displayName, u.identifier, u.authType),
+          avatarUrl: typeof profile.avatarUrl === 'string' ? profile.avatarUrl : '',
+          role: u.role,
+          isOwner: isOwnerIdentifier(u.identifier),
+          verified,
+          linhThachInf: Boolean(profile.linhThachInf),
+          linhThach: Number.isFinite(linhThachNum) ? linhThachNum : 100,
+        };
+      })
+      .sort((a, b) => {
+        if (a.linhThachInf !== b.linhThachInf) return a.linhThachInf ? -1 : 1;
+        if (b.linhThach !== a.linhThach) return b.linhThach - a.linhThach;
+        return a.verified === b.verified ? 0 : a.verified ? -1 : 1;
+      })
+      .slice(0, 10);
+
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    return res.json({
+      ok: true,
+      website: 'https://battle-ultra-sea.vercel.app/#/',
+      announcement: state.announcement || null,
+      maintenance: state.maintenance || null,
+      discordUrl: typeof state.discordUrl === 'string' ? state.discordUrl : '',
+      codes: Array.isArray(state.codes) ? state.codes : [],
+      stats: {
+        activePlayers: activeUsers.length,
+        verifiedMembers: verifiedCount,
+      },
+      leaderboardTop,
+    });
+  });
+
+  app.get('/api/v1/players/check', async (req, res) => {
+    await processPendingVerifications();
+    const rawIdentifier = typeof req.query.identifier === 'string' ? req.query.identifier.trim() : '';
+    const cleanIdentifier = rawIdentifier.slice(0, 120);
+    const rawAuthType = typeof req.query.authType === 'string' ? req.query.authType.trim().toLowerCase() : '';
+    const cleanAuthType: 'gmail' | 'roblox' | '' =
+      rawAuthType === 'gmail' || rawAuthType === 'roblox' ? rawAuthType : '';
+
+    if (!cleanIdentifier) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Thiếu tham số identifier (Gmail hoặc tên tài khoản Roblox).',
+      });
+    }
+
+    const users = readJson<StoredUser[]>('users.json', []);
+    const matched = users.find((u) => {
+      if (cleanAuthType && u.authType !== cleanAuthType) return false;
+      return u.identifier.trim().toLowerCase() === cleanIdentifier.toLowerCase();
+    });
+
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    if (!matched) {
+      return res.json({
+        ok: true,
+        found: false,
+        authType: cleanAuthType || null,
+      });
+    }
+
+    const profile = getOrBuildProfile(matched);
+    const identifierMasked =
+      matched.authType === 'gmail'
+        ? (() => {
+            const [local, domain] = matched.identifier.split('@');
+            if (!domain) return '***';
+            return `${local.slice(0, 2)}***@${domain}`;
+          })()
+        : matched.identifier;
+
+    return res.json({
+      ok: true,
+      found: true,
+      authType: matched.authType,
+      identifierMasked,
+      displayName: buildSafePublicDisplayName(profile.displayName, matched.identifier, matched.authType),
+      avatarUrl: typeof profile.avatarUrl === 'string' ? profile.avatarUrl : '',
+      role: matched.role,
+      isOwner: isOwnerIdentifier(matched.identifier),
+      verified: Boolean(profile.verified),
+      verifiedAt: profile.verifiedAt || null,
+      banned: Boolean(matched.banned),
+      createdAt: matched.createdAt,
+    });
+  });
+
+  app.post('/api/v1/cards/verify', (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const serial = typeof body.serial === 'string' ? body.serial.slice(0, 64) : '';
+    const code = typeof body.code === 'string' ? body.code.slice(0, 64) : '';
+    const orderCode = typeof body.orderCode === 'string' ? body.orderCode.slice(0, 64) : '';
+    const declaredAmount =
+      body.declaredAmount !== undefined && body.declaredAmount !== null
+        ? body.declaredAmount
+        : undefined;
+
+    const inspection = inspectBattleCardForSupport(
+      { serial, code, orderCode, declaredAmount },
+      getAuthUser(req)
+    );
+
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    return res.json({
+      ok: true,
+      valid: inspection.statusCode === 'valid_unused',
+      statusCode: inspection.statusCode,
+      statusLabel: inspection.statusLabel,
+      cardType: inspection.cardType,
+      matchedBy: inspection.matchedBy,
+      orderCode: inspection.orderCode,
+      amount: inspection.actualAmount,
+      linhThachValue: inspection.linhThachValue,
+      cardStatus: inspection.cardStatus,
+      serialFormatValid: inspection.serialFormatValid,
+      codeFormatValid: inspection.codeFormatValid,
+      summary: inspection.summary,
+      recommendedAction: inspection.recommendedAction,
+    });
+  });
+
+  // 0b. Roblox Studio HttpService Integration Endpoints
+  function requireRobloxServerApiKey(req: express.Request, res: express.Response): boolean {
+    const configuredKey = (process.env.ROBLOX_API_KEY || '').trim();
+    if (!configuredKey) {
+      res.status(503).json({
+        ok: false,
+        error: 'Chưa cấu hình biến môi trường ROBLOX_API_KEY trên Vercel / máy chủ.',
+      });
+      return false;
+    }
+    const headerKey =
+      typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'].trim() : '';
+    const authHeader =
+      typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+    const bearerKey = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    const providedKey = headerKey || bearerKey;
+    if (!providedKey) {
+      res.status(401).json({
+        ok: false,
+        error: 'Thiếu header X-API-Key để xác thực máy chủ Roblox.',
+      });
+      return false;
+    }
+    const aDigest = crypto.createHash('sha256').update(providedKey, 'utf8').digest();
+    const bDigest = crypto.createHash('sha256').update(configuredKey, 'utf8').digest();
+    if (!crypto.timingSafeEqual(aDigest, bDigest)) {
+      res.status(401).json({
+        ok: false,
+        error: 'X-API-Key không chính xác.',
+      });
+      return false;
+    }
+    return true;
+  }
+
+  function findRobloxTargetUser(rawUsername: unknown): StoredUser | null {
+    const clean = String(rawUsername || '').trim().slice(0, 120);
+    if (!clean) return null;
+    const users = readJson<StoredUser[]>('users.json', []);
+    const lower = clean.toLowerCase();
+    const exactRoblox = users.find(
+      (u) => u.authType === 'roblox' && u.identifier.trim().toLowerCase() === lower
+    );
+    if (exactRoblox) return exactRoblox;
+    if (clean.includes('@')) {
+      return (
+        users.find((u) => u.authType === 'gmail' && u.identifier.trim().toLowerCase() === lower) ||
+        null
+      );
+    }
+    return null;
+  }
+
+  app.get('/api/v1/roblox/player/:username', async (req, res) => {
+    await processPendingVerifications();
+    const cleanUsername = String(req.params.username || '').trim().slice(0, 80);
+    if (!cleanUsername) {
+      return res.status(400).json({ ok: false, error: 'Thiếu username Roblox.' });
+    }
+    const matched = findRobloxTargetUser(cleanUsername);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    if (!matched) {
+      return res.json({
+        ok: true,
+        found: false,
+        username: cleanUsername,
+      });
+    }
+    const profile = getOrBuildProfile(matched);
+    const linhThachNum = Number(profile.linhThach ?? 100);
+    return res.json({
+      ok: true,
+      found: true,
+      username: matched.identifier,
+      displayName: buildSafePublicDisplayName(profile.displayName, matched.identifier, matched.authType),
+      avatarUrl: typeof profile.avatarUrl === 'string' ? profile.avatarUrl : '',
+      role: matched.role,
+      isOwner: isOwnerIdentifier(matched.identifier),
+      verified: Boolean(profile.verified),
+      verifiedAt: profile.verifiedAt || null,
+      banned: Boolean(matched.banned),
+      linhThach: Number.isFinite(linhThachNum) ? linhThachNum : 100,
+      linhThachExact: String(profile.linhThachExact || (Number.isFinite(linhThachNum) ? linhThachNum : 100)),
+      linhThachInf: Boolean(profile.linhThachInf),
+    });
+  });
+
+  app.post('/api/v1/roblox/redeem-card', (req, res) => {
+    if (!requireRobloxServerApiKey(req, res)) return;
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const username = String(body.username || body.identifier || '').trim().slice(0, 120);
+    const serialClean = String(body.serial || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 32);
+    const codeClean = String(body.code || body.pin || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 32);
+    const declaredRaw = body.declaredAmount !== undefined && body.declaredAmount !== null ? Number(body.declaredAmount) : NaN;
+
+    if (!username || !serialClean || !codeClean) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Thiếu username, serial hoặc code thẻ.',
+      });
+    }
+
+    const targetUser = findRobloxTargetUser(username);
+    if (!targetUser) {
+      return res.status(404).json({
+        ok: false,
+        error: 'Tài khoản Roblox này chưa đăng ký trên cổng web BATTLE ULTRA SEA.',
+      });
+    }
+    if (targetUser.banned) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Tài khoản người chơi này đang bị khóa trên hệ thống.',
+      });
+    }
+
+    const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+    const matchedCard = battleCards.find(
+      (c) =>
+        String(c.serial || '').trim().toUpperCase() === serialClean &&
+        String(c.code || '').trim().toUpperCase() === codeClean
+    );
+    if (!matchedCard) {
+      return res.status(404).json({
+        ok: false,
+        error: 'Số Seri hoặc Mã Thẻ Battle Ultra Sea không tồn tại.',
+      });
+    }
+    if (matchedCard.status === 'redeemed') {
+      return res.status(409).json({
+        ok: false,
+        error: 'Thẻ Battle Ultra Sea này đã được nạp trước đó.',
+      });
+    }
+    if (matchedCard.status !== 'issued') {
+      return res.status(400).json({
+        ok: false,
+        error: 'Thẻ Battle Ultra Sea này chưa thanh toán hoặc đã bị thu hồi.',
+      });
+    }
+    if (Number.isFinite(declaredRaw) && declaredRaw > 0 && Math.floor(declaredRaw) !== matchedCard.amount) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Mệnh giá thẻ khai báo không khớp với mệnh giá thực tế của thẻ.',
+      });
+    }
+
+    const rechargeId = crypto.randomUUID();
+    const nowIso = new Date().toISOString();
+    const recharges = readJson<any[]>('card-recharges.json', []);
+    recharges.unshift({
+      id: rechargeId,
+      userIdentifier: targetUser.identifier,
+      userAuthType: targetUser.authType,
+      cardType: BATTLE_CARD_TYPE_LABEL,
+      declaredAmount: matchedCard.amount,
+      actualAmount: matchedCard.amount,
+      linhThachAmount: matchedCard.linhThachValue,
+      serial: serialClean,
+      pin: codeClean,
+      status: 'pending',
+      createdAt: nowIso,
+      source: 'roblox_game_server',
+    });
+    writeJson('card-recharges.json', recharges);
+
+    const creditRes = approveAndCreditCardRecord(
+      rechargeId,
+      matchedCard.amount,
+      'Roblox Game Server'
+    );
+    if (!creditRes.ok) {
+      return res.status(creditRes.status).json({
+        ok: false,
+        error: creditRes.error,
+      });
+    }
+
+    const updatedProfile = getOrBuildProfile(targetUser);
+    return res.json({
+      ok: true,
+      orderCode: matchedCard.orderCode,
+      amount: matchedCard.amount,
+      linhThachAdded: matchedCard.linhThachValue,
+      message: creditRes.noteText,
+      profile: {
+        username: targetUser.identifier,
+        linhThach: Number(updatedProfile.linhThach ?? 0),
+        linhThachExact: String(updatedProfile.linhThachExact || updatedProfile.linhThach || 0),
+        linhThachInf: Boolean(updatedProfile.linhThachInf),
+      },
+    });
+  });
+
+  app.post('/api/v1/roblox/sync-linh-thach', (req, res) => {
+    if (!requireRobloxServerApiKey(req, res)) return;
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const username = String(body.username || body.identifier || '').trim().slice(0, 120);
+    const mode = String(body.mode || 'get').trim().toLowerCase();
+    const reason = String(body.reason || '').trim().slice(0, 160);
+
+    if (!username) {
+      return res.status(400).json({ ok: false, error: 'Thiếu username Roblox.' });
+    }
+    if (!['get', 'add', 'deduct', 'set'].includes(mode)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Tham số mode phải là một trong: get, add, deduct, set.',
+      });
+    }
+
+    const targetUser = findRobloxTargetUser(username);
+    if (!targetUser) {
+      return res.status(404).json({
+        ok: false,
+        error: 'Không tìm thấy tài khoản trên cổng web BATTLE ULTRA SEA.',
+      });
+    }
+    if (targetUser.banned) {
+      return res.status(403).json({
+        ok: false,
+        error: 'Tài khoản người chơi này đang bị khóa.',
+      });
+    }
+
+    const profiles = readJson<Record<string, any>>('user-profiles.json', {});
+    const rawKey = `${targetUser.authType}:${targetUser.identifier}`;
+    const pKey = resolveRecordKey(profiles, rawKey);
+    const existing = profiles[pKey] || {
+      key: rawKey,
+      displayName: '',
+      avatarUrl: '',
+      linhThach: 100,
+      linhThachExact: '100',
+      linhThachInf: false,
+      linhThachUnlocked: true,
+      giftBoxClaimed: false,
+    };
+
+    if (mode === 'get') {
+      const built = getOrBuildProfile(targetUser);
+      return res.json({
+        ok: true,
+        mode: 'get',
+        username: targetUser.identifier,
+        linhThach: Number(built.linhThach ?? 100),
+        linhThachExact: String(built.linhThachExact || built.linhThach || 100),
+        linhThachInf: Boolean(built.linhThachInf),
+        verified: Boolean(built.verified),
+      });
+    }
+
+    const parsedAmount = Number(body.amount);
+    if (!Number.isFinite(parsedAmount) || !Number.isInteger(parsedAmount) || parsedAmount < 0 || parsedAmount > 1_000_000_000) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Số lượng Linh Thạch không hợp lệ (phải là số nguyên từ 0 đến 1.000.000.000).',
+      });
+    }
+
+    const curExact = safeBigInt(existing.linhThachExact || existing.linhThach || 0);
+    const delta = BigInt(parsedAmount);
+    let nextExact = curExact;
+
+    if (!existing.linhThachInf) {
+      if (mode === 'add') {
+        nextExact = curExact + delta;
+      } else if (mode === 'deduct') {
+        if (curExact < delta) {
+          return res.status(400).json({
+            ok: false,
+            error: 'Số dư Linh Thạch trên web không đủ để trừ.',
+          });
+        }
+        nextExact = curExact - delta;
+      } else if (mode === 'set') {
+        nextExact = delta;
+      }
+
+      existing.linhThachExact = nextExact.toString();
+      existing.linhThach = Number(nextExact);
+      existing.updatedAt = new Date().toISOString();
+      profiles[pKey] = existing;
+      writeJson('user-profiles.json', profiles);
+
+      const txs = readJson<any[]>('linh-thach-transactions.json', []);
+      txs.unshift({
+        id: crypto.randomUUID(),
+        type: 'roblox_sync',
+        mode,
+        amount: parsedAmount,
+        amountExact: delta.toString(),
+        senderIdentifier: 'Roblox Game Server',
+        senderAuthType: 'system',
+        recipientIdentifier: targetUser.identifier,
+        recipientAuthType: targetUser.authType,
+        note: reason || `Đồng bộ Linh Thạch từ Roblox (${mode}: ${parsedAmount})`,
+        createdAt: existing.updatedAt,
+      });
+      writeJson('linh-thach-transactions.json', txs);
+    }
+
+    const built = getOrBuildProfile(targetUser);
+    return res.json({
+      ok: true,
+      mode,
+      username: targetUser.identifier,
+      linhThach: Number(built.linhThach ?? 0),
+      linhThachExact: String(built.linhThachExact || built.linhThach || 0),
+      linhThachInf: Boolean(built.linhThachInf),
+      verified: Boolean(built.verified),
+    });
+  });
 
   // 1. Auth Status
   app.get('/api/auth/status', async (req, res) => {
