@@ -51,6 +51,20 @@ export function DonateView({
   const [donateAmount, setDonateAmount] = useState('50000');
   const [qrError, setQrError] = useState(false);
 
+  // Server-backed Auto QR Donate Order states
+  const [qrOrder, setQrOrder] = useState<{
+    id: string;
+    orderCode: string;
+    amount: number;
+    linhThachAmount: number;
+    status: 'pending_payment' | 'credited' | 'cancelled';
+    qrUrl: string;
+    creditedAt?: string | null;
+  } | null>(null);
+  const [qrOrderCreating, setQrOrderCreating] = useState(false);
+  const [qrOrderChecking, setQrOrderChecking] = useState(false);
+  const [qrOrderNotice, setQrOrderNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
   // Exclusive Battle Ultra Sea card recharge states
   const [cardAmount, setCardAmount] = useState('50000');
   const [cardSerial, setCardSerial] = useState('');
@@ -234,14 +248,16 @@ export function DonateView({
     }
   };
 
-  const transferContent = `Donate-${donateCode}`;
-  const parsedAmount = Number(donateAmount) || 50000;
+  const transferContent = qrOrder ? qrOrder.orderCode : `NAP${donateCode}`;
+  const parsedAmount = qrOrder ? qrOrder.amount : Number(donateAmount) || 50000;
   const parsedCardAmount = cardAmount === '0' ? 0 : Number(cardAmount) || 50000;
-  const linhThachEarned = Math.floor(parsedAmount / 1000);
+  const linhThachEarned = qrOrder ? qrOrder.linhThachAmount : Math.floor(parsedAmount / 1000);
   const cardLinhThachEarned = Math.floor(parsedCardAmount / 1000);
 
   // VietQR dynamic QR code URL embedding real money amount & addInfo
-  const dynamicVietQrUrl = `https://img.vietqr.io/image/mbbank-0374396155-compact2.png?amount=${parsedAmount}&addInfo=${encodeURIComponent(transferContent)}&accountName=ZaloPay`;
+  const dynamicVietQrUrl =
+    qrOrder?.qrUrl ||
+    `https://img.vietqr.io/image/mbbank-0374396155-compact2.png?amount=${parsedAmount}&addInfo=${encodeURIComponent(transferContent)}&accountName=ZaloPay`;
 
   const handleCopyCode = async () => {
     try {
@@ -252,6 +268,141 @@ export function DonateView({
       // Ignore
     }
   };
+
+  const handleCreateQrDonateOrder = async (customAmount?: number) => {
+    setQrOrderNotice(null);
+    setQrError(false);
+    if (!currentUser) {
+      setQrOrderNotice({
+        ok: false,
+        text: 'Vui lòng đăng nhập tài khoản trước khi tạo mã QR để hệ thống tự động cộng Linh Thạch đúng tài khoản.',
+      });
+      return;
+    }
+    const targetAmount = Math.floor(customAmount ?? (Number(donateAmount) || 0));
+    if (!Number.isFinite(targetAmount) || targetAmount < 1000) {
+      setQrOrderNotice({ ok: false, text: 'Số tiền nạp tối thiểu là 1.000 VNĐ.' });
+      return;
+    }
+    setQrOrderCreating(true);
+    try {
+      const sendReq = (tokenValue: string) =>
+        apiFetch('/api/donate/qr-order', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(tokenValue ? { Authorization: `Bearer ${tokenValue}` } : {}),
+          },
+          body: JSON.stringify({ amount: targetAmount }),
+        });
+      let res = await sendReq(authToken);
+      if (res.status === 401 && onRecoverToken) {
+        const recovered = await onRecoverToken();
+        if (recovered) res = await sendReq(recovered);
+      }
+      const data = await readJsonSafe<{ ok?: boolean; order?: any; error?: string }>(res);
+      if (!res.ok || !data.ok || !data.order) {
+        setQrOrderNotice({ ok: false, text: data.error || 'Không thể tạo đơn nạp QR.' });
+        return;
+      }
+      setQrOrder(data.order);
+      setQrOrderNotice({
+        ok: true,
+        text: `Đã tạo mã đơn nạp tự động ${data.order.orderCode} (${Number(data.order.amount).toLocaleString('vi-VN')} VNĐ = +${data.order.linhThachAmount} Linh Thạch).`,
+      });
+    } catch {
+      setQrOrderNotice({ ok: false, text: 'Lỗi kết nối máy chủ khi tạo đơn nạp QR.' });
+    } finally {
+      setQrOrderCreating(false);
+    }
+  };
+
+  const handleCheckQrDonateOrder = useCallback(
+    async (manual = false) => {
+      if (!currentUser || !qrOrder?.id) return;
+      if (manual) setQrOrderChecking(true);
+      try {
+        const sendReq = (tokenValue: string) =>
+          apiFetch(`/api/donate/qr-orders/${encodeURIComponent(qrOrder.id)}/check`, {
+            method: 'POST',
+            headers: tokenValue ? { Authorization: `Bearer ${tokenValue}` } : {},
+          });
+        let res = await sendReq(authToken);
+        if (res.status === 401 && onRecoverToken) {
+          const recovered = await onRecoverToken();
+          if (recovered) res = await sendReq(recovered);
+        }
+        const data = await readJsonSafe<{
+          ok?: boolean;
+          order?: any;
+          credited?: boolean;
+          profile?: any;
+          error?: string;
+        }>(res);
+        if (!res.ok || !data.ok || !data.order) return;
+        setQrOrder(data.order);
+        if (data.credited || data.order.status === 'credited') {
+          if (data.profile && onProfileUpdated) {
+            onProfileUpdated(data.profile);
+          }
+          setQrOrderNotice({
+            ok: true,
+            text: `Nạp QR thành công! Đã cộng +${data.order.linhThachAmount} Linh Thạch vào tài khoản của bạn.`,
+          });
+        } else if (manual) {
+          setQrOrderNotice({
+            ok: true,
+            text: `Đơn ${data.order.orderCode} vẫn đang chờ giao dịch ngân hàng. Nếu vừa chuyển xong, vui lòng đợi vài giây rồi kiểm tra lại.`,
+          });
+        }
+      } catch {
+        // Ignore transient poll errors
+      } finally {
+        if (manual) setQrOrderChecking(false);
+      }
+    },
+    [currentUser, qrOrder?.id, authToken, onRecoverToken, onProfileUpdated]
+  );
+
+  // Restore latest pending QR order when switching to QR tab
+  useEffect(() => {
+    if (!currentUser || activeTab !== 'qr' || qrOrder) return;
+    let active = true;
+    (async () => {
+      try {
+        const sendReq = (tokenValue: string) =>
+          apiFetch('/api/donate/qr-orders/my', {
+            headers: tokenValue ? { Authorization: `Bearer ${tokenValue}` } : {},
+          });
+        let res = await sendReq(authToken);
+        if (res.status === 401 && onRecoverToken) {
+          const recovered = await onRecoverToken();
+          if (recovered) res = await sendReq(recovered);
+        }
+        const data = await readJsonSafe<{ ok?: boolean; orders?: any[] }>(res);
+        if (!active || !res.ok || !Array.isArray(data.orders)) return;
+        const pending = data.orders.find((o) => o?.status === 'pending_payment');
+        if (pending) {
+          setQrOrder(pending);
+          setDonateAmount(String(pending.amount));
+        }
+      } catch {
+        // Ignore
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [currentUser, activeTab, qrOrder, authToken, onRecoverToken]);
+
+  // Poll every 5s while QR donate order is waiting for payment
+  useEffect(() => {
+    if (!currentUser || activeTab !== 'qr' || qrOrder?.status !== 'pending_payment') return;
+    const timer = window.setInterval(() => {
+      void handleCheckQrDonateOrder(false);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [currentUser, activeTab, qrOrder?.status, handleCheckQrDonateOrder]);
 
   const handleToggleQrMaintenance = async () => {
     if (!canManageQrMaintenance || qrMaintSaving) return;
@@ -878,9 +1029,9 @@ export function DonateView({
             <div className="rounded-xl border border-amber-400/50 bg-amber-500/10 p-4 text-xs sm:text-sm leading-relaxed text-amber-200">
               <p className="font-semibold text-white mb-1.5 flex items-center gap-2">
                 <ShieldCheck className="h-4 w-4 text-amber-400 shrink-0" />
-                <span>Hướng dẫn chuyển khoản QR:</span>
+                <span>Hướng dẫn nạp Linh Thạch QR tự động:</span>
               </p>
-              Chọn số tiền bạn muốn nạp bên dưới, mã QR động sẽ tự động cập nhật số tiền và nội dung <strong className="font-mono text-amber-300">&quot;{transferContent}&quot;</strong>. Khi bạn dùng Zalo Pay hoặc App ngân hàng quét mã, ứng dụng sẽ tự động điền sẵn số tiền để nhận số Linh Thạch tương ứng.
+              Chọn số tiền bạn muốn nạp rồi bấm <strong className="text-white">Tạo Mã QR Nạp Tự Động</strong>. Hệ thống sẽ cấp mã đơn riêng <strong className="font-mono text-amber-300">{transferContent}</strong> để tự động cộng Linh Thạch ngay sau khi ngân hàng nhận tiền.
             </div>
 
             {/* Amount Selector */}
@@ -893,7 +1044,12 @@ export function DonateView({
                   <button
                     key={val}
                     type="button"
-                    onClick={() => setDonateAmount(val)}
+                    onClick={() => {
+                      setDonateAmount(val);
+                      if (qrOrder && qrOrder.amount !== Number(val)) {
+                        setQrOrder(null);
+                      }
+                    }}
                     className={`rounded-xl border px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
                       donateAmount === val
                         ? 'border-pink-400 bg-pink-500/20 text-pink-200'
@@ -910,112 +1066,196 @@ export function DonateView({
                 min="1000"
                 step="1000"
                 value={donateAmount}
-                onChange={(e) => setDonateAmount(e.target.value)}
+                onChange={(e) => {
+                  setDonateAmount(e.target.value);
+                  if (qrOrder && qrOrder.amount !== (Number(e.target.value) || 0)) {
+                    setQrOrder(null);
+                  }
+                }}
                 placeholder="Hoặc nhập số tiền tùy chỉnh..."
                 className="w-full rounded-xl border border-slate-700 bg-[#0b1628] px-4 py-2.5 font-mono text-sm text-white placeholder-slate-500 focus:border-pink-400 focus:outline-none"
               />
+
+              <button
+                type="button"
+                disabled={qrOrderCreating || !currentUser}
+                onClick={() => void handleCreateQrDonateOrder()}
+                className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-lg hover:from-pink-500 hover:to-purple-500 cursor-pointer disabled:opacity-50"
+              >
+                {qrOrderCreating ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Đang tạo mã QR nạp tự động...</span>
+                  </>
+                ) : (
+                  <>
+                    <QrCode className="h-4 w-4" />
+                    <span>
+                      {qrOrder?.status === 'pending_payment'
+                        ? `Tạo Mã Đơn QR Mới (${(Number(donateAmount) || 50000).toLocaleString('vi-VN')}đ)`
+                        : `Tạo Mã QR Nạp ${(Number(donateAmount) || 50000).toLocaleString('vi-VN')}đ (+${Math.floor((Number(donateAmount) || 50000) / 1000)} Linh Thạch)`}
+                    </span>
+                  </>
+                )}
+              </button>
+
+              {qrOrderNotice && (
+                <div
+                  className={`rounded-xl border p-3 text-xs font-medium ${
+                    qrOrderNotice.ok
+                      ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-200'
+                      : 'border-red-500/50 bg-red-500/10 text-red-200'
+                  }`}
+                >
+                  {qrOrderNotice.text}
+                </div>
+              )}
             </div>
 
             {/* Dynamic QR Code Container */}
-            <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-700/80 bg-[#071222] p-5 sm:p-6 text-center shadow-inner">
-              <div className="relative mb-3 flex items-center justify-center w-52 sm:w-64 overflow-hidden rounded-2xl border-2 border-pink-400/50 bg-white p-3 shadow-[0_0_30px_rgba(236,72,153,0.22)]">
-                {!qrError ? (
-                  <img
-                    src={dynamicVietQrUrl}
-                    alt="Mã QR VietQR Chuyển Khoản"
-                    referrerPolicy="no-referrer"
-                    onError={() => setQrError(true)}
-                    className="h-auto w-full object-contain rounded-xl"
-                  />
-                ) : (
-                  <div className="flex flex-col items-center justify-center p-6 text-slate-800">
-                    <QrCode className="h-16 w-16 text-pink-500 mb-2" />
-                    <span className="text-xs font-bold">Mã QR Zalo Pay / SĐT: 0374396155</span>
-                  </div>
-                )}
-              </div>
-
-              <div className="text-xs font-bold text-emerald-300 mb-1 flex items-center gap-1">
-                <span>Số tiền thanh toán:</span>
-                <span className="font-mono text-sm font-black text-white">{parsedAmount.toLocaleString('vi-VN')} VNĐ</span>
-                <span className="text-slate-400">(= {linhThachEarned} Linh Thạch)</span>
-              </div>
-
-              <div className="text-xs font-bold text-slate-300 mb-1">
-                Ngân hàng / Zalo Pay SĐT: <span className="text-amber-300 font-mono">0374396155</span>
-              </div>
-
-              {/* Phone / Account Number */}
-              <div className="mt-2 flex flex-wrap items-center justify-center gap-3 rounded-xl border border-slate-700 bg-[#0b1628] px-4 py-3">
-                <span className="text-xs text-slate-400">SĐT Zalo Pay:</span>
-                <span className="font-mono text-base sm:text-lg font-extrabold text-amber-300 tracking-wider">
-                  0374396155
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyPhone()}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-400/15 px-3 py-1 text-xs font-bold text-amber-200 hover:bg-amber-400/25 cursor-pointer shrink-0"
+            {qrOrder ? (
+              <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-700/80 bg-[#071222] p-5 sm:p-6 text-center shadow-inner space-y-3">
+                <div
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1 text-xs font-bold ${
+                    qrOrder.status === 'credited'
+                      ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                      : 'border-amber-400/60 bg-amber-500/15 text-amber-200'
+                  }`}
                 >
-                  {copiedPhone ? (
+                  {qrOrder.status === 'credited' ? (
                     <>
-                      <Check className="h-3.5 w-3.5 text-emerald-400" />
-                      <span>Đã chép</span>
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      <span>Đã nhận tiền · Cộng +{qrOrder.linhThachAmount} Linh Thạch thành công!</span>
                     </>
                   ) : (
                     <>
-                      <Copy className="h-3.5 w-3.5" />
-                      <span>Sao chép SĐT</span>
+                      <Clock className="h-4 w-4 text-amber-300" />
+                      <span>Đơn {qrOrder.orderCode} đang chờ chuyển khoản (tự kiểm tra mỗi 5 giây)</span>
                     </>
                   )}
-                </button>
-              </div>
-            </div>
+                </div>
 
-            {/* Unique 6-digit Code for User */}
-            <div className="rounded-xl border border-cyan-400/40 bg-[#071222] p-4 text-xs space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-300 font-semibold flex items-center gap-1.5 min-w-0">
-                  <Wallet className="h-4 w-4 text-cyan-400 shrink-0" />
-                  <span className="truncate">Nội dung chuyển khoản nhúng sẵn (AddInfo):</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={generateNewCode}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/60 bg-cyan-500/15 px-3 py-1.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer shrink-0 transition-colors"
-                  title="Tạo mã 6 số mới"
-                >
-                  <RefreshCw className="h-3.5 w-3.5 shrink-0" />
-                  <span>Tạo mã mới</span>
-                </button>
-              </div>
-
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 rounded-xl border border-slate-700 bg-[#0b1628] p-3.5">
-                <span className="font-mono text-xl sm:text-2xl font-black text-pink-300 tracking-[0.2em]">
-                  {transferContent}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyCode()}
-                  className="inline-flex min-h-[40px] w-full sm:w-auto items-center justify-center gap-1.5 rounded-xl border border-pink-400/70 bg-pink-500/20 px-4 py-2 text-xs font-bold text-pink-200 hover:bg-pink-500/30 cursor-pointer shrink-0 shadow-sm"
-                >
-                  {copiedCode ? (
-                    <>
-                      <Check className="h-4 w-4 text-emerald-400" />
-                      <span>Đã sao chép nội dung</span>
-                    </>
+                <div className="relative flex items-center justify-center w-52 sm:w-64 overflow-hidden rounded-2xl border-2 border-pink-400/50 bg-white p-3 shadow-[0_0_30px_rgba(236,72,153,0.22)]">
+                  {!qrError ? (
+                    <img
+                      src={dynamicVietQrUrl}
+                      alt="Mã QR VietQR Chuyển Khoản"
+                      referrerPolicy="no-referrer"
+                      onError={() => setQrError(true)}
+                      className="h-auto w-full object-contain rounded-xl"
+                    />
                   ) : (
-                    <>
-                      <Copy className="h-4 w-4" />
-                      <span>Sao chép nội dung chuyển khoản</span>
-                    </>
+                    <div className="flex flex-col items-center justify-center p-6 text-slate-800">
+                      <QrCode className="h-16 w-16 text-pink-500 mb-2" />
+                      <span className="text-xs font-bold">Mã QR Zalo Pay / SĐT: 0374396155</span>
+                    </div>
                   )}
-                </button>
-              </div>
+                </div>
 
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                * Khi bạn quét mã QR trên bằng Zalo Pay hoặc ứng dụng ngân hàng, số tiền <strong className="text-emerald-300">{parsedAmount.toLocaleString('vi-VN')} VNĐ</strong> và nội dung <strong className="text-slate-200 font-mono">{transferContent}</strong> sẽ được tự động điền sẵn.
-              </p>
-            </div>
+                <div className="text-xs font-bold text-emerald-300 flex items-center gap-1">
+                  <span>Số tiền thanh toán:</span>
+                  <span className="font-mono text-sm font-black text-white">{parsedAmount.toLocaleString('vi-VN')} VNĐ</span>
+                  <span className="text-slate-400">(= {linhThachEarned} Linh Thạch)</span>
+                </div>
+
+                <div className="text-xs font-bold text-slate-300">
+                  Ngân hàng / Zalo Pay SĐT: <span className="text-amber-300 font-mono">0374396155</span>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyPhone()}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-400/15 px-3 py-1 text-xs font-bold text-amber-200 hover:bg-amber-400/25 cursor-pointer shrink-0"
+                  >
+                    {copiedPhone ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>Đã chép SĐT</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>SĐT: 0374396155</span>
+                      </>
+                    )}
+                  </button>
+
+                  {qrOrder.status === 'pending_payment' && (
+                    <button
+                      type="button"
+                      disabled={qrOrderChecking}
+                      onClick={() => void handleCheckQrDonateOrder(true)}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-400/70 bg-emerald-500/20 px-3.5 py-1 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30 cursor-pointer disabled:opacity-50"
+                    >
+                      {qrOrderChecking ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      <span>{qrOrderChecking ? 'Đang kiểm tra...' : 'Tôi đã chuyển · Kiểm tra ngay'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-slate-700/80 bg-[#071222] p-5 text-center space-y-2">
+                <QrCode className="mx-auto h-10 w-10 text-pink-400/80" />
+                <p className="text-xs text-slate-300">
+                  {currentUser
+                    ? 'Bấm nút "Tạo Mã QR Nạp..." ở trên để lấy mã QR kèm mã đơn tự động gắn với tài khoản của bạn.'
+                    : 'Vui lòng đăng nhập tài khoản trước để tạo mã QR nạp Linh Thạch tự động.'}
+                </p>
+              </div>
+            )}
+
+            {/* Unique Order Code Box */}
+            {qrOrder && (
+              <div className="rounded-xl border border-cyan-400/40 bg-[#071222] p-4 text-xs space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-300 font-semibold flex items-center gap-1.5 min-w-0">
+                    <Wallet className="h-4 w-4 text-cyan-400 shrink-0" />
+                    <span className="truncate">Nội dung chuyển khoản bắt buộc (AddInfo):</span>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={qrOrderCreating}
+                    onClick={() => void handleCreateQrDonateOrder()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/60 bg-cyan-500/15 px-3 py-1.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer shrink-0 transition-colors disabled:opacity-50"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+                    <span>Tạo đơn mới</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 rounded-xl border border-slate-700 bg-[#0b1628] p-3.5">
+                  <span className="font-mono text-xl sm:text-2xl font-black text-pink-300 tracking-[0.2em]">
+                    {transferContent}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyCode()}
+                    className="inline-flex min-h-[40px] w-full sm:w-auto items-center justify-center gap-1.5 rounded-xl border border-pink-400/70 bg-pink-500/20 px-4 py-2 text-xs font-bold text-pink-200 hover:bg-pink-500/30 cursor-pointer shrink-0 shadow-sm"
+                  >
+                    {copiedCode ? (
+                      <>
+                        <Check className="h-4 w-4 text-emerald-400" />
+                        <span>Đã sao chép nội dung</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-4 w-4" />
+                        <span>Sao chép nội dung chuyển khoản</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  * Khi bạn quét mã QR trên bằng Zalo Pay hoặc ứng dụng ngân hàng, số tiền <strong className="text-emerald-300">{parsedAmount.toLocaleString('vi-VN')} VNĐ</strong> và nội dung <strong className="text-slate-200 font-mono">{transferContent}</strong> sẽ được điền sẵn để tự động cộng Linh Thạch.
+                </p>
+              </div>
+            )}
               </>
             )}
           </div>

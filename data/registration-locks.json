@@ -1,9 +1,11 @@
 {
   "ipLocks": {
-    "gmail:127.0.0.1": "autotest_1797336966293@gmail.com"
+    "gmail:127.0.0.1": "autotest_1797336966293@gmail.com",
+    "roblox:203.0.113.77": "verifybank_1798206892110"
   },
   "subnetLocks": {
-    "gmail:127.0.0": "autotest_1797336966293@gmail.com"
+    "gmail:127.0.0": "autotest_1797336966293@gmail.com",
+    "roblox:203.0.113": "verifybank_1798206892110"
   },
   "deviceLocks": {},
   "fingerprintLocks": {}

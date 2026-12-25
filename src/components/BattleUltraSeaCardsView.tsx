@@ -192,6 +192,7 @@ export function BattleUltraSeaCardsView({
     qrUrl: string;
   } | null>(null);
   const [qrImgError, setQrImgError] = useState(false);
+  const [checkingPendingQr, setCheckingPendingQr] = useState(false);
 
   // Redeem state
   const [redeemAmount, setRedeemAmount] = useState<number>(50000);
@@ -364,6 +365,56 @@ export function BattleUltraSeaCardsView({
       void fetchAdminCards();
     }
   }, [canManageAdminCards, activeTab, fetchAdminCards]);
+
+  const checkPendingQrOrder = useCallback(
+    async (forceBankCheck = false) => {
+      if (!pendingQrOrder?.order?.id || !hasCurrentUser) return;
+      if (forceBankCheck) setCheckingPendingQr(true);
+      try {
+        const res = await authFetch(
+          forceBankCheck ? '/api/battle-cards/check-bank' : '/api/battle-cards/my',
+          forceBankCheck ? { method: 'POST' } : undefined
+        );
+        const data = await readJsonSafe<{ ok?: boolean; cards?: BattleUltraSeaCardRecord[] }>(res);
+        if (!res.ok || !Array.isArray(data.cards)) return;
+        setMyCards(data.cards);
+        const matched = data.cards.find((c) => c.id === pendingQrOrder.order.id);
+        if (!matched) return;
+        if (matched.status === 'issued' || matched.status === 'redeemed') {
+          setPendingQrOrder(null);
+          setPurchasedCard(matched);
+          setBuyNotice({
+            ok: true,
+            text: matched.emailSent
+              ? `Thanh toán thành công! Thẻ ${matched.orderCode} đã được phát hành và gửi tới Gmail ${matched.recipientEmail}.`
+              : `Thanh toán thành công! Thẻ ${matched.orderCode} đã sẵn sàng trong mục Thẻ Đã Mua.`,
+          });
+          if (canManageAdminCards) void fetchAdminCards();
+        } else if (matched.status === 'cancelled' || matched.status === 'revoked') {
+          setPendingQrOrder(null);
+          setBuyNotice({ ok: false, text: `Đơn ${matched.orderCode} đã bị hủy hoặc thu hồi.` });
+        } else if (forceBankCheck) {
+          setBuyNotice({
+            ok: true,
+            text: `Đơn ${matched.orderCode} vẫn đang chờ hệ thống ngân hàng khớp giao dịch. Nếu bạn vừa chuyển khoản xong, vui lòng đợi vài giây rồi thử lại.`,
+          });
+        }
+      } catch {
+        // Ignore transient network errors during poll
+      } finally {
+        if (forceBankCheck) setCheckingPendingQr(false);
+      }
+    },
+    [pendingQrOrder, hasCurrentUser, authFetch, canManageAdminCards, fetchAdminCards]
+  );
+
+  useEffect(() => {
+    if (!pendingQrOrder?.order?.id || !hasCurrentUser) return;
+    const timer = window.setInterval(() => {
+      void checkPendingQrOrder(false);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [pendingQrOrder?.order?.id, hasCurrentUser, checkPendingQrOrder]);
 
   // Auto-detect exact purchased denomination as soon as Serial (14) & Code (12) are entered
   useEffect(() => {
@@ -1110,10 +1161,24 @@ export function BattleUltraSeaCardsView({
                     )}
                     <span>{copiedKey === 'qr-phone' ? 'Đã chép SĐT' : 'SĐT: 0374396155'}</span>
                   </button>
+                  <button
+                    type="button"
+                    disabled={checkingPendingQr}
+                    onClick={() => void checkPendingQrOrder(true)}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-400/70 bg-emerald-500/20 px-3.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30 cursor-pointer disabled:opacity-50"
+                  >
+                    {checkingPendingQr ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    <span>{checkingPendingQr ? 'Đang kiểm tra...' : 'Tôi đã chuyển · Kiểm tra ngay'}</span>
+                  </button>
                 </div>
 
                 <p className="text-[11px] text-slate-400">
-                  Sau khi Owner/Admin xác nhận đã nhận tiền, thẻ Battle Ultra Sea (Số Seri 14 ký tự + Mã Thẻ 12 ký tự) sẽ được gửi thẳng về Gmail{' '}
+                  Hệ thống tự động kiểm tra giao dịch ngân hàng mỗi 5 giây. Sau khi nhận tiền khớp mã{' '}
+                  <strong className="font-mono text-white">{pendingQrOrder.order.orderCode}</strong>, thẻ Battle Ultra Sea (Số Seri 14 ký tự + Mã Thẻ 12 ký tự) sẽ được phát hành ngay và gửi về Gmail{' '}
                   <strong className="text-slate-200">{pendingQrOrder.order.recipientEmail}</strong>.
                 </p>
               </div>
