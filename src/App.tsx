@@ -5,13 +5,13 @@ import {
   Bot,
   CreditCard,
   Gift,
-  LifeBuoy,
   Loader2,
   Menu,
   ShieldCheck,
   Star,
   Users,
 } from 'lucide-react';
+import { SupportTicketIcon } from './components/SupportTicketIcon.tsx';
 import { AnnouncementView } from './components/AnnouncementView.tsx';
 import { AuthView } from './components/AuthView.tsx';
 import { BattleUltraSeaCardsView } from './components/BattleUltraSeaCardsView.tsx';
@@ -1226,7 +1226,7 @@ export default function App() {
                     }}
                     className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-400/70 bg-amber-400/15 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm font-bold text-amber-300 transition-colors hover:bg-amber-400/25 whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <LifeBuoy className="h-4 w-4 shrink-0" />
+                    <SupportTicketIcon className="h-[18px] w-auto shrink-0" />
                     <span>Support</span>
                   </button>
                   <button
@@ -1458,7 +1458,7 @@ export default function App() {
                 onClick={() => navigateTo('support')}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/70 bg-amber-400/15 px-2.5 lg:px-3.5 py-2 text-xs lg:text-sm font-bold text-amber-300 transition-colors hover:bg-amber-400/25 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
               >
-                <LifeBuoy className="h-4 w-4 shrink-0" />
+                <SupportTicketIcon className="h-[18px] w-auto shrink-0" />
                 <span>Support</span>
               </button>
             )}
@@ -1747,7 +1747,7 @@ export default function App() {
               page === 'support' ? 'text-amber-300' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <LifeBuoy className="h-5 w-5 shrink-0" />
+            <SupportTicketIcon className="h-5 w-auto shrink-0" />
             <span className="whitespace-nowrap">Support</span>
           </button>
 
