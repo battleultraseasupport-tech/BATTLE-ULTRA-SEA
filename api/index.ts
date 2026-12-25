@@ -3401,81 +3401,6 @@ export function createApiApp(): express.Express {
       });
     }
 
-    // 2. Tự động cấp mã OTP nếu autoDispatchOtp = true
-    let autoOtpData: { otpToken: string; mockOtp?: string; emailSent: boolean } | null = null;
-    if (autoDispatchOtp && cleanTargetGmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTargetGmail)) {
-      try {
-        const otp = Math.floor(100000 + Math.random() * 900000).toString();
-        const salt = crypto.randomBytes(16).toString('hex');
-        const otpDigest = computeOtpDigest(otp, salt);
-        const newOtpToken = signStatelessToken(
-          'ai-support-otp',
-          {
-            gmail: cleanTargetGmail,
-            targetIdentifier: cleanId || cleanTargetGmail,
-            targetAuthType: cleanType || 'gmail',
-            issueType: cleanIssue || 'Quên mật khẩu',
-            salt,
-            otpDigest,
-          },
-          15 * 60 * 1000
-        );
-        const mailRes = await sendOtpEmail(
-          cleanTargetGmail,
-          'Mã OTP Xác Thực Khôi Phục Tài Khoản BATTLE ULTRA SEA',
-          otp,
-          `Trợ Lý AI đang xác thực quyền sở hữu Gmail ${cleanTargetGmail} cho yêu cầu khôi phục tài khoản ${cleanId || cleanTargetGmail}.`
-        );
-        autoOtpData = {
-          otpToken: newOtpToken,
-          emailSent: Boolean(mailRes.sent),
-          ...(mailRes.sent ? {} : { mockOtp: otp }),
-        };
-      } catch (e) {
-        console.error('Auto OTP dispatch error:', e);
-      }
-    }
-
-    const ai = getGeminiClient();
-    if (!ai) {
-      if (autoOtpData) {
-        const fallbackReply = `Tôi đã tiếp nhận mô tả sự cố "${cleanIssue || 'khôi phục'}" của tài khoản ${cleanId || cleanTargetGmail}.\n\n${AI_SECURITY_OTP_NOTICE}\n\nMã OTP xác thực 6 chữ số đã được gửi tới Gmail ${cleanTargetGmail}.${autoOtpData.mockOtp ? ` (Do máy chủ chưa cấu hình SMTP ngoài: Mã OTP thử nghiệm là ${autoOtpData.mockOtp}).` : ''} Bạn hãy nhập trực tiếp mã OTP vào khung chat này để AI kiểm tra ngay nhé!`;
-        return res.json({
-          ok: true,
-          reply: fallbackReply,
-          readyForOtp: true,
-          otpToken: autoOtpData.otpToken,
-          mockOtp: autoOtpData.mockOtp,
-          emailSent: autoOtpData.emailSent,
-          extractedAccountType: cleanType,
-          extractedAccountIdentifier: cleanId,
-          extractedGmail: cleanTargetGmail,
-          extractedIssueType: cleanIssue,
-          accountFound: true,
-        });
-      }
-      return res.status(503).json({
-        error:
-          'Trợ Lý AI chưa được cấu hình GEMINI_API_KEY trên máy chủ. Vui lòng thêm GEMINI_API_KEY trong Environment Variables.',
-      });
-    }
-
-    const users = readJson<StoredUser[]>('users.json', []);
-    let accountCheckStatus: 'not_checked' | 'found' | 'not_found' | 'banned' = 'not_checked';
-    if (cleanId) {
-      const matched = users.find((u) => {
-        if (cleanType && u.authType !== cleanType) return false;
-        return u.identifier.toLowerCase() === cleanId.toLowerCase();
-      });
-      if (!matched) {
-        accountCheckStatus = 'not_found';
-      } else if (matched.banned) {
-        accountCheckStatus = 'banned';
-      } else {
-        accountCheckStatus = 'found';
-      }
-    }
-
     const safeHistory = Array.isArray(history)
       ? history
           .slice(-16)
@@ -3492,23 +3417,253 @@ export function createApiApp(): express.Express {
           }))
       : [];
 
+    const users = readJson<StoredUser[]>('users.json', []);
+    const resolveAccountCheck = (
+      idToCheck: string,
+      typeToCheck: 'gmail' | 'roblox' | ''
+    ): { status: 'not_checked' | 'found' | 'not_found' | 'banned'; matchedUser: StoredUser | null } => {
+      if (!idToCheck) return { status: 'not_checked', matchedUser: null };
+      const matched = users.find((u) => {
+        if (typeToCheck && u.authType !== typeToCheck) return false;
+        return u.identifier.toLowerCase() === idToCheck.toLowerCase();
+      });
+      if (!matched) return { status: 'not_found', matchedUser: null };
+      if (matched.banned) return { status: 'banned', matchedUser: matched };
+      return { status: 'found', matchedUser: matched };
+    };
+
+    const initialCheck = resolveAccountCheck(cleanId, cleanType);
+    const accountCheckStatus = initialCheck.status;
+    const otpPending = Boolean(otpToken);
+    const explicitOtpIntent =
+      /\b(gửi|xin|nhận|cấp|xác\s*(thực|minh)|send)\b.*\b(mã|otp|code|xác\s*(thực|minh))\b|\b(gửi\s*đi|gửi\s*luôn|xác\s*(thực|minh)\s*luôn|gửi\s*mã\s*ngay|tôi\s*sẵn\s*sàng|ok\s*gửi|gửi\s*lại\s*mã)\b/i.test(
+        cleanMessage
+      );
+    const hasCompletedInitialTriage = safeHistory.length >= 3;
+
+    const buildRobloxStyleAccountFallback = (params: {
+      message: string;
+      accountType: 'gmail' | 'roblox' | '';
+      accountId: string;
+      issueType: 'Quên mật khẩu' | 'Tài khoản bị hack' | '';
+      targetGmail: string;
+      checkStatus: 'not_checked' | 'found' | 'not_found' | 'banned';
+      otpPending: boolean;
+      historyCount: number;
+    }): { reply: string; readyToSendOtp: boolean; wantsResendOtp: boolean } => {
+      const msgLower = params.message.toLowerCase();
+      const wantsResend =
+        params.otpPending &&
+        /(gửi\s*lại|chưa\s*nhận|không\s*thấy\s*(mã|thư|mail)|hết\s*hạn)/i.test(params.message);
+
+      if (params.checkStatus === 'banned') {
+        return {
+          reply: `Mình đã kiểm tra tài khoản ${params.accountId} trên hệ thống BATTLE ULTRA SEA nhưng hiện tài khoản này đang ở trạng thái tạm khóa nên chưa thể mở khôi phục mật khẩu tự động.\n\nBạn có thể cho mình biết rõ thời điểm tài khoản bị khóa hoặc sự cố trước đó để mình hướng dẫn kiểm tra thêm không?`,
+          readyToSendOtp: false,
+          wantsResendOtp: false,
+        };
+      }
+
+      if (/(48\s*h|48\s*giờ|bao\s*lâu|mất\s*mấy\s*ngày|tại\s*sao.*đợi|lâu\s*vậy)/i.test(msgLower)) {
+        return {
+          reply: `Cơ chế chờ 48 giờ sau khi xác minh là lớp bảo vệ an toàn giống Roblox Support để ngăn kẻ xấu lợi dụng đặt lại mật khẩu trái phép nếu tài khoản đang có tranh chấp.\n\n- Sau khi bạn hoàn tất xác minh Gmail chính chủ, hệ thống sẽ tự động hẹn gửi đường link đặt lại mật khẩu (hiệu lực 15 phút) vào đúng Gmail của bạn.\n- Hiện bạn còn giữ quyền truy cập hộp thư ${params.targetGmail || 'Gmail liên kết'} bình thường không?`,
+          readyToSendOtp: false,
+          wantsResendOtp: false,
+        };
+      }
+
+      if (params.otpPending) {
+        if (wantsResend) {
+          return {
+            reply: `Mình hiểu rồi, đôi khi thư xác thực có thể vào mục Thư rác (Spam) hoặc Quảng cáo trên Gmail ${params.targetGmail}.\n\nMình vừa gửi lại một mã xác thực 6 chữ số mới tới ${params.targetGmail} rồi nhé. Bạn kiểm tra cả hộp thư đến lẫn Spam và nhắn lại 6 số đó vào đây giúp mình.`,
+            readyToSendOtp: true,
+            wantsResendOtp: true,
+          };
+        }
+        return {
+          reply: `Mình vẫn đang giữ phiên hỗ trợ cho tài khoản ${params.accountId || 'của bạn'}. Nếu bạn đang gặp khó khăn ở bước kiểm tra Gmail ${params.targetGmail} (ví dụ chưa thấy thư hoặc đổi ý muốn hỏi thêm về bảo mật), cứ nhắn cụ thể cho mình biết để mình hỗ trợ nhé. Còn nếu đã nhận được mã 6 chữ số, bạn chỉ cần nhập trực tiếp 6 số vào khung chat này là được.`,
+          readyToSendOtp: false,
+          wantsResendOtp: false,
+        };
+      }
+
+      if (
+        (explicitOtpIntent ||
+          (params.historyCount >= 3 &&
+            /^(có|vâng|ok|được|rồi|vẫn\s*còn|đúng\s*rồi|tiếp\s*tục|xác\s*minh|tôi\s*còn|còn\s*dùng)/i.test(
+              params.message.trim()
+            ))) &&
+        params.targetGmail &&
+        params.accountId
+      ) {
+        return {
+          reply: `Cảm ơn bạn đã xác nhận thông tin cho tài khoản ${params.accountId}. Để bảo vệ tài khoản theo đúng quy trình xác minh chính chủ, mình sẽ gửi ngay một mã xác thực 6 chữ số tới Gmail ${params.targetGmail} để đối chiếu.`,
+          readyToSendOtp: true,
+          wantsResendOtp: false,
+        };
+      }
+
+      if (params.checkStatus === 'not_found' && params.accountId) {
+        return {
+          reply: `Mình đã kiểm tra nhanh trên hệ thống BATTLE ULTRA SEA nhưng chưa thấy tài khoản khớp với tên "${params.accountId}" ở mục ${params.accountType === 'roblox' ? 'Roblox' : 'Gmail'}.\n\nĐể mình hỗ trợ đúng tài khoản hơn giống quy trình Roblox Support, bạn kiểm tra giúp mình:\n- Bạn từng đăng ký tài khoản bằng mục Gmail hay mục Roblox?\n- Tên đăng nhập / Gmail chính xác (không thừa dấu cách hoặc sai chữ hoa/thường) của bạn là gì?`,
+          readyToSendOtp: false,
+          wantsResendOtp: false,
+        };
+      }
+
+      if (params.issueType === 'Tài khoản bị hack') {
+        return {
+          reply: `Rất tiếc khi nghe tài khoản ${params.accountId || 'của bạn'} gặp dấu hiệu bị xâm nhập — mình sẽ đồng hành hỗ trợ bạn từng bước.\n\nTrước khi tiến hành bước xác minh khôi phục, bạn kiểm tra và trả lời giúp mình 2 thông tin này nhé:\n- Lần cuối bạn còn đăng nhập được là khi nào và có dấu hiệu bị đổi mật khẩu hoặc thiết bị lạ đăng nhập không?\n- Bạn có chắc chắn Gmail gốc (${params.targetGmail || 'Gmail liên kết'}) hiện vẫn an toàn, chưa bị lộ mật khẩu và vẫn nhận được thư bình thường không?`,
+          readyToSendOtp: false,
+          wantsResendOtp: false,
+        };
+      }
+
+      return {
+        reply: `Mình đã tiếp nhận thông tin sự cố đăng nhập (${params.issueType || 'Quên mật khẩu'}) của tài khoản ${params.accountId || 'bạn vừa gửi'}${params.checkStatus === 'found' ? ' và đã tìm thấy hồ sơ tài khoản trên hệ thống' : ''}.\n\nĐể tránh lỗi chọn nhầm mục đăng nhập và hỗ trợ đúng cách, bạn cho mình hỏi nhanh:\n- Khi đăng nhập lại, bạn đã thử chọn đúng tab ${params.accountType === 'roblox' ? 'Roblox' : 'Gmail'} và tắt CapsLock / kiểm tra bàn phím tiếng Việt chưa?\n- Bạn hiện vẫn đang giữ quyền truy cập hộp thư ${params.targetGmail || 'Gmail liên kết'} để nếu cần thì mình gửi mã xác minh chính chủ chứ?`,
+        readyToSendOtp: false,
+        wantsResendOtp: false,
+      };
+    };
+
+    const dispatchSupportOtp = async (params: {
+      gmail: string;
+      id: string;
+      authType: 'gmail' | 'roblox';
+      issue: 'Quên mật khẩu' | 'Tài khoản bị hack';
+    }): Promise<{
+      blockedReason?: string;
+      otpData?: { otpToken: string; mockOtp?: string; emailSent: boolean };
+    }> => {
+      const check = resolveAccountCheck(params.id, params.authType);
+      if (check.matchedUser?.banned) {
+        return {
+          blockedReason: 'Tài khoản này đang bị khóa trên hệ thống nên không thể cấp mã khôi phục tự động.',
+        };
+      }
+      if (
+        params.authType === 'gmail' &&
+        check.matchedUser &&
+        params.gmail !== check.matchedUser.identifier.toLowerCase()
+      ) {
+        return {
+          blockedReason:
+            'Để bảo mật giống quy trình Roblox Support, với tài khoản đăng nhập bằng Gmail bạn cần dùng đúng địa chỉ Gmail gốc đã đăng ký tài khoản đó để nhận mã xác minh.',
+        };
+      }
+      const otp = Math.floor(100000 + Math.random() * 900000).toString();
+      const salt = crypto.randomBytes(16).toString('hex');
+      const otpDigest = computeOtpDigest(otp, salt);
+      const newOtpToken = signStatelessToken(
+        'ai-support-otp',
+        {
+          gmail: params.gmail,
+          targetIdentifier: check.matchedUser?.identifier || params.id,
+          targetAuthType: check.matchedUser?.authType || params.authType,
+          issueType: params.issue,
+          salt,
+          otpDigest,
+        },
+        15 * 60 * 1000
+      );
+      const mailRes = await sendOtpEmail(
+        params.gmail,
+        'Mã OTP Xác Thực Khôi Phục Tài Khoản BATTLE ULTRA SEA',
+        otp,
+        `Chuyên viên Hỗ Trợ BATTLE ULTRA SEA đang xác thực quyền sở hữu Gmail ${params.gmail} cho yêu cầu khôi phục (${params.issue}) tài khoản ${check.matchedUser?.identifier || params.id}.`
+      );
+      return {
+        otpData: {
+          otpToken: newOtpToken,
+          emailSent: Boolean(mailRes.sent),
+          ...(mailRes.sent ? {} : { mockOtp: otp }),
+        },
+      };
+    };
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      const fb = buildRobloxStyleAccountFallback({
+        message: cleanMessage,
+        accountType: cleanType,
+        accountId: cleanId,
+        issueType: cleanIssue,
+        targetGmail: cleanTargetGmail,
+        checkStatus: accountCheckStatus,
+        otpPending,
+        historyCount: safeHistory.length,
+      });
+      const wantsDispatch =
+        Boolean(cleanTargetGmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTargetGmail)) &&
+        (autoDispatchOtp === true ||
+          (fb.wantsResendOtp && otpPending) ||
+          (!otpPending && fb.readyToSendOtp && (hasCompletedInitialTriage || explicitOtpIntent)));
+
+      let replyText = fb.reply;
+      let dispatchedOtp: { otpToken: string; mockOtp?: string; emailSent: boolean } | undefined;
+      if (wantsDispatch) {
+        const resOtp = await dispatchSupportOtp({
+          gmail: cleanTargetGmail,
+          id: cleanId || cleanTargetGmail,
+          authType: cleanType || 'gmail',
+          issue: cleanIssue || 'Quên mật khẩu',
+        });
+        if (resOtp.blockedReason) {
+          replyText = resOtp.blockedReason;
+        } else if (resOtp.otpData) {
+          dispatchedOtp = resOtp.otpData;
+          replyText = `${replyText}\n\n${AI_SECURITY_OTP_NOTICE}\n\nMã xác minh 6 chữ số đã được gửi tới Gmail ${cleanTargetGmail}.${dispatchedOtp.mockOtp ? ` (Do máy chủ chưa cấu hình SMTP ngoài: Mã OTP thử nghiệm là ${dispatchedOtp.mockOtp}).` : ''} Khi nhận được mã, bạn hãy nhập 6 chữ số trực tiếp vào khung chat này nhé.`;
+        }
+      }
+
+      return res.json({
+        ok: true,
+        reply: replyText,
+        readyForOtp: Boolean(dispatchedOtp || otpPending),
+        ...(dispatchedOtp
+          ? {
+              otpToken: dispatchedOtp.otpToken,
+              mockOtp: dispatchedOtp.mockOtp,
+              emailSent: dispatchedOtp.emailSent,
+            }
+          : {}),
+        extractedAccountType: cleanType,
+        extractedAccountIdentifier: cleanId,
+        extractedGmail: cleanTargetGmail,
+        extractedIssueType: cleanIssue,
+        accountFound: accountCheckStatus === 'found',
+      });
+    }
+
     const contextSummary = [
-      `Thông tin form hiện tại:`,
-      `- Loại tài khoản: ${cleanType || 'chưa chọn'}`,
-      `- Tên đăng nhập / Gmail bị mất: ${cleanId || 'chưa nhập'}`,
-      `- Lý do sự cố: ${cleanIssue || 'chưa chọn'}`,
-      `- Trạng thái tra cứu nội bộ: ${accountCheckStatus}`,
-      `- Gmail nhận OTP: ${cleanTargetGmail || 'chưa có'}`,
+      `Thông tin hồ sơ hỗ trợ hiện tại:`,
+      `- Loại tài khoản: ${cleanType || 'chưa rõ'}`,
+      `- Tên đăng nhập / Gmail cần khôi phục: ${cleanId || 'chưa nhập'}`,
+      `- Lý do sự cố: ${cleanIssue || 'chưa rõ'}`,
+      `- Kết quả tra cứu nội bộ trên máy chủ: ${accountCheckStatus}`,
+      `- Gmail liên hệ dự kiến nhận mã xác thực: ${cleanTargetGmail || 'chưa có'}`,
+      `- Trạng thái OTP hiện tại: ${otpPending ? 'ĐÃ GỬI OTP và đang chờ người chơi nhập hoặc hỏi thêm' : 'CHƯA GỬI OTP (đang trong giai đoạn tư vấn & hỏi đáp)'}`,
+      `- Số lượt trao đổi trước đó trong hội thoại: ${safeHistory.length}`,
     ].join('\n');
 
-    const systemInstruction = `Bạn là Trợ Lý AI Hỗ Trợ Khôi Phục Tài Khoản của cổng game BATTLE ULTRA SEA.
-Nhiệm vụ của bạn là trò chuyện hỗ trợ người chơi gặp sự cố "Không thể đăng nhập", "Quên mật khẩu" hoặc "Tài khoản bị hack".
+    const systemInstruction = `Bạn là Chuyên viên Hỗ Trợ Tài Khoản của cổng game BATTLE ULTRA SEA, hoạt động và giao tiếp tự nhiên, chuyên nghiệp, đồng cảm theo đúng phong cách Roblox Support.
+Nhiệm vụ của bạn là hỗ trợ người chơi gặp sự cố "Không thể đăng nhập", "Quên mật khẩu" hoặc "Tài khoản bị hack".
 
-Quy trình bắt buộc:
-1. Trả lời bằng tiếng Việt thân thiện, rõ ràng, ngắn gọn, đồng cảm và trấn an người chơi.
-2. Xác nhận thông tin tài khoản (${cleanId || 'chưa nhập'} - ${cleanType || 'chưa rõ'}) và sự cố (${cleanIssue || 'chưa rõ'}).
-3. Nhắc người chơi rằng hệ thống sẽ gửi mã OTP xác thực qua Gmail để bảo vệ tài khoản, và họ cần nhập mã OTP 6 chữ số vào ngay khung chat này để AI kiểm tra.
-4. TUYỆT ĐỐI KHÔNG xuất câu "${AI_FINAL_RESET_MESSAGE}" trong bước trò chuyện này khi chưa xác thực OTP xong, vì câu cuối đó chỉ được gửi sau khi máy chủ xác thực thành công mã OTP 6 chữ số.
+QUY TẮC GIAO TIẾP BẮT BUỘC:
+1. LUÔN trả lời đúng vào câu hỏi, thắc mắc hoặc tình huống mà người chơi vừa nhắn — tuyệt đối KHÔNG trả lời máy móc hay tự động đòi mã OTP ngay ở tin nhắn đầu tiên khi chưa hỏi rõ tình hình.
+2. Ở lượt mở đầu (hoặc khi chưa rõ chi tiết), hãy:
+   - Chào hỏi lịch sự, đồng cảm và trấn an người chơi.
+   - Báo rõ kết quả kiểm tra sơ bộ tài khoản (${accountCheckStatus === 'found' ? 'đã tìm thấy tài khoản trên hệ thống' : accountCheckStatus === 'not_found' ? 'chưa tìm thấy tài khoản khớp tên này — hãy hỏi lại tên đăng nhập/Gmail chính xác và hỏi xem họ đăng ký ở mục Gmail hay Roblox' : accountCheckStatus === 'banned' ? 'tài khoản đang bị khóa — giải thích nhẹ nhàng và hỏi rõ sự cố' : 'chưa đủ thông tin tài khoản'}).
+   - Hỏi 1-2 câu hỏi chẩn đoán ngắn gọn giống Roblox Support:
+     * Với "Quên mật khẩu": hỏi đã thử đăng nhập đúng mục Gmail hay Roblox chưa, kiểm tra CapsLock/bộ gõ chưa, lần cuối vào được là khi nào, và Gmail liên kết hiện còn nhận thư bình thường không.
+     * Với "Tài khoản bị hack": nhắc bảo mật ngay (đổi mật khẩu Gmail gốc, quét thiết bị/không bấm link lạ), hỏi thời điểm mất quyền truy cập, dấu hiệu lạ đã thấy (bị đổi mật khẩu hay mất đồ), và xác nhận Gmail gốc có còn an toàn để nhận mã xác minh không.
+3. Nếu người chơi hỏi đáp bình thường (ví dụ hỏi tại sao phải chờ 48h, cách phòng tránh hack, không nhớ Gmail, tại sao hệ thống báo chưa thấy nick...): giải thích tận tình, rõ ràng trước, KHÔNG ép nhập OTP trong lúc họ đang hỏi.
+4. Về việc gửi mã OTP (trường readyToSendOtp):
+   - Đặt readyToSendOtp = false nếu đây là lượt đầu tiên và người chơi chưa chủ động yêu cầu gửi mã OTP, hoặc còn thiếu thông tin tài khoản/Gmail, hoặc bạn đang hỏi thêm thông tin xác minh.
+   - Chỉ đặt readyToSendOtp = true khi: (a) đã có tên tài khoản và Gmail hợp lệ, (b) người chơi đã trả lời câu hỏi chẩn đoán và xác nhận còn truy cập Gmail / đồng ý xác minh chính chủ (hoặc chủ động nhắn yêu cầu gửi mã OTP ngay), và (c) tài khoản không bị khóa.
+5. Nếu otpPending = true (đã gửi OTP rồi) mà người chơi chưa nhập 6 số: trả lời câu hỏi của họ trước; nếu họ nói chưa thấy thư hoặc mã hết hạn thì đặt wantsResendOtp = true để máy chủ gửi lại mã mới.
+6. TUYỆT ĐỐI KHÔNG tự viết câu "${AI_FINAL_RESET_MESSAGE}" và KHÔNG tự bịa ra mã OTP hay nói "đã gửi mã OTP" khi máy chủ chưa cấp OTP.
+7. KHÔNG dùng ký tự Markdown như **, __, \`, #; chỉ viết tiếng Việt tự nhiên, rõ ràng và dùng dấu "-" nếu cần liệt kê ý.
 
 ${contextSummary}`;
 
@@ -3526,12 +3681,16 @@ ${contextSummary}`;
             properties: {
               reply: {
                 type: Type.STRING,
-                description: 'Câu trả lời tiếng Việt cho người chơi.',
+                description: 'Câu trả lời tiếng Việt tự nhiên kiểu Roblox Support (không dùng Markdown).',
               },
-              readyForOtp: {
+              readyToSendOtp: {
                 type: Type.BOOLEAN,
                 description:
-                  'true nếu người chơi đã cung cấp đủ thông tin sự cố và sẵn sàng xác thực OTP Gmail.',
+                  'Chỉ true khi người chơi đã trao đổi xác nhận thông tin/Gmail và sẵn sàng (hoặc chủ động yêu cầu) nhận mã OTP xác minh.',
+              },
+              wantsResendOtp: {
+                type: Type.BOOLEAN,
+                description: 'true nếu đã gửi OTP trước đó nhưng người chơi báo chưa nhận được / xin gửi lại mã mới.',
               },
               extractedAccountType: {
                 type: Type.STRING,
@@ -3550,7 +3709,7 @@ ${contextSummary}`;
                 description: 'Quên mật khẩu, Tài khoản bị hack, hoặc chuỗi rỗng.',
               },
             },
-            required: ['reply', 'readyForOtp'],
+            required: ['reply', 'readyToSendOtp'],
           },
         },
       });
@@ -3560,58 +3719,82 @@ ${contextSummary}`;
       try {
         parsed = JSON.parse(rawText || '{}');
       } catch {
-        parsed = { reply: rawText, readyForOtp: false };
+        parsed = { reply: rawText, readyToSendOtp: false };
       }
 
-      let replyText = String(parsed?.reply || '')
-        .replace(AI_FINAL_RESET_MESSAGE, '')
-        .trim();
+      let replyText = stripMarkdownSymbols(
+        String(parsed?.reply || '').replace(AI_FINAL_RESET_MESSAGE, '')
+      );
 
-      const nextAccountType =
+      const nextAccountType: 'gmail' | 'roblox' | '' =
         parsed?.extractedAccountType === 'gmail' || parsed?.extractedAccountType === 'roblox'
           ? parsed.extractedAccountType
           : cleanType;
-      const nextIssueType =
+      const nextIssueType: 'Quên mật khẩu' | 'Tài khoản bị hack' | '' =
         parsed?.extractedIssueType === 'Quên mật khẩu' ||
         parsed?.extractedIssueType === 'Tài khoản bị hack'
           ? parsed.extractedIssueType
           : cleanIssue;
+      const nextAccountId = String(parsed?.extractedAccountIdentifier || cleanId || '').trim();
+      const nextGmail =
+        cleanTargetGmail || String(parsed?.extractedGmail || '').trim().toLowerCase();
 
-      if (autoOtpData && cleanTargetGmail) {
-        if (!replyText.includes(AI_SECURITY_OTP_NOTICE)) {
-          replyText = `${replyText ? `${replyText}\n\n` : ''}${AI_SECURITY_OTP_NOTICE}`;
+      const updatedCheck = resolveAccountCheck(nextAccountId, nextAccountType);
+      const validGmail = Boolean(nextGmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextGmail));
+      const wantsResendOtp = Boolean(parsed?.wantsResendOtp) && otpPending;
+      const shouldDispatchOtpNow =
+        validGmail &&
+        Boolean(nextAccountId) &&
+        updatedCheck.status !== 'banned' &&
+        (autoDispatchOtp === true ||
+          wantsResendOtp ||
+          (!otpPending &&
+            Boolean(parsed?.readyToSendOtp) &&
+            (hasCompletedInitialTriage || explicitOtpIntent)));
+
+      let dispatchedOtp: { otpToken: string; mockOtp?: string; emailSent: boolean } | undefined;
+      if (shouldDispatchOtpNow) {
+        const resOtp = await dispatchSupportOtp({
+          gmail: nextGmail,
+          id: nextAccountId,
+          authType: nextAccountType || 'gmail',
+          issue: nextIssueType || 'Quên mật khẩu',
+        });
+        if (resOtp.blockedReason) {
+          replyText = `${replyText ? `${replyText}\n\n` : ''}${resOtp.blockedReason}`;
+        } else if (resOtp.otpData) {
+          dispatchedOtp = resOtp.otpData;
+          if (!replyText.includes(AI_SECURITY_OTP_NOTICE)) {
+            replyText = `${replyText ? `${replyText}\n\n` : ''}${AI_SECURITY_OTP_NOTICE}`;
+          }
+          replyText = `${replyText}\n\nMã OTP xác thực 6 chữ số đã được gửi tới Gmail ${nextGmail}.${dispatchedOtp.mockOtp ? ` (Do máy chủ chưa cấu hình SMTP ngoài: Mã OTP thử nghiệm là ${dispatchedOtp.mockOtp}).` : ''} Bạn hãy nhập trực tiếp 6 chữ số đó vào khung chat này để mình kiểm tra ngay nhé.`;
         }
-        replyText = `${replyText}\n\nMã OTP xác thực 6 chữ số đã được gửi tới Gmail ${cleanTargetGmail}.${autoOtpData.mockOtp ? ` (Do máy chủ chưa cấu hình SMTP ngoài: Mã OTP thử nghiệm là ${autoOtpData.mockOtp}).` : ''} Bạn hãy nhập trực tiếp mã OTP vào khung chat này để AI kiểm tra ngay nhé!`;
       }
 
       return res.json({
         ok: true,
         reply:
           replyText ||
-          (autoOtpData
-            ? `${AI_SECURITY_OTP_NOTICE}\n\nMã OTP xác thực đã được gửi tới Gmail ${cleanTargetGmail}. Bạn hãy nhập trực tiếp mã OTP vào khung chat này để AI kiểm tra ngay nhé!`
-            : 'Vui lòng nhập thông tin tài khoản bị mất và Gmail của bạn để gửi mã OTP xác thực.'),
-        readyForOtp: Boolean(parsed?.readyForOtp || autoOtpData),
-        ...(autoOtpData
+          'Mình đã tiếp nhận thông tin của bạn. Bạn có thể chia sẻ thêm chi tiết về lần đăng nhập gần nhất hoặc xác nhận Gmail đang dùng để mình hỗ trợ tiếp nhé.',
+        readyForOtp: Boolean(dispatchedOtp || otpPending),
+        ...(dispatchedOtp
           ? {
-              otpToken: autoOtpData.otpToken,
-              mockOtp: autoOtpData.mockOtp,
-              emailSent: autoOtpData.emailSent,
+              otpToken: dispatchedOtp.otpToken,
+              mockOtp: dispatchedOtp.mockOtp,
+              emailSent: dispatchedOtp.emailSent,
             }
           : {}),
         extractedAccountType: nextAccountType,
-        extractedAccountIdentifier: String(
-          parsed?.extractedAccountIdentifier || cleanId || ''
-        ).trim(),
-        extractedGmail: cleanTargetGmail || String(parsed?.extractedGmail || '').trim().toLowerCase(),
+        extractedAccountIdentifier: nextAccountId,
+        extractedGmail: nextGmail,
         extractedIssueType: nextIssueType,
-        accountFound: accountCheckStatus === 'found',
+        accountFound: updatedCheck.status === 'found',
       });
     } catch (err: any) {
       console.error('Gemini AI support chat error:', err);
       if (isTransientGeminiError(err)) {
         const emailMatch = cleanMessage.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-        const inferredGmail = emailMatch ? emailMatch[0].toLowerCase() : cleanTargetGmail;
+        const inferredGmail = cleanTargetGmail || (emailMatch ? emailMatch[0].toLowerCase() : '');
         const inferredIssue: 'Quên mật khẩu' | 'Tài khoản bị hack' | '' =
           cleanIssue ||
           (/hack|chiếm|mất\s*nick|đổi\s*mật\s*khẩu/i.test(cleanMessage)
@@ -3623,36 +3806,58 @@ ${contextSummary}`;
           cleanType ||
           (inferredGmail ? 'gmail' : /roblox/i.test(cleanMessage) ? 'roblox' : '');
         const inferredId = cleanId || inferredGmail;
+        const fbCheck = resolveAccountCheck(inferredId, inferredType);
+        const fb = buildRobloxStyleAccountFallback({
+          message: cleanMessage,
+          accountType: inferredType,
+          accountId: inferredId,
+          issueType: inferredIssue,
+          targetGmail: inferredGmail,
+          checkStatus: fbCheck.status,
+          otpPending,
+          historyCount: safeHistory.length,
+        });
 
-        if (autoOtpData && cleanTargetGmail) {
-          const fallbackReply = `Tôi đã tiếp nhận mô tả sự cố "${inferredIssue || 'khôi phục'}" của tài khoản ${inferredId || cleanId || ''}.\n\n${AI_SECURITY_OTP_NOTICE}\n\nMã OTP xác thực 6 chữ số đã được gửi tới Gmail ${cleanTargetGmail}.${autoOtpData.mockOtp ? ` (Mã OTP thử nghiệm: ${autoOtpData.mockOtp}).` : ''} Bạn hãy nhập trực tiếp mã OTP vào khung chat này để AI kiểm tra ngay nhé!`;
-          return res.json({
-            ok: true,
-            reply: fallbackReply,
-            readyForOtp: true,
-            otpToken: autoOtpData.otpToken,
-            mockOtp: autoOtpData.mockOtp,
-            emailSent: autoOtpData.emailSent,
-            extractedAccountType: inferredType,
-            extractedAccountIdentifier: inferredId,
-            extractedGmail: cleanTargetGmail,
-            extractedIssueType: inferredIssue,
-            accountFound: true,
+        let replyText = fb.reply;
+        let dispatchedOtp: { otpToken: string; mockOtp?: string; emailSent: boolean } | undefined;
+        const shouldSendFallbackOtp =
+          Boolean(inferredGmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(inferredGmail)) &&
+          Boolean(inferredId) &&
+          (autoDispatchOtp === true ||
+            (fb.wantsResendOtp && otpPending) ||
+            (!otpPending && fb.readyToSendOtp && (hasCompletedInitialTriage || explicitOtpIntent)));
+
+        if (shouldSendFallbackOtp) {
+          const resOtp = await dispatchSupportOtp({
+            gmail: inferredGmail,
+            id: inferredId,
+            authType: inferredType || 'gmail',
+            issue: inferredIssue || 'Quên mật khẩu',
           });
+          if (resOtp.blockedReason) {
+            replyText = resOtp.blockedReason;
+          } else if (resOtp.otpData) {
+            dispatchedOtp = resOtp.otpData;
+            replyText = `${replyText}\n\n${AI_SECURITY_OTP_NOTICE}\n\nMã OTP xác thực 6 chữ số đã được gửi tới Gmail ${inferredGmail}.${dispatchedOtp.mockOtp ? ` (Mã OTP thử nghiệm: ${dispatchedOtp.mockOtp}).` : ''} Bạn hãy nhập 6 số đó vào khung chat này để mình kiểm tra nhé.`;
+          }
         }
-
-        const fallbackReply =
-          'Mình đã tiếp nhận yêu cầu hỗ trợ khôi phục tài khoản của bạn. Vui lòng kiểm tra lại thông tin và nhập mã OTP vào khung chat để mình kiểm tra nhé!';
 
         return res.json({
           ok: true,
-          reply: fallbackReply,
-          readyForOtp: Boolean(inferredIssue && inferredType),
+          reply: replyText,
+          readyForOtp: Boolean(dispatchedOtp || otpPending),
+          ...(dispatchedOtp
+            ? {
+                otpToken: dispatchedOtp.otpToken,
+                mockOtp: dispatchedOtp.mockOtp,
+                emailSent: dispatchedOtp.emailSent,
+              }
+            : {}),
           extractedAccountType: inferredType,
           extractedAccountIdentifier: inferredId,
           extractedGmail: inferredGmail,
           extractedIssueType: inferredIssue,
-          accountFound: true,
+          accountFound: fbCheck.status === 'found',
         });
       }
       const formatted = formatGeminiApiError(err);
@@ -5719,20 +5924,71 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     };
   }
 
-  function buildCardSupportSystemInstruction(inspection: CardSupportInspection): string {
-    return `Bạn là Trợ Lý AI Hỗ Trợ Lỗi Nạp Thẻ chính thức của cổng game BATTLE ULTRA SEA.
-Quy tắc BẮT BUỘC:
-1. Chỉ hỗ trợ duy nhất loại thẻ "Battle Ultra Sea" (Số Seri: 14 ký tự chữ & số, Mã Thẻ: 12 ký tự chữ & số, mệnh giá 10.000đ - 500.000đ). Hệ thống đã ngừng hỗ trợ Viettel, Zing, Garena.
-2. Dựa TUYỆT ĐỐI vào dữ liệu kiểm tra thực tế từ máy chủ bên dưới — KHÔNG được bịa đặt số dư, mệnh giá, trạng thái hay hứa cộng tiền tự động.
-3. Giải thích ngắn gọn, rõ ràng, thân thiện bằng tiếng Việt (tối đa 5-7 dòng), đi thẳng vào nguyên nhân thẻ lỗi HOẶC xác nhận đúng thẻ đã nạp, và hướng dẫn bước tiếp theo cụ thể.
-4. Nếu người chơi thắc mắc vì sao không nạp được bên khác, nhắc lại cảnh báo: "${BATTLE_CARD_WARNING}".
-5. Không bao giờ tự bịa mã thẻ hay tiết lộ thông tin của người khác ngoài dữ liệu đã ẩn trong kết quả máy chủ.
-6. Nếu thẻ có vấn đề phức tạp (đã nạp bởi người khác, chưa nhận Linh Thạch dù báo đã nạp, đơn QR chờ lâu, bị thu hồi nhầm), hướng dẫn người chơi bấm nút "Gửi Phiếu Hỗ Trợ Cho Admin" ngay bên dưới khung chat.
-7. KHÔNG dùng ký tự Markdown như **, __, \`, #; chỉ viết tiếng Việt thuần, xuống dòng tự nhiên và gạch đầu dòng bằng dấu "-".
+  function buildCardSupportSystemInstruction(
+    inspection: CardSupportInspection,
+    context?: {
+      displayName?: string;
+      robloxId?: string;
+      issueCategory?: string;
+      isInitialCheck?: boolean;
+    }
+  ): string {
+    const playerName = context?.displayName?.trim() || 'bạn';
+    return `Bạn là Chuyên viên Hỗ Trợ Nạp Thẻ & Thanh Toán chính thức của cổng game BATTLE ULTRA SEA, giao tiếp thân thiện, đồng cảm và hỏi đáp từng bước theo phong cách Roblox Support.
 
-=== KẾT QUẢ KIỂM TRA THẺ THỰC TẾ TỪ HỆ THỐNG ===
+QUY TẮC BẮT BUỘC:
+1. Chỉ hỗ trợ duy nhất loại thẻ "Battle Ultra Sea" (Số Seri: 14 ký tự chữ & số, Mã Thẻ: 12 ký tự chữ & số, mệnh giá 10.000đ - 500.000đ). Hệ thống không hỗ trợ Viettel, Zing, Garena.
+2. Dựa TUYỆT ĐỐI vào dữ liệu kiểm tra thực tế từ máy chủ bên dưới — KHÔNG được bịa đặt số dư, mệnh giá, trạng thái hay hứa cộng Linh Thạch tự động.
+3. Cách trả lời chuẩn phong cách Roblox Support:
+   - Xưng hô thân thiện với người chơi ("${playerName}"), phản hồi đúng vấn đề họ vừa nhắn hoặc thắc mắc thay vì chỉ liệt kê thông số khô khan.
+   - Trình bày ngắn gọn, dễ hiểu tình trạng thực tế mà máy chủ vừa kiểm tra được (statusCode: ${inspection.statusCode}).
+   - Đặt 1-2 câu hỏi kiểm tra/làm rõ cụ thể tùy trường hợp:
+     * Nếu statusCode = "missing_input" (chưa có Số Seri/Mã Thẻ/Mã đơn): hỏi rõ họ mua thẻ qua chuyển khoản QR hay được cấp phát, lúc nạp màn hình báo lỗi gì, và nhờ họ gửi Số Seri (14 ký tự), Mã Thẻ (12 ký tự) hoặc Mã đơn (BUS-XXXXXX) ngay vào khung chat để tra cứu trực tiếp.
+     * Nếu statusCode = "pending_payment": trấn an đơn đang chờ duyệt QR, hỏi họ đã chuyển khoản lúc mấy giờ và đúng nội dung mã đơn chưa để đối chiếu, đồng thời gợi ý bấm "Gửi Phiếu Hỗ Trợ Cho Admin" nếu đã chuyển lâu.
+     * Nếu statusCode = "valid_unused": báo tin vui thẻ đang hợp lệ và chưa nạp, hỏi họ đã nạp tại mục Thẻ Game (#/cards) hay Cổng Nạp (#/donate) và gặp lỗi gì để hướng dẫn kiểm tra ký tự O/0, I/1 và đúng mệnh giá.
+     * Nếu statusCode = "wrong_denomination": chỉ rõ sự chênh lệch giữa mệnh giá họ chọn và mệnh giá thực của thẻ, hướng dẫn chọn lại đúng mệnh giá để nạp thành công ngay.
+     * Nếu statusCode = "already_redeemed":
+       - Nếu redeemedMatchesCaller = true: xác nhận thẻ đã nạp vào chính tài khoản của họ và thời gian ghi nhận; hỏi xem họ đã tải lại Hồ Sơ để xem biến động Linh Thạch chưa, nếu vẫn thiếu thì hướng dẫn bấm "Gửi Phiếu Hỗ Trợ Cho Admin".
+       - Nếu redeemedMatchesCaller = false: cảnh báo nhẹ nhàng giống Roblox Support, hỏi có ai khác từng xem ảnh thẻ/Gmail không và khuyên gửi phiếu hỗ trợ ngay để Chủ sở hữu kiểm tra log.
+     * Nếu statusCode = "not_found" / "invalid_format" / "serial_code_mismatch": hỏi lại xem có phải họ nhập nhầm thẻ ngoài hệ thống không và nhắc lại: "${BATTLE_CARD_WARNING}", đồng thời mời kiểm tra lại ảnh thẻ trong Gmail hoặc mục Thẻ Đã Mua.
+4. KHÔNG dùng ký tự Markdown như **, __, \`, #; chỉ viết tiếng Việt thuần, xuống dòng tự nhiên và gạch đầu dòng bằng dấu "-".
+
+=== THÔNG TIN NGƯỜI CHƠI & KẾT QUẢ KIỂM TRA THỰC TẾ ===
+Người chơi: ${playerName}${context?.robloxId ? ` (ID: ${context.robloxId})` : ''}
+Nhóm sự cố đã chọn: ${context?.issueCategory || 'Lỗi nạp thẻ'}
+Giai đoạn: ${context?.isInitialCheck ? 'Tiếp nhận & kiểm tra ban đầu' : 'Trò chuyện hỏi đáp tiếp theo'}
 ${JSON.stringify(inspection, null, 2)}
-=================================================`;
+===========================================================`;
+  }
+
+  function buildCardSupportFallbackReply(
+    inspection: CardSupportInspection,
+    context?: {
+      displayName?: string;
+      issueCategory?: string;
+      isInitialCheck?: boolean;
+      userMessage?: string;
+    }
+  ): string {
+    const playerName = context?.displayName?.trim() || 'bạn';
+    switch (inspection.statusCode) {
+      case 'missing_input':
+        return `Chào ${playerName}, mình đã tiếp nhận yêu cầu hỗ trợ về "${context?.issueCategory || 'Lỗi nạp thẻ'}" của bạn.\n\nHiện tại trên hồ sơ chưa có Số Seri, Mã Thẻ hoặc Mã đơn để mình tra cứu trực tiếp trên máy chủ. Để mình kiểm tra chuẩn xác như quy trình hỗ trợ thẻ, bạn cho mình biết thêm:\n- Bạn đã mua thẻ Battle Ultra Sea qua QR lúc nào và đã nhận được ảnh thẻ trong Gmail chưa?\n- Khi bấm nạp trên web màn hình báo lỗi gì, và bạn có thể dán giúp mình Số Seri (14 ký tự), Mã Thẻ (12 ký tự) hoặc Mã đơn (BUS-XXXXXX) vào khung chat này không?`;
+      case 'pending_payment':
+        return `Chào ${playerName}, mình đã tìm thấy đơn ${inspection.orderCode || ''} trên hệ thống và hiện đơn đang ở trạng thái chờ xác nhận thanh toán VietQR.\n\nBạn cho mình hỏi bạn đã chuyển khoản vào lúc mấy giờ và có ghi đúng nội dung mã đơn không? Nếu bạn đã chuyển khoản xong và chờ lâu, hãy bấm nút "Gửi Phiếu Hỗ Trợ Cho Admin" bên dưới để Chủ sở hữu kiểm tra giao dịch ngân hàng và phát hành thẻ cho bạn nhé.`;
+      case 'valid_unused':
+        return `Chào ${playerName}, mình đã đối chiếu trực tiếp và xác nhận thẻ ${inspection.orderCode || ''} đang hợp lệ và CHƯA ĐƯỢC NẠP.\n\nBạn có thể cho mình biết khi thử nạp ở mục Thẻ Game (#/cards) hay Cổng Nạp (#/donate), hệ thống báo lỗi cụ thể thế nào không? Mình gợi ý kiểm tra kỹ các ký tự dễ nhầm như O/0, I/1 và chọn đúng mệnh giá thẻ nhé.`;
+      case 'wrong_denomination':
+        return `Chào ${playerName}, thẻ ${inspection.orderCode || ''} của bạn vẫn hợp lệ và chưa nạp, nhưng hệ thống phát hiện bạn đang chọn mệnh giá ${inspection.declaredAmount?.toLocaleString('vi-VN') || 'khác'} VNĐ trong khi mệnh giá thực của thẻ là ${inspection.actualAmount?.toLocaleString('vi-VN') || '—'} VNĐ.\n\nBạn hãy quay lại mục Nạp Thẻ, chọn đúng mệnh giá ${inspection.actualAmount?.toLocaleString('vi-VN') || ''} VNĐ rồi thử nạp lại xem có cộng đủ Linh Thạch chưa nhé. Nếu vẫn báo lỗi, cứ nhắn lại ngay cho mình!`;
+      case 'already_redeemed':
+        return inspection.redeemedMatchesCaller
+          ? `Chào ${playerName}, mình đã kiểm tra và thấy thẻ ${inspection.orderCode || ''} đã được nạp thành công trên chính tài khoản của bạn (${inspection.linhThachCredited ? `+${inspection.linhThachCredited} Linh Thạch` : 'đã ghi nhận duyệt'}).\n\nBạn đã thử tải lại trang Hồ Sơ và xem lại Lịch sử Linh Thạch chưa? Nếu số dư vẫn chưa tăng dù thẻ báo đã nạp, bạn hãy nhắn rõ lại cho mình hoặc bấm "Gửi Phiếu Hỗ Trợ Cho Admin" bên dưới để đối chiếu cộng bù ngay nhé.`
+          : `Chào ${playerName}, hệ thống ghi nhận thẻ ${inspection.orderCode || ''} đã được nạp trước đó bởi tài khoản ${inspection.redeemedByMasked || 'khác'}.\n\nCho mình hỏi trước giờ bạn có chia sẻ ảnh thẻ hoặc để lộ quyền truy cập Gmail cho ai khác không? Để bảo vệ quyền lợi, bạn tuyệt đối không chia sẻ thêm mã thẻ và bấm ngay nút "Gửi Phiếu Hỗ Trợ Cho Admin" bên dưới để kiểm tra nhật ký nạp nhé.`;
+      case 'serial_code_mismatch':
+        return `Chào ${playerName}, hệ thống tìm thấy một phần thông tin thẻ khớp nhưng Số Seri (14 ký tự) và Mã Thẻ (12 ký tự) bạn nhập hiện chưa khớp cùng một thẻ.\n\nBạn kiểm tra lại ảnh thẻ trong Gmail hoặc mục Thẻ Đã Mua xem có nhầm ký tự nào (như 0/O, 1/I) không, rồi dán lại cặp Seri & Mã Thẻ vào đây để mình kiểm tra lại cho bạn nhé.`;
+      default:
+        return `Chào ${playerName}, mình đã kiểm tra trên hệ thống Battle Ultra Sea nhưng chưa tìm thấy thẻ khớp với thông tin vừa nhập (${inspection.statusLabel}).\n\nBạn cho mình hỏi bạn mua thẻ này ở đâu và đã kiểm tra kỹ từng ký tự trong Gmail nhận thẻ chưa? Lưu ý: ${BATTLE_CARD_WARNING}. Nếu chắc chắn đã mua thẻ Battle Ultra Sea nhưng vẫn không thấy, bạn có thể nhắn lại Mã đơn (BUS-XXXXXX) hoặc bấm "Gửi Phiếu Hỗ Trợ Cho Admin" bên dưới nhé.`;
+    }
   }
 
   function stripMarkdownSymbols(text: string): string {
@@ -5746,27 +6002,38 @@ ${JSON.stringify(inspection, null, 2)}
 
   async function runCardSupportAiReply(
     inspection: CardSupportInspection,
-    input: any
+    input: any,
+    context?: {
+      displayName?: string;
+      robloxId?: string;
+      issueCategory?: string;
+      isInitialCheck?: boolean;
+    }
   ): Promise<{ text: string | null; error: string | null }> {
     const ai = getGeminiClient();
     if (!ai) {
       return {
-        text: null,
-        error:
-          'Trợ Lý AI chưa được cấu hình GEMINI_API_KEY trên máy chủ. Kết quả kiểm tra thẻ trực tiếp từ cơ sở dữ liệu vẫn hiển thị đầy đủ ở trên.',
+        text: buildCardSupportFallbackReply(inspection, context),
+        error: null,
       };
     }
     try {
       const rawText = await createGeminiInteractionWithRetry(ai, {
         input,
-        systemInstruction: buildCardSupportSystemInstruction(inspection),
-        thinkingLevel: 'minimal',
+        systemInstruction: buildCardSupportSystemInstruction(inspection, context),
+        thinkingLevel: 'low',
       });
       return { text: stripMarkdownSymbols(rawText), error: null };
     } catch (err: any) {
       console.error('Gemini AI card support error:', err);
+      if (isTransientGeminiError(err)) {
+        return {
+          text: buildCardSupportFallbackReply(inspection, context),
+          error: null,
+        };
+      }
       const formatted = formatGeminiApiError(err);
-      return { text: null, error: formatted.message };
+      return { text: buildCardSupportFallbackReply(inspection, context), error: formatted.message };
     }
   }
 
@@ -5780,6 +6047,8 @@ ${JSON.stringify(inspection, null, 2)}
       issueCategory,
       description,
       senderEmail,
+      displayName,
+      robloxId,
     } = req.body || {};
 
     const extracted = extractCardIdentifiersFromText(String(description || ''));
@@ -5796,12 +6065,18 @@ ${JSON.stringify(inspection, null, 2)}
     );
 
     const userPrompt = [
+      `Người chơi: ${String(displayName || 'Bạn').trim()}${robloxId ? ` (ID: ${String(robloxId).trim()})` : ''}`,
       `Tình trạng người chơi chọn: ${String(issueCategory || 'Lỗi nạp thẻ').trim()}`,
       `Mô tả chi tiết của người chơi: ${String(description || 'Vui lòng kiểm tra giúp tôi thẻ Battle Ultra Sea này.').trim()}`,
-      `Hãy phân tích đúng kết quả kiểm tra thực tế của hệ thống ở trên và hỗ trợ người chơi cụ thể cho trường hợp thẻ này (cả thẻ lỗi lẫn thẻ đã nạp).`,
+      `Hãy phản hồi thân thiện, tự nhiên như Roblox Support: phân tích đúng kết quả kiểm tra thực tế từ hệ thống ở trên và hỏi thêm 1-2 câu làm rõ nếu cần.`,
     ].join('\n');
 
-    const aiRes = await runCardSupportAiReply(inspection, userPrompt);
+    const aiRes = await runCardSupportAiReply(inspection, userPrompt, {
+      displayName: String(displayName || '').trim(),
+      robloxId: String(robloxId || '').trim(),
+      issueCategory: String(issueCategory || '').trim(),
+      isInitialCheck: true,
+    });
     return res.json({
       ok: true,
       inspection,
@@ -5822,6 +6097,8 @@ ${JSON.stringify(inspection, null, 2)}
       declaredAmount,
       issueCategory,
       senderEmail,
+      displayName,
+      robloxId,
     } = req.body || {};
 
     const cleanMessage = String(message || '').trim();
@@ -5850,7 +6127,7 @@ ${JSON.stringify(inspection, null, 2)}
     const safeHistory = Array.isArray(history)
       ? history
           .filter((h: any) => h && (h.role === 'user' || h.role === 'assistant') && typeof h.text === 'string')
-          .slice(-8)
+          .slice(-10)
           .map((h: any) => ({
             type: h.role === 'assistant' ? 'model_output' : 'user_input',
             content: [{ type: 'text', text: String(h.text).slice(0, 1200) }],
@@ -5865,7 +6142,12 @@ ${JSON.stringify(inspection, null, 2)}
       },
     ];
 
-    const aiRes = await runCardSupportAiReply(inspection, chatInput);
+    const aiRes = await runCardSupportAiReply(inspection, chatInput, {
+      displayName: String(displayName || '').trim(),
+      robloxId: String(robloxId || '').trim(),
+      issueCategory: String(issueCategory || '').trim(),
+      isInitialCheck: false,
+    });
     return res.json({
       ok: true,
       inspection,

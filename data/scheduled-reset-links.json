@@ -8,11 +8,11 @@
     "baseUrl": "http://127.0.0.1:3000",
     "requestedAt": "2026-12-15T12:16:20.413Z",
     "sendAt": "2026-12-17T12:16:20.413Z",
-    "status": "pending",
+    "status": "failed",
     "sentAt": null,
     "expiresAt": null,
-    "attempts": 0,
-    "nextRetryAt": null,
-    "lastError": null
+    "attempts": 1,
+    "nextRetryAt": "2026-12-25T00:55:34.061Z",
+    "lastError": "Chưa cấu hình SMTP_USER / SMTP_PASS trên máy chủ."
   }
 ]

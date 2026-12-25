@@ -177,6 +177,8 @@ export function CardSupportAiView({
             issueCategory: initialIssueCategory,
             description: initialDescription,
             senderEmail,
+            displayName,
+            robloxId,
           }),
         });
         const data = await readJsonSafe<{
@@ -253,6 +255,8 @@ export function CardSupportAiView({
           declaredAmount,
           issueCategory: initialIssueCategory,
           senderEmail,
+          displayName,
+          robloxId,
         }),
       });
       const data = await readJsonSafe<{
@@ -366,7 +370,7 @@ export function CardSupportAiView({
           Phiếu Hỗ Trợ Lỗi Nạp Thẻ · Kiểm Tra AI Trực Tiếp
         </h1>
         <p className="text-xs text-slate-400">
-          Đối chiếu trực tiếp thẻ <strong className="text-cyan-300">Battle Ultra Sea</strong> trên máy chủ cho cả thẻ lỗi lẫn thẻ đã nạp thành công
+          Đối chiếu trực tiếp thẻ <strong className="text-cyan-300">Battle Ultra Sea</strong> trên máy chủ và hỏi đáp từng bước theo quy trình hỗ trợ chuẩn
         </p>
       </div>
 

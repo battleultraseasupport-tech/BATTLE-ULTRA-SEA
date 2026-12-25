@@ -654,7 +654,7 @@ export function SupportView({
   };
 
   const startDedicatedAiRecovery = async (userDescription: string) => {
-    const greetingText = `Xin chào ${displayName.trim() || 'bạn'}! Tôi là Trợ Lý AI Khôi Phục Tài Khoản BATTLE ULTRA SEA. Tôi đã tiếp nhận yêu cầu hỗ trợ sự cố "${loginIssueType}" của tài khoản ${loginAccountIdentifier.trim()} (${loginAccountType === 'gmail' ? 'Gmail' : 'Roblox'}).`;
+    const greetingText = `Xin chào ${displayName.trim() || 'bạn'}! Mình là Chuyên viên AI Hỗ Trợ Tài Khoản BATTLE ULTRA SEA. Mình đã tiếp nhận mô tả sự cố "${loginIssueType}" cho tài khoản ${loginAccountIdentifier.trim()} (${loginAccountType === 'gmail' ? 'Gmail' : 'Roblox'}).`;
     const greetingMsg: AiChatMessage = {
       id: `ai-welcome-${Date.now()}`,
       role: 'assistant',
@@ -670,6 +670,9 @@ export function SupportView({
     setDedicatedAiView(true);
     setAiError(null);
     setAiSending(true);
+    setAiOtpToken('');
+    setAiOtpMockCode(null);
+    setAiReadyForOtp(false);
 
     const targetGmail =
       loginAccountType === 'gmail' && loginAccountIdentifier.trim()
@@ -693,7 +696,7 @@ export function SupportView({
           accountIdentifier: loginAccountIdentifier.trim(),
           issueType: loginIssueType,
           gmail: targetGmail,
-          autoDispatchOtp: true,
+          autoDispatchOtp: false,
         }),
       });
 
@@ -725,7 +728,7 @@ export function SupportView({
       const replyText =
         data.ok && data.reply
           ? data.reply
-          : `Tôi đã tiếp nhận chi tiết mô tả của bạn về sự cố "${loginIssueType}" của tài khoản ${loginAccountIdentifier.trim()}.\n\nCHÚNG TÔI SẼ GỬI 1 MÃ XÁC THỰC ĐỂ KHỚP VỚI GMAIL CỦA BẠN TRÁNH BỊ KẺ XẤU CHIẾM ĐOẠT\n\nMã OTP xác thực đã được gửi tới Gmail ${targetGmail}. Bạn hãy nhập trực tiếp mã OTP vào khung chat này để AI kiểm tra ngay nhé!`;
+          : `Mình đã ghi nhận sự cố "${loginIssueType}" của tài khoản ${loginAccountIdentifier.trim()}.\n\nĐể hỗ trợ đúng bước như quy trình tài khoản, bạn cho mình hỏi nhanh:\n- Lần cuối bạn đăng nhập thành công vào tài khoản là khoảng khi nào?\n- Bạn hiện vẫn đang giữ quyền truy cập Gmail ${targetGmail || 'đã liên kết'} bình thường chứ?`;
 
       setAiMessages((prev) => [
         ...prev,
@@ -741,7 +744,7 @@ export function SupportView({
         {
           id: `ai-reply-fallback-${Date.now() + 2}`,
           role: 'assistant',
-          text: `Tôi đã tiếp nhận chi tiết mô tả của bạn về sự cố "${loginIssueType}" của tài khoản ${loginAccountIdentifier.trim()}.\n\nCHÚNG TÔI SẼ GỬI 1 MÃ XÁC THỰC ĐỂ KHỚP VỚI GMAIL CỦA BẠN TRÁNH BỊ KẺ XẤU CHIẾM ĐOẠT\n\nMã OTP xác thực đã được gửi tới Gmail ${targetGmail}. Bạn hãy nhập trực tiếp mã OTP vào khung chat này để AI kiểm tra ngay nhé!`,
+          text: `Mình đã tiếp nhận mô tả sự cố "${loginIssueType}" của tài khoản ${loginAccountIdentifier.trim()}.\n\nTrước khi tiến hành bước xác minh, bạn cho mình biết thêm lần cuối bạn vào được tài khoản là khi nào và hộp thư ${targetGmail || 'Gmail liên kết'} hiện vẫn nhận thư bình thường chứ?`,
         },
       ]);
     } finally {
@@ -842,6 +845,7 @@ export function SupportView({
         readyForOtp?: boolean;
         otpToken?: string;
         mockOtp?: string;
+        emailSent?: boolean;
         scheduledReset?: {
           id: string;
           targetIdentifier: string;
@@ -905,6 +909,9 @@ export function SupportView({
       }
       if (data.mockOtp) {
         setAiOtpMockCode(data.mockOtp);
+      }
+      if (typeof data.emailSent === 'boolean') {
+        setAiOtpEmailSent(data.emailSent);
       }
 
       if (
@@ -1154,10 +1161,10 @@ export function SupportView({
             </div>
           )}
           <h1 className="mt-2 font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white">
-            Trợ Lý AI Khôi Phục Tài Khoản Tự Động
+            Trợ Lý AI Hỗ Trợ Tài Khoản
           </h1>
           <p className="mt-1 text-xs text-slate-400 max-w-xl">
-            Trò chuyện với AI · Xác thực chính chủ qua OTP Gmail · Tự động gửi link khôi phục sau 48H (Link có hiệu lực trong 15 phút)
+            Hỏi đáp &amp; kiểm tra sự cố từng bước theo quy trình hỗ trợ chuẩn · Chỉ xác minh OTP Gmail khi bạn sẵn sàng
           </p>
         </div>
 
@@ -1201,10 +1208,10 @@ export function SupportView({
               </div>
               <div>
                 <h3 className="text-sm sm:text-base font-bold text-white">
-                  Hộp Thoại Trợ Lý AI Khôi Phục Tài Khoản
+                  Hộp Thoại Chuyên Viên AI Hỗ Trợ Tài Khoản
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  AI đang xử lý chi tiết mô tả và đồng hành xác minh tài khoản của bạn
+                  AI sẽ trò chuyện, hỏi rõ tình huống và chỉ gửi mã OTP khi cần xác minh chính chủ
                 </p>
               </div>
             </div>
@@ -1270,6 +1277,41 @@ export function SupportView({
             </div>
           )}
 
+          {!aiScheduledResult && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-700/80 bg-[#071222]/90 px-3.5 py-2.5 text-xs">
+              {aiOtpToken ? (
+                <div className="text-slate-300">
+                  <span className="font-semibold text-emerald-300">Đang chờ xác minh Gmail:</span>{' '}
+                  {aiOtpEmailSent
+                    ? `Nhập mã OTP 6 chữ số đã gửi tới ${aiOtpGmail || senderEmail} vào khung chat bên dưới, hoặc hỏi thêm AI nếu chưa thấy thư.`
+                    : `Máy chủ chưa bật SMTP ngoài — mã thử nghiệm: `}
+                  {!aiOtpEmailSent && aiOtpMockCode && (
+                    <strong className="font-mono text-amber-300">{aiOtpMockCode}</strong>
+                  )}
+                </div>
+              ) : (
+                <span className="text-slate-400">
+                  Bạn có thể trò chuyện hỏi đáp với AI trước, hoặc bấm gửi mã OTP khi đã sẵn sàng xác minh tài khoản.
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={aiOtpSending || aiSending}
+                onClick={() => void handleRequestAiOtp()}
+                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-emerald-400/60 bg-emerald-500/15 px-3 py-1 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>
+                  {aiOtpSending
+                    ? 'Đang gửi OTP...'
+                    : aiOtpToken
+                    ? 'Gửi lại mã OTP'
+                    : 'Gửi mã OTP xác minh'}
+                </span>
+              </button>
+            </div>
+          )}
+
           {/* User Input Bar (Enter messages or 6-digit OTP directly in chat) */}
           <div className="flex items-center gap-2">
             <input
@@ -1287,8 +1329,8 @@ export function SupportView({
                 aiScheduledResult
                   ? 'Khung chat đã khóa, đang tự động quay lại trang thông báo...'
                   : aiOtpToken
-                  ? 'Nhập mã OTP 6 chữ số vào đây để AI kiểm tra...'
-                  : 'Nhắn tin với Trợ Lý AI...'
+                  ? 'Nhắn hỏi AI hoặc nhập mã OTP 6 chữ số để xác minh...'
+                  : 'Trả lời AI hoặc đặt câu hỏi về tài khoản của bạn...'
               }
               className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#071222] px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
             />
