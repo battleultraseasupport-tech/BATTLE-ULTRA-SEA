@@ -369,9 +369,18 @@ export function DonateView({
           ok?: boolean;
           order?: any;
           credited?: boolean;
+          expired?: boolean;
           profile?: any;
           error?: string;
         }>(res);
+        if (res.status === 404 || data.expired) {
+          setQrOrder(null);
+          setQrOrderNotice({
+            ok: false,
+            text: data.error || 'Đơn nạp QR đã hết hạn (quá 12 giờ chưa thanh toán) và đã được tự động xóa.',
+          });
+          return;
+        }
         if (!res.ok || !data.ok || !data.order) return;
         setQrOrder(data.order);
         if (data.credited || data.order.status === 'credited') {
@@ -1176,7 +1185,7 @@ export function DonateView({
                   ) : (
                     <>
                       <Clock className="h-4 w-4 text-amber-300" />
-                      <span>Đơn {qrOrder.orderCode} đang chờ chuyển khoản (tự kiểm tra mỗi 5 giây)</span>
+                      <span>Đơn {qrOrder.orderCode} đang chờ chuyển khoản (tự kiểm tra mỗi 5 giây · tự xóa sau 12 giờ)</span>
                     </>
                   )}
                 </div>

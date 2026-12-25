@@ -415,7 +415,14 @@ export function BattleUltraSeaCardsView({
         if (!res.ok || !Array.isArray(data.cards)) return;
         setMyCards(data.cards);
         const matched = data.cards.find((c) => c.id === pendingQrOrder.order.id);
-        if (!matched) return;
+        if (!matched) {
+          setPendingQrOrder(null);
+          setBuyNotice({
+            ok: false,
+            text: `Đơn ${pendingQrOrder.order.orderCode} đã quá 12 giờ chưa thanh toán và đã được tự động xóa.`,
+          });
+          return;
+        }
         if (matched.status === 'issued' || matched.status === 'redeemed') {
           setPendingQrOrder(null);
           setPurchasedCard(matched);
@@ -1233,7 +1240,7 @@ export function BattleUltraSeaCardsView({
                 </div>
 
                 <p className="text-[11px] text-slate-400">
-                  Hệ thống tự động kiểm tra giao dịch ngân hàng mỗi 5 giây. Nhập đúng STK{' '}
+                  Hệ thống tự động kiểm tra giao dịch ngân hàng mỗi 5 giây (đơn chờ thanh toán sẽ <strong>tự động xóa sau 12 giờ</strong> nếu chưa thanh toán). Nhập đúng STK{' '}
                   <strong className="font-mono text-amber-300">{bankInfo.accountNo}</strong> và nội dung{' '}
                   <strong className="font-mono text-white">{pendingQrOrder.order.orderCode}</strong> (hoặc quét mã QR ở trên để tự điền sẵn) — thẻ Battle Ultra Sea (Số Seri 14 ký tự + Mã Thẻ 12 ký tự) sẽ được phát hành ngay và gửi về Gmail{' '}
                   <strong className="text-slate-200">{pendingQrOrder.order.recipientEmail}</strong>.

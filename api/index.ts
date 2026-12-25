@@ -4971,6 +4971,55 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     }
   });
 
+  const PENDING_PAYMENT_TTL_MS = 12 * 60 * 60 * 1000;
+
+  function isPendingOrderExpired(status: unknown, createdAt: unknown, nowMs = Date.now()): boolean {
+    if (status !== 'pending_payment') return false;
+    const createdMs = Date.parse(String(createdAt || ''));
+    if (!Number.isFinite(createdMs)) return false;
+    return nowMs - createdMs >= PENDING_PAYMENT_TTL_MS;
+  }
+
+  function pruneExpiredPendingDonateOrders(): DonateQrOrderRecord[] {
+    const orders = readJson<DonateQrOrderRecord[]>('donate-orders.json', []);
+    const nowMs = Date.now();
+    const kept = orders.filter((o) => !isPendingOrderExpired(o?.status, o?.createdAt, nowMs));
+    if (kept.length !== orders.length) {
+      writeJson('donate-orders.json', kept);
+    }
+    return kept;
+  }
+
+  function pruneExpiredPendingBattleCards(): BattleUltraSeaCardRecord[] {
+    const cards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+    const nowMs = Date.now();
+    const kept = cards.filter((c) => !isPendingOrderExpired(c?.status, c?.createdAt, nowMs));
+    if (kept.length !== cards.length) {
+      writeJson('battle-cards.json', kept);
+    }
+    return kept;
+  }
+
+  if (!process.env.VERCEL) {
+    try {
+      pruneExpiredPendingDonateOrders();
+      pruneExpiredPendingBattleCards();
+    } catch {
+      // Ignore startup cleanup error
+    }
+    const cleanupTimer = setInterval(() => {
+      try {
+        pruneExpiredPendingDonateOrders();
+        pruneExpiredPendingBattleCards();
+      } catch {
+        // Ignore periodic cleanup error
+      }
+    }, 15 * 60 * 1000);
+    if (typeof cleanupTimer.unref === 'function') {
+      cleanupTimer.unref();
+    }
+  }
+
   app.post('/api/donate/qr-order', async (req, res) => {
     const auth = getAuthUser(req);
     if (!auth) {
@@ -5000,7 +5049,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       });
     }
 
-    const orders = readJson<DonateQrOrderRecord[]>('donate-orders.json', []);
+    const orders = pruneExpiredPendingDonateOrders();
     const existingCodes = new Set(orders.map((o) => String(o.digits || '').trim()));
     let digits = '';
     for (let i = 0; i < 40; i++) {
@@ -5050,14 +5099,14 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     if (!auth) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
-    const initialOrders = readJson<DonateQrOrderRecord[]>('donate-orders.json', []);
+    const initialOrders = pruneExpiredPendingDonateOrders();
     if (
       (process.env.BANK_HISTORY_API_URL || '').trim() &&
       initialOrders.some((o) => o.status === 'pending_payment')
     ) {
       await syncCustomBankHistoryApi(false).catch(() => null);
     }
-    const orders = readJson<DonateQrOrderRecord[]>('donate-orders.json', []);
+    const orders = pruneExpiredPendingDonateOrders();
     const filteredOrders = orders
       .filter(
         (o) =>
@@ -5088,10 +5137,13 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       return res.status(401).json({ error: 'Unauthorized' });
     }
     const orderId = String(req.params.id || '').trim();
-    const initialOrders = readJson<DonateQrOrderRecord[]>('donate-orders.json', []);
+    const initialOrders = pruneExpiredPendingDonateOrders();
     const existing = initialOrders.find((o) => o.id === orderId);
     if (!existing) {
-      return res.status(404).json({ error: 'Không tìm thấy đơn nạp QR.' });
+      return res.status(404).json({
+        error: 'Đơn nạp QR không tồn tại hoặc đã tự động xóa do quá 12 giờ chưa thanh toán.',
+        expired: true,
+      });
     }
     const isSameOwner =
       String(existing.userIdentifier || '').trim().toLowerCase() ===
@@ -5108,8 +5160,14 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       await syncCustomBankHistoryApi(true).catch(() => null);
     }
 
-    const updatedOrders = readJson<DonateQrOrderRecord[]>('donate-orders.json', []);
-    const rawLatest = updatedOrders.find((o) => o.id === orderId) || existing;
+    const updatedOrders = pruneExpiredPendingDonateOrders();
+    const rawLatest = updatedOrders.find((o) => o.id === orderId);
+    if (!rawLatest) {
+      return res.status(404).json({
+        error: 'Đơn nạp QR đã hết hạn (quá 12 giờ chưa thanh toán) và đã được tự động xóa.',
+        expired: true,
+      });
+    }
     const latest =
       rawLatest.status === 'pending_payment'
         ? { ...rawLatest, qrUrl: await buildVietQrDataUrl(rawLatest.amount, rawLatest.orderCode) }
@@ -6102,7 +6160,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     const buyerDisplayName =
       String(profiles[pKey]?.displayName || '').trim() || auth.user.identifier;
 
-    const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+    const battleCards = pruneExpiredPendingBattleCards();
     const nowIso = new Date().toISOString();
     const orderCode = `BUS-${crypto.randomInt(100000, 999999)}`;
 
@@ -6149,14 +6207,14 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     if (!auth) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
-    const initialCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+    const initialCards = pruneExpiredPendingBattleCards();
     if (
       (process.env.BANK_HISTORY_API_URL || '').trim() &&
       initialCards.some((c) => c.status === 'pending_payment')
     ) {
       await syncCustomBankHistoryApi(false).catch(() => null);
     }
-    const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+    const battleCards = pruneExpiredPendingBattleCards();
     const myCards = battleCards.filter(
       (c) =>
         String(c.buyerIdentifier || '').trim().toLowerCase() ===
@@ -6172,14 +6230,14 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     if (!auth) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
-    const initialCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+    const initialCards = pruneExpiredPendingBattleCards();
     if (
       (process.env.BANK_HISTORY_API_URL || '').trim() &&
       initialCards.some((c) => c.status === 'pending_payment')
     ) {
       await syncCustomBankHistoryApi(true).catch(() => null);
     }
-    const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+    const battleCards = pruneExpiredPendingBattleCards();
     const myCards = battleCards.filter(
       (c) =>
         String(c.buyerIdentifier || '').trim().toLowerCase() ===
@@ -6198,14 +6256,14 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     if (!isOwnerIdentifier(auth.user.identifier)) {
       return res.status(403).json({ error: 'Quyền Quản Lý Thẻ trong mục Mua Thẻ đã khóa đối với Admin. Chỉ Chủ sở hữu (Owner) mới có quyền truy cập.' });
     }
-    const initialCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+    const initialCards = pruneExpiredPendingBattleCards();
     if (
       (process.env.BANK_HISTORY_API_URL || '').trim() &&
       initialCards.some((c) => c.status === 'pending_payment')
     ) {
       await syncCustomBankHistoryApi(false).catch(() => null);
     }
-    const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+    const battleCards = pruneExpiredPendingBattleCards();
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     return res.json({
       ok: true,
@@ -6573,7 +6631,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       let emailSent: boolean | undefined;
 
       if (busMatch) {
-        const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+        const battleCards = pruneExpiredPendingBattleCards();
         const idx = battleCards.findIndex(
           (c) => String(c.orderCode || '').trim().toUpperCase() === `BUS-${busMatch[1]}`
         );
@@ -6596,7 +6654,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
           }
         }
       } else if (napMatch) {
-        const donateOrders = readJson<DonateQrOrderRecord[]>('donate-orders.json', []);
+        const donateOrders = pruneExpiredPendingDonateOrders();
         const digits = napMatch[1];
         const idx = donateOrders.findIndex(
           (o) =>
