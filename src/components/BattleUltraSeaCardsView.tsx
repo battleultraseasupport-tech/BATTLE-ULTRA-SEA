@@ -193,18 +193,21 @@ export function BattleUltraSeaCardsView({
   } | null>(null);
   const [qrImgError, setQrImgError] = useState(false);
   const [checkingPendingQr, setCheckingPendingQr] = useState(false);
+  const buyReqSeqRef = useRef(0);
   const [bankInfo, setBankInfo] = useState<{
     bankCode: string;
     bankBin: string;
     bankLabel: string;
     accountNo: string;
+    qrAccountNo?: string;
     accountName: string;
     configured: boolean;
   }>({
     bankCode: '970422',
     bankBin: '970422',
     bankLabel: 'MBBank',
-    accountNo: 'VQRQAOSEW9987',
+    accountNo: '37083266778899',
+    qrAccountNo: 'VQRQAOSEW9987',
     accountName: 'TRAN THAI TOAN',
     configured: true,
   });
@@ -527,90 +530,104 @@ export function BattleUltraSeaCardsView({
     return () => window.removeEventListener('hashchange', syncFromHash);
   }, []);
 
-  const handleBuySubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBuyNotice(null);
-    setPurchasedCard(null);
-    setPendingQrOrder(null);
-    setQrImgError(false);
+  const createBattleCardQrOrder = useCallback(
+    async (targetAmount: number) => {
+      setBuyNotice(null);
+      setPurchasedCard(null);
+      setPendingQrOrder(null);
+      setQrImgError(false);
 
-    if (!currentUser) {
-      setBuyNotice({
-        ok: false,
-        text: 'Bạn cần đăng nhập tài khoản để mua thẻ Battle Ultra Sea.',
-      });
-      return;
-    }
-
-    const cleanEmail = buyEmail.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setBuyNotice({
-        ok: false,
-        text: 'Vui lòng nhập địa chỉ Gmail hợp lệ để nhận thông báo Mã thẻ và Số seri.',
-      });
-      return;
-    }
-
-    setBuySubmitting(true);
-    try {
-      const res = await authFetch('/api/battle-cards/purchase', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          amount: buyAmount,
-          recipientEmail: cleanEmail,
-          paymentMethod: 'qr',
-        }),
-      });
-      const data = await readJsonSafe<{
-        ok?: boolean;
-        pending?: boolean;
-        card?: BattleUltraSeaCardRecord;
-        order?: BattleUltraSeaCardRecord;
-        qrUrl?: string;
-        bankInfo?: typeof bankInfo;
-        profile?: UserProfile;
-        message?: string;
-        error?: string;
-      }>(res);
-
-      if (!res.ok || !data.ok) {
-        setBuyNotice({ ok: false, text: data.error || 'Không thể hoàn tất mua thẻ.' });
+      if (!currentUser) {
+        setBuyNotice({
+          ok: false,
+          text: 'Bạn cần đăng nhập tài khoản để mua thẻ Battle Ultra Sea.',
+        });
         return;
       }
 
-      if (data.bankInfo) {
-        setBankInfo(data.bankInfo);
-      }
-      if (data.pending && data.order && data.qrUrl) {
-        setQrImgError(false);
-        setPendingQrOrder({ order: data.order, qrUrl: data.qrUrl });
+      const cleanEmail = buyEmail.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
         setBuyNotice({
-          ok: true,
-          text:
-            data.message ||
-            'Đã tạo đơn mua thẻ QR. Sau khi xác nhận chuyển khoản, hệ thống sẽ gửi Mã thẻ & Số seri về Gmail.',
+          ok: false,
+          text: 'Vui lòng nhập địa chỉ Gmail hợp lệ để nhận thông báo Mã thẻ và Số seri.',
         });
-      } else if (data.card) {
-        setPurchasedCard(data.card);
-        if (data.profile && onProfileUpdated) {
-          onProfileUpdated(data.profile);
-        }
-        setBuyNotice({
-          ok: true,
-          text:
-            data.message ||
-            'Giao dịch thành công! Mã thẻ (12 ký tự) và Số seri (14 ký tự) đã sẵn sàng.',
-        });
+        return;
       }
 
-      void fetchMyCards();
-      if (canManageAdminCards) void fetchAdminCards();
-    } catch {
-      setBuyNotice({ ok: false, text: 'Lỗi kết nối máy chủ khi mua thẻ.' });
-    } finally {
-      setBuySubmitting(false);
-    }
+      const seq = ++buyReqSeqRef.current;
+      setBuySubmitting(true);
+      try {
+        const res = await authFetch('/api/battle-cards/purchase', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            amount: targetAmount,
+            recipientEmail: cleanEmail,
+            paymentMethod: 'qr',
+          }),
+        });
+        const data = await readJsonSafe<{
+          ok?: boolean;
+          pending?: boolean;
+          card?: BattleUltraSeaCardRecord;
+          order?: BattleUltraSeaCardRecord;
+          qrUrl?: string;
+          bankInfo?: typeof bankInfo;
+          profile?: UserProfile;
+          message?: string;
+          error?: string;
+        }>(res);
+
+        if (seq !== buyReqSeqRef.current) return;
+
+        if (!res.ok || !data.ok) {
+          setBuyNotice({ ok: false, text: data.error || 'Không thể hoàn tất mua thẻ.' });
+          return;
+        }
+
+        if (data.bankInfo) {
+          setBankInfo(data.bankInfo);
+        }
+        if (data.pending && data.order && data.qrUrl) {
+          setQrImgError(false);
+          setPendingQrOrder({ order: data.order, qrUrl: data.qrUrl });
+          setBuyNotice({
+            ok: true,
+            text:
+              data.message ||
+              'Đã tạo đơn mua thẻ QR. Sau khi xác nhận chuyển khoản, hệ thống sẽ gửi Mã thẻ & Số seri về Gmail.',
+          });
+        } else if (data.card) {
+          setPurchasedCard(data.card);
+          if (data.profile && onProfileUpdated) {
+            onProfileUpdated(data.profile);
+          }
+          setBuyNotice({
+            ok: true,
+            text:
+              data.message ||
+              'Giao dịch thành công! Mã thẻ (12 ký tự) và Số seri (14 ký tự) đã sẵn sàng.',
+          });
+        }
+
+        void fetchMyCards();
+        if (canManageAdminCards) void fetchAdminCards();
+      } catch {
+        if (seq === buyReqSeqRef.current) {
+          setBuyNotice({ ok: false, text: 'Lỗi kết nối máy chủ khi mua thẻ.' });
+        }
+      } finally {
+        if (seq === buyReqSeqRef.current) {
+          setBuySubmitting(false);
+        }
+      }
+    },
+    [currentUser, buyEmail, authFetch, onProfileUpdated, fetchMyCards, canManageAdminCards, fetchAdminCards]
+  );
+
+  const handleBuySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await createBattleCardQrOrder(buyAmount);
   };
 
   const executeRedeem = useCallback(
@@ -996,7 +1013,17 @@ export function BattleUltraSeaCardsView({
                       <button
                         key={val}
                         type="button"
-                        onClick={() => setBuyAmount(val)}
+                        onClick={() => {
+                          setBuyAmount(val);
+                          if (pendingQrOrder && pendingQrOrder.order.amount !== val) {
+                            const cleanEmail = buyEmail.trim().toLowerCase();
+                            if (currentUser && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+                              void createBattleCardQrOrder(val);
+                            } else {
+                              setPendingQrOrder(null);
+                            }
+                          }
+                        }}
                         className={`rounded-xl border p-3 text-center transition-all cursor-pointer ${
                           selected
                             ? 'border-cyan-400 bg-cyan-500/20 text-white shadow-lg shadow-cyan-500/15'
@@ -1173,46 +1200,28 @@ export function BattleUltraSeaCardsView({
                   )}
                 </div>
 
-                <div className="text-xs font-bold text-slate-300">
-                  {bankInfo.bankLabel} · STK:{' '}
-                  <span className="font-mono text-amber-300">{bankInfo.accountNo}</span>
-                  {bankInfo.accountName ? (
-                    <span className="text-slate-400"> · {bankInfo.accountName}</span>
-                  ) : null}
+                <div className="space-y-1.5 text-xs font-bold text-slate-300">
+                  <div>
+                    {bankInfo.bankLabel} · STK:{' '}
+                    <span className="font-mono text-amber-300 select-all">{bankInfo.accountNo}</span>
+                    {bankInfo.accountName ? (
+                      <span className="text-slate-400"> · {bankInfo.accountName}</span>
+                    ) : null}
+                  </div>
+                  <div>
+                    Nội dung chuyển khoản:{' '}
+                    <span className="font-mono text-pink-300 tracking-wider select-all">
+                      {pendingQrOrder.order.orderCode}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     type="button"
-                    onClick={() => void copyText('qr-order', pendingQrOrder.order.orderCode)}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-pink-400/60 bg-pink-500/20 px-3.5 text-xs font-bold text-pink-100 hover:bg-pink-500/30 cursor-pointer"
-                  >
-                    {copiedKey === 'qr-order' ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-400" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                    <span>
-                      {copiedKey === 'qr-order' ? 'Đã chép nội dung' : `Chép: ${pendingQrOrder.order.orderCode}`}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void copyText('qr-phone', bankInfo.accountNo)}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-400/60 bg-amber-500/15 px-3.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25 cursor-pointer"
-                  >
-                    {copiedKey === 'qr-phone' ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-400" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                    <span>{copiedKey === 'qr-phone' ? 'Đã chép STK' : `STK: ${bankInfo.accountNo}`}</span>
-                  </button>
-                  <button
-                    type="button"
                     disabled={checkingPendingQr}
                     onClick={() => void checkPendingQrOrder(true)}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-400/70 bg-emerald-500/20 px-3.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30 cursor-pointer disabled:opacity-50"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-400/70 bg-emerald-500/20 px-4 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30 cursor-pointer disabled:opacity-50"
                   >
                     {checkingPendingQr ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1224,8 +1233,9 @@ export function BattleUltraSeaCardsView({
                 </div>
 
                 <p className="text-[11px] text-slate-400">
-                  Hệ thống tự động kiểm tra giao dịch ngân hàng mỗi 5 giây. Sau khi nhận tiền khớp mã{' '}
-                  <strong className="font-mono text-white">{pendingQrOrder.order.orderCode}</strong>, thẻ Battle Ultra Sea (Số Seri 14 ký tự + Mã Thẻ 12 ký tự) sẽ được phát hành ngay và gửi về Gmail{' '}
+                  Hệ thống tự động kiểm tra giao dịch ngân hàng mỗi 5 giây. Nhập đúng STK{' '}
+                  <strong className="font-mono text-amber-300">{bankInfo.accountNo}</strong> và nội dung{' '}
+                  <strong className="font-mono text-white">{pendingQrOrder.order.orderCode}</strong> (hoặc quét mã QR ở trên để tự điền sẵn) — thẻ Battle Ultra Sea (Số Seri 14 ký tự + Mã Thẻ 12 ký tự) sẽ được phát hành ngay và gửi về Gmail{' '}
                   <strong className="text-slate-200">{pendingQrOrder.order.recipientEmail}</strong>.
                 </p>
               </div>

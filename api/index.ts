@@ -4850,6 +4850,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
   function getBankQrConfig() {
     const rawBank = (process.env.BANK_CODE || process.env.VIETQR_BANK_ID || '').trim();
     const rawAccountNo = (process.env.BANK_ACCOUNT_NO || process.env.VIETQR_ACCOUNT_NO || '').trim();
+    const rawQrAccountNo = (process.env.BANK_QR_ACCOUNT_NO || '').trim();
     const rawAccountName = (process.env.BANK_ACCOUNT_NAME || process.env.VIETQR_ACCOUNT_NAME || '').trim();
     const rawDisplayName = (process.env.BANK_DISPLAY_NAME || '').trim();
 
@@ -4859,7 +4860,10 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
 
     const bankBin = mapped?.bin || (normalizedBankKey ? rawBank.replace(/[^A-Za-z0-9]/g, '') : '970422');
     const bankLabel = rawDisplayName || mapped?.label || (rawBank ? rawBank : 'MBBank');
-    const accountNo = (rawAccountNo || 'VQRQAOSEW9987').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    const accountNo = (rawAccountNo || '37083266778899').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    const qrAccountNo = (rawQrAccountNo || rawAccountNo || 'VQRQAOSEW9987')
+      .replace(/[^A-Za-z0-9]/g, '')
+      .toUpperCase();
     const accountName = rawAccountName
       ? stripVietnameseDiacritics(rawAccountName).toUpperCase().replace(/[^A-Z0-9\s]/g, '').trim()
       : 'TRAN THAI TOAN';
@@ -4869,6 +4873,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       bankBin,
       bankLabel,
       accountNo,
+      qrAccountNo,
       accountName,
       configured,
     };
@@ -4897,7 +4902,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       .trim()
       .slice(0, 25);
 
-    const beneficiary = emvTlv('00', cfg.bankBin) + emvTlv('01', cfg.accountNo);
+    const beneficiary = emvTlv('00', cfg.bankBin) + emvTlv('01', cfg.qrAccountNo);
     const merchantInfo = emvTlv('00', 'A000000727') + emvTlv('01', beneficiary) + emvTlv('02', 'QRIBFTTA');
 
     let payload = '';
@@ -4919,7 +4924,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
   function buildVietQrImageUrl(amount: number, addInfo: string): string {
     const cfg = getBankQrConfig();
     return `https://img.vietqr.io/image/${encodeURIComponent(cfg.bankBin)}-${encodeURIComponent(
-      cfg.accountNo
+      cfg.qrAccountNo
     )}-compact2.png?amount=${Math.max(0, Math.floor(amount))}&addInfo=${encodeURIComponent(
       addInfo
     )}&accountName=${encodeURIComponent(cfg.accountName)}`;

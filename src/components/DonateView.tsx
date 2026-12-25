@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { ArrowLeft, Bot, Check, Clock, Copy, CreditCard, Eye, EyeOff, Loader2, QrCode, RefreshCw, ShieldCheck, ShoppingBag, Wallet, AlertTriangle, CheckCircle2, XCircle, Wrench } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { ArrowLeft, Bot, Clock, CreditCard, Eye, EyeOff, Loader2, QrCode, RefreshCw, ShieldCheck, ShoppingBag, Wallet, AlertTriangle, CheckCircle2, XCircle, Wrench } from 'lucide-react';
 import {
   BATTLE_CARD_DENOMINATIONS,
   BATTLE_CARD_TYPE_LABEL,
@@ -45,8 +45,6 @@ export function DonateView({
   onProfileUpdated,
 }: DonateViewProps) {
   const [activeTab, setActiveTab] = useState<'card' | 'qr'>('card');
-  const [copiedPhone, setCopiedPhone] = useState(false);
-  const [copiedCode, setCopiedCode] = useState(false);
   const [donateCode, setDonateCode] = useState('482910');
   const [donateAmount, setDonateAmount] = useState('50000');
   const [qrError, setQrError] = useState(false);
@@ -64,18 +62,22 @@ export function DonateView({
   const [qrOrderCreating, setQrOrderCreating] = useState(false);
   const [qrOrderChecking, setQrOrderChecking] = useState(false);
   const [qrOrderNotice, setQrOrderNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const createOrderReqRef = useRef(0);
+  const customAmountDebounceRef = useRef<number | null>(null);
   const [bankInfo, setBankInfo] = useState<{
     bankCode: string;
     bankBin: string;
     bankLabel: string;
     accountNo: string;
+    qrAccountNo?: string;
     accountName: string;
     configured: boolean;
   }>({
     bankCode: '970422',
     bankBin: '970422',
     bankLabel: 'MBBank',
-    accountNo: 'VQRQAOSEW9987',
+    accountNo: '37083266778899',
+    qrAccountNo: 'VQRQAOSEW9987',
     accountName: 'TRAN THAI TOAN',
     configured: true,
   });
@@ -271,16 +273,6 @@ export function DonateView({
     };
   }, [currentUser, cardSerial, cardPin, authToken, onRecoverToken]);
 
-  const handleCopyPhone = async () => {
-    try {
-      await navigator.clipboard.writeText(bankInfo.accountNo);
-      setCopiedPhone(true);
-      setTimeout(() => setCopiedPhone(false), 2500);
-    } catch {
-      // Ignore
-    }
-  };
-
   const transferContent = qrOrder ? qrOrder.orderCode : `NAP${donateCode}`;
   const parsedAmount = qrOrder ? qrOrder.amount : Number(donateAmount) || 50000;
   const parsedCardAmount = cardAmount === '0' ? 0 : Number(cardAmount) || 50000;
@@ -290,70 +282,73 @@ export function DonateView({
   // VietQR dynamic QR code URL embedding real money amount & addInfo
   const dynamicVietQrUrl =
     qrOrder?.qrUrl ||
-    `https://img.vietqr.io/image/${encodeURIComponent(bankInfo.bankBin)}-${encodeURIComponent(
-      bankInfo.accountNo
-    )}-compact2.png?amount=${parsedAmount}&addInfo=${encodeURIComponent(
-      transferContent
-    )}&accountName=${encodeURIComponent(bankInfo.accountName)}`;
+    `/api/bank/qr.png?amount=${parsedAmount}&addInfo=${encodeURIComponent(transferContent)}`;
 
-  const handleCopyCode = async () => {
-    try {
-      await navigator.clipboard.writeText(transferContent);
-      setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 2500);
-    } catch {
-      // Ignore
-    }
-  };
-
-  const handleCreateQrDonateOrder = async (customAmount?: number) => {
-    setQrOrderNotice(null);
-    setQrError(false);
-    if (!currentUser) {
-      setQrOrderNotice({
-        ok: false,
-        text: 'Vui lòng đăng nhập tài khoản trước khi tạo mã QR để hệ thống tự động cộng Linh Thạch đúng tài khoản.',
-      });
-      return;
-    }
-    const targetAmount = Math.floor(customAmount ?? (Number(donateAmount) || 0));
-    if (!Number.isFinite(targetAmount) || targetAmount < 1000) {
-      setQrOrderNotice({ ok: false, text: 'Số tiền nạp tối thiểu là 1.000 VNĐ.' });
-      return;
-    }
-    setQrOrderCreating(true);
-    try {
-      const sendReq = (tokenValue: string) =>
-        apiFetch('/api/donate/qr-order', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(tokenValue ? { Authorization: `Bearer ${tokenValue}` } : {}),
-          },
-          body: JSON.stringify({ amount: targetAmount }),
+  const handleCreateQrDonateOrder = useCallback(
+    async (customAmount?: number) => {
+      setQrOrderNotice(null);
+      setQrError(false);
+      if (!currentUser) {
+        setQrOrderNotice({
+          ok: false,
+          text: 'Vui lòng đăng nhập tài khoản trước khi tạo mã QR để hệ thống tự động cộng Linh Thạch đúng tài khoản.',
         });
-      let res = await sendReq(authToken);
-      if (res.status === 401 && onRecoverToken) {
-        const recovered = await onRecoverToken();
-        if (recovered) res = await sendReq(recovered);
-      }
-      const data = await readJsonSafe<{ ok?: boolean; order?: any; bankInfo?: typeof bankInfo; error?: string }>(res);
-      if (!res.ok || !data.ok || !data.order) {
-        setQrOrderNotice({ ok: false, text: data.error || 'Không thể tạo đơn nạp QR.' });
         return;
       }
-      if (data.bankInfo) setBankInfo(data.bankInfo);
-      setQrOrder(data.order);
-      setQrOrderNotice({
-        ok: true,
-        text: `Đã tạo mã đơn nạp tự động ${data.order.orderCode} (${Number(data.order.amount).toLocaleString('vi-VN')} VNĐ = +${data.order.linhThachAmount} Linh Thạch).`,
-      });
-    } catch {
-      setQrOrderNotice({ ok: false, text: 'Lỗi kết nối máy chủ khi tạo đơn nạp QR.' });
-    } finally {
-      setQrOrderCreating(false);
-    }
-  };
+      const targetAmount = Math.floor(customAmount ?? (Number(donateAmount) || 0));
+      if (!Number.isFinite(targetAmount) || targetAmount < 1000) {
+        setQrOrderNotice({ ok: false, text: 'Số tiền nạp tối thiểu là 1.000 VNĐ.' });
+        return;
+      }
+      const reqId = ++createOrderReqRef.current;
+      setQrOrderCreating(true);
+      try {
+        const sendReq = (tokenValue: string) =>
+          apiFetch('/api/donate/qr-order', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(tokenValue ? { Authorization: `Bearer ${tokenValue}` } : {}),
+            },
+            body: JSON.stringify({ amount: targetAmount }),
+          });
+        let res = await sendReq(authToken);
+        if (res.status === 401 && onRecoverToken) {
+          const recovered = await onRecoverToken();
+          if (recovered) res = await sendReq(recovered);
+        }
+        const data = await readJsonSafe<{ ok?: boolean; order?: any; bankInfo?: typeof bankInfo; error?: string }>(res);
+        if (reqId !== createOrderReqRef.current) return;
+        if (!res.ok || !data.ok || !data.order) {
+          setQrOrderNotice({ ok: false, text: data.error || 'Không thể tạo đơn nạp QR.' });
+          return;
+        }
+        if (data.bankInfo) setBankInfo(data.bankInfo);
+        setQrOrder(data.order);
+        setQrOrderNotice({
+          ok: true,
+          text: `Đã tạo mã đơn nạp tự động ${data.order.orderCode} (${Number(data.order.amount).toLocaleString('vi-VN')} VNĐ = +${data.order.linhThachAmount} Linh Thạch).`,
+        });
+      } catch {
+        if (reqId === createOrderReqRef.current) {
+          setQrOrderNotice({ ok: false, text: 'Lỗi kết nối máy chủ khi tạo đơn nạp QR.' });
+        }
+      } finally {
+        if (reqId === createOrderReqRef.current) {
+          setQrOrderCreating(false);
+        }
+      }
+    },
+    [currentUser, donateAmount, authToken, onRecoverToken]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (customAmountDebounceRef.current !== null) {
+        window.clearTimeout(customAmountDebounceRef.current);
+      }
+    };
+  }, []);
 
   const handleCheckQrDonateOrder = useCallback(
     async (manual = false) => {
@@ -1084,9 +1079,13 @@ export function DonateView({
                     key={val}
                     type="button"
                     onClick={() => {
+                      if (customAmountDebounceRef.current !== null) {
+                        window.clearTimeout(customAmountDebounceRef.current);
+                        customAmountDebounceRef.current = null;
+                      }
                       setDonateAmount(val);
-                      if (qrOrder && qrOrder.amount !== Number(val)) {
-                        setQrOrder(null);
+                      if (currentUser && (!qrOrder || qrOrder.amount !== Number(val) || qrOrder.status !== 'pending_payment')) {
+                        void handleCreateQrDonateOrder(Number(val));
                       }
                     }}
                     className={`rounded-xl border px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
@@ -1106,9 +1105,17 @@ export function DonateView({
                 step="1000"
                 value={donateAmount}
                 onChange={(e) => {
-                  setDonateAmount(e.target.value);
-                  if (qrOrder && qrOrder.amount !== (Number(e.target.value) || 0)) {
-                    setQrOrder(null);
+                  const nextVal = e.target.value;
+                  setDonateAmount(nextVal);
+                  if (customAmountDebounceRef.current !== null) {
+                    window.clearTimeout(customAmountDebounceRef.current);
+                    customAmountDebounceRef.current = null;
+                  }
+                  const numeric = Math.floor(Number(nextVal) || 0);
+                  if (currentUser && Number.isFinite(numeric) && numeric >= 1000 && (!qrOrder || qrOrder.amount !== numeric)) {
+                    customAmountDebounceRef.current = window.setTimeout(() => {
+                      void handleCreateQrDonateOrder(numeric);
+                    }, 550);
                   }
                 }}
                 placeholder="Hoặc nhập số tiền tùy chỉnh..."
@@ -1200,37 +1207,19 @@ export function DonateView({
 
                 <div className="text-xs font-bold text-slate-300">
                   {bankInfo.bankLabel} · STK:{' '}
-                  <span className="text-amber-300 font-mono">{bankInfo.accountNo}</span>
+                  <span className="text-amber-300 font-mono select-all">{bankInfo.accountNo}</span>
                   {bankInfo.accountName ? (
                     <span className="text-slate-400"> · {bankInfo.accountName}</span>
                   ) : null}
                 </div>
 
-                <div className="flex flex-wrap items-center justify-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyPhone()}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-400/15 px-3 py-1 text-xs font-bold text-amber-200 hover:bg-amber-400/25 cursor-pointer shrink-0"
-                  >
-                    {copiedPhone ? (
-                      <>
-                        <Check className="h-3.5 w-3.5 text-emerald-400" />
-                        <span>Đã chép STK</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5" />
-                        <span>STK: {bankInfo.accountNo}</span>
-                      </>
-                    )}
-                  </button>
-
-                  {qrOrder.status === 'pending_payment' && (
+                {qrOrder.status === 'pending_payment' && (
+                  <div className="flex flex-wrap items-center justify-center gap-2.5">
                     <button
                       type="button"
                       disabled={qrOrderChecking}
                       onClick={() => void handleCheckQrDonateOrder(true)}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-400/70 bg-emerald-500/20 px-3.5 py-1 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30 cursor-pointer disabled:opacity-50"
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-400/70 bg-emerald-500/20 px-4 py-1 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30 cursor-pointer disabled:opacity-50"
                     >
                       {qrOrderChecking ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1239,8 +1228,8 @@ export function DonateView({
                       )}
                       <span>{qrOrderChecking ? 'Đang kiểm tra...' : 'Tôi đã chuyển · Kiểm tra ngay'}</span>
                     </button>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="rounded-2xl border border-slate-700/80 bg-[#071222] p-5 text-center space-y-2">
@@ -1272,31 +1261,14 @@ export function DonateView({
                   </button>
                 </div>
 
-                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 rounded-xl border border-slate-700 bg-[#0b1628] p-3.5">
-                  <span className="font-mono text-xl sm:text-2xl font-black text-pink-300 tracking-[0.2em]">
+                <div className="flex items-center justify-center rounded-xl border border-slate-700 bg-[#0b1628] p-3.5">
+                  <span className="font-mono text-xl sm:text-2xl font-black text-pink-300 tracking-[0.2em] select-all">
                     {transferContent}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyCode()}
-                    className="inline-flex min-h-[40px] w-full sm:w-auto items-center justify-center gap-1.5 rounded-xl border border-pink-400/70 bg-pink-500/20 px-4 py-2 text-xs font-bold text-pink-200 hover:bg-pink-500/30 cursor-pointer shrink-0 shadow-sm"
-                  >
-                    {copiedCode ? (
-                      <>
-                        <Check className="h-4 w-4 text-emerald-400" />
-                        <span>Đã sao chép nội dung</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-4 w-4" />
-                        <span>Sao chép nội dung chuyển khoản</span>
-                      </>
-                    )}
-                  </button>
                 </div>
 
                 <p className="text-[11px] text-slate-400 leading-relaxed">
-                  * Khi bạn quét mã QR trên bằng ứng dụng ngân hàng hoặc ví điện tử, số tiền <strong className="text-emerald-300">{parsedAmount.toLocaleString('vi-VN')} VNĐ</strong> và nội dung <strong className="text-slate-200 font-mono">{transferContent}</strong> sẽ được điền sẵn để tự động cộng Linh Thạch.
+                  * Nhập đúng STK <strong className="text-amber-300 font-mono">{bankInfo.accountNo}</strong> ({bankInfo.bankLabel} · {bankInfo.accountName}), số tiền <strong className="text-emerald-300">{parsedAmount.toLocaleString('vi-VN')} VNĐ</strong> và nội dung <strong className="text-slate-200 font-mono">{transferContent}</strong> (hoặc quét mã QR ở trên để tự điền sẵn) — hệ thống sẽ tự động cộng Linh Thạch.
                 </p>
               </div>
             )}
