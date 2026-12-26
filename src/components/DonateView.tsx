@@ -281,7 +281,7 @@ export function DonateView({
     };
   }, [currentUser, cardSerial, cardPin, authToken, onRecoverToken]);
 
-  const transferContent = qrOrder ? qrOrder.orderCode : `NAP${donateCode}`;
+  const transferContent = qrOrder ? qrOrder.orderCode : `Donate-${donateCode}`;
   const parsedAmount = qrOrder ? qrOrder.amount : Number(donateAmount) || 50000;
   const parsedCardAmount = cardAmount === '0' ? 0 : Number(cardAmount) || 50000;
   const linhThachEarned = qrOrder ? qrOrder.linhThachAmount : Math.floor(parsedAmount / 1000);

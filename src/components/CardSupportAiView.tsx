@@ -618,39 +618,6 @@ export function CardSupportAiView({
           </button>
         </div>
 
-        {/* 3-step Roblox Support Progress */}
-        <div className="grid grid-cols-3 gap-2 text-[11px] font-semibold">
-          <div
-            className={`rounded-lg border px-2.5 py-1.5 text-center transition-colors ${
-              !otpToken && !issuedTicket
-                ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-200'
-                : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-            }`}
-          >
-            1. Thu thập thông tin
-          </div>
-          <div
-            className={`rounded-lg border px-2.5 py-1.5 text-center transition-colors ${
-              issuedTicket
-                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                : otpToken
-                ? 'border-amber-400/60 bg-amber-500/15 text-amber-200'
-                : 'border-slate-700/70 bg-[#071222] text-slate-500'
-            }`}
-          >
-            2. Xác thực OTP Gmail
-          </div>
-          <div
-            className={`rounded-lg border px-2.5 py-1.5 text-center transition-colors ${
-              issuedTicket
-                ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
-                : 'border-slate-700/70 bg-[#071222] text-slate-500'
-            }`}
-          >
-            3. Gửi phiếu &amp; Đánh giá
-          </div>
-        </div>
-
         <div className="h-72 sm:h-80 overflow-y-auto space-y-3 rounded-xl border border-slate-800 bg-[#071222] p-4">
           {messages.map((msg) => (
             <div
@@ -696,29 +663,6 @@ export function CardSupportAiView({
         {chatError && (
           <div className="rounded-xl border border-red-500/50 bg-red-950/40 px-3.5 py-2.5 text-xs text-red-200">
             {chatError}
-          </div>
-        )}
-
-        {!issuedTicket && otpToken && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-2.5 text-xs">
-            <div className="text-slate-200">
-              <span className="font-semibold text-amber-300">Đang chờ xác thực OTP:</span>{' '}
-              {otpEmailSent
-                ? `Nhập mã 6 chữ số đã gửi tới ${contactEmail} vào khung chat bên dưới.`
-                : `Máy chủ chưa bật SMTP — mã OTP thử nghiệm: `}
-              {!otpEmailSent && otpMockCode && (
-                <strong className="font-mono text-amber-300">{otpMockCode}</strong>
-              )}
-            </div>
-            <button
-              type="button"
-              disabled={otpSending || chatSending}
-              onClick={() => void handleRequestCardOtp()}
-              className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-amber-400/50 bg-[#071222] px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:border-amber-300 disabled:opacity-50 cursor-pointer shrink-0"
-            >
-              <ShieldCheck className="h-3.5 w-3.5" />
-              <span>{otpSending ? 'Đang gửi lại...' : 'Gửi lại OTP'}</span>
-            </button>
           </div>
         )}
 

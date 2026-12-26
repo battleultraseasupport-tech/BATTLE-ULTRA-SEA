@@ -6620,7 +6620,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       digits = String(crypto.randomInt(100000, 999999));
     }
 
-    const orderCode = `NAP${digits}`;
+    const orderCode = `Donate-${digits}`;
     const nowIso = new Date().toISOString();
     const order: DonateQrOrderRecord = {
       id: crypto.randomUUID(),
@@ -8218,7 +8218,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       const matchedOrderCode = busMatch
         ? `BUS-${busMatch[1]}`
         : napMatch
-        ? `NAP${napMatch[1]}`
+        ? `Donate-${napMatch[1]}`
         : '';
 
       let itemStatus = 'unmatched';
@@ -8250,11 +8250,15 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       } else if (napMatch) {
         const donateOrders = pruneExpiredPendingDonateOrders();
         const digits = napMatch[1];
-        const idx = donateOrders.findIndex(
-          (o) =>
+        const idx = donateOrders.findIndex((o) => {
+          const codeUpper = String(o.orderCode || '').trim().toUpperCase();
+          return (
             String(o.digits || '').trim() === digits ||
-            String(o.orderCode || '').trim().toUpperCase() === `NAP${digits}`
-        );
+            codeUpper === `DONATE-${digits}` ||
+            codeUpper === `DONATE${digits}` ||
+            codeUpper === `NAP${digits}`
+          );
+        });
         if (idx !== -1) {
           const order = donateOrders[idx];
           if (order.bankTransactionId === txKey || order.status === 'credited') {

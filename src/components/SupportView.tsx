@@ -1186,149 +1186,40 @@ export function SupportView({
 
   if (dedicatedAiView) {
     return (
-      <div className="mx-auto w-full max-w-4xl px-3.5 pb-16 pt-4 sm:px-6 sm:pb-20 sm:pt-6 space-y-5">
-        {/* Navigation / Back Button Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+      <div className="mx-auto w-full max-w-3xl px-3.5 pb-16 pt-4 sm:px-6 sm:pb-20 sm:pt-6 space-y-4">
+        {/* Minimal Navigation Bar */}
+        <div className="flex items-center justify-between gap-3">
           <button
             type="button"
             onClick={() => setDedicatedAiView(false)}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-[#071222] px-4 py-2.5 text-xs font-bold text-slate-300 hover:border-cyan-400 hover:text-white transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-[#071222] px-3.5 py-2 text-xs font-bold text-slate-300 hover:border-cyan-400 hover:text-white transition-colors cursor-pointer"
           >
             <ArrowLeft className="h-4 w-4 text-cyan-400" />
-            <span>Quay lại biểu mẫu hỗ trợ</span>
+            <span>Quay lại</span>
           </button>
-          <div className="inline-flex items-center gap-2 rounded-full border border-cyan-400/40 bg-cyan-500/10 px-3 py-1 text-xs font-bold text-cyan-300">
-            <Sparkles className="h-3.5 w-3.5 animate-pulse text-cyan-400" />
-            <span>Trang AI Khôi Phục Riêng Biệt</span>
-          </div>
+          <button
+            type="button"
+            onClick={resetAiRecoverySession}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#071222] px-3 py-2 text-xs font-semibold text-slate-300 hover:border-cyan-400/60 hover:text-white cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>Cuộc trò chuyện mới</span>
+          </button>
         </div>
 
-        {/* Brand Header */}
-        <div className="flex flex-col items-center text-center">
-          {!logoError ? (
-            <img
-              src="/assets/aistudio/BATTLE_ULTRA_SEA_dd84808b.png"
-              alt="Logo BATTLE ULTRA SEA"
-              referrerPolicy="no-referrer"
-              onError={() => setLogoError(true)}
-              className="h-20 w-auto object-contain drop-shadow-[0_10px_22px_rgba(6,182,212,0.25)] sm:h-24"
-            />
-          ) : (
-            <div className="flex items-center gap-2 text-white">
-              <Anchor className="h-7 w-7 text-amber-400" />
-              <span className="font-display text-xl sm:text-2xl font-extrabold">BATTLE ULTRA SEA</span>
+        {/* Clean Roblox-Style AI Chat Window */}
+        <div className="rounded-2xl border border-slate-700/70 bg-[#0b192d] p-4 sm:p-5 space-y-4 shadow-2xl">
+          <div className="flex items-center gap-3 border-b border-slate-700/60 pb-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300 shrink-0">
+              <Bot className="h-5 w-5" />
             </div>
-          )}
-          <h1 className="mt-2 font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white">
-            Trợ Lý AI Hỗ Trợ Tài Khoản
-          </h1>
-          <p className="mt-1 text-xs text-slate-400 max-w-xl">
-            Hỏi đáp &amp; kiểm tra sự cố từng bước theo quy trình hỗ trợ chuẩn · Chỉ xác minh OTP Gmail khi bạn sẵn sàng
-          </p>
-        </div>
-
-        {/* Account & Issue Summary Card */}
-        <div className="rounded-2xl border border-cyan-500/30 bg-[#0b192d]/90 p-4 sm:p-5 backdrop-blur-md">
-          <div className="mb-2 flex items-center gap-2 text-xs font-bold text-cyan-300">
-            <ShieldCheck className="h-4 w-4" />
-            <span>Hồ Sơ Yêu Cầu Khôi Phục Tài Khoản</span>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-            <div className="rounded-xl border border-slate-700/80 bg-[#071222] p-2.5">
-              <span className="text-[11px] text-slate-400 block">Người gửi:</span>
-              <strong className="text-white truncate block">
-                {displayName.trim() || loginAccountIdentifier.trim() || 'Khách (chưa đăng nhập)'}
-              </strong>
-              <span className="text-[10px] text-slate-500">
-                {robloxId.trim() ? `ID: ${robloxId.trim()}` : 'Không bắt buộc khi mất tài khoản'}
-              </span>
-            </div>
-            <div className="rounded-xl border border-slate-700/80 bg-[#071222] p-2.5">
-              <span className="text-[11px] text-slate-400 block">Gmail liên hệ:</span>
-              <strong className="text-cyan-300 truncate font-mono block">
-                {aiOtpGmail.trim() || senderEmail.trim() || 'Đang thu thập qua AI...'}
-              </strong>
-            </div>
-            <div className="rounded-xl border border-slate-700/80 bg-[#071222] p-2.5">
-              <span className="text-[11px] text-slate-400 block">Tài khoản cần khôi phục:</span>
-              <strong className="text-amber-300 truncate font-mono block">
-                {loginAccountIdentifier.trim() || 'Đang thu thập qua AI...'}
-              </strong>
-              <span className="text-[10px] text-amber-400/80">
-                Loại:{' '}
-                {loginAccountType === 'gmail'
-                  ? 'Gmail'
-                  : loginAccountType === 'roblox'
-                  ? 'Roblox'
-                  : 'Chưa chọn'}
-              </span>
-            </div>
-            <div className="rounded-xl border border-slate-700/80 bg-[#071222] p-2.5">
-              <span className="text-[11px] text-slate-400 block">Lý do sự cố:</span>
-              <strong className="text-rose-300 truncate block">
-                {loginIssueType || 'Đang thu thập qua AI...'}
-              </strong>
-              <span className="text-[10px] text-slate-500">Không thể đăng nhập</span>
-            </div>
-          </div>
-        </div>
-
-        {/* AI Chat Box Container */}
-        <div className="rounded-2xl border border-cyan-500/40 bg-[#0b192d] p-4 sm:p-6 space-y-4 shadow-2xl">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700/60 pb-3">
-            <div className="flex items-center gap-2">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300">
-                <Bot className="h-5 w-5" />
-              </div>
-              <div>
-                <h3 className="text-sm sm:text-base font-bold text-white">
-                  Hộp Thoại Chuyên Viên AI Hỗ Trợ Tài Khoản
-                </h3>
-                <p className="text-[11px] text-slate-400">
-                  AI sẽ trò chuyện, hỏi rõ tình huống và chỉ gửi mã OTP khi cần xác minh chính chủ
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={resetAiRecoverySession}
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-600/80 bg-[#071222] px-3 py-1 text-xs font-semibold text-slate-300 hover:border-cyan-400/60 hover:text-white cursor-pointer"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Làm mới hội thoại</span>
-            </button>
-          </div>
-
-          {/* 3-step Roblox Support Progress */}
-          <div className="grid grid-cols-3 gap-2 text-[11px] font-semibold">
-            <div
-              className={`rounded-lg border px-2.5 py-1.5 text-center transition-colors ${
-                !aiOtpToken && !aiTicketResult
-                  ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-200'
-                  : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-              }`}
-            >
-              1. Thu thập thông tin
-            </div>
-            <div
-              className={`rounded-lg border px-2.5 py-1.5 text-center transition-colors ${
-                aiTicketResult
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                  : aiOtpToken
-                  ? 'border-amber-400/60 bg-amber-500/15 text-amber-200'
-                  : 'border-slate-700/70 bg-[#071222] text-slate-500'
-              }`}
-            >
-              2. Xác thực OTP Gmail
-            </div>
-            <div
-              className={`rounded-lg border px-2.5 py-1.5 text-center transition-colors ${
-                aiTicketResult
-                  ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
-                  : 'border-slate-700/70 bg-[#071222] text-slate-500'
-              }`}
-            >
-              3. Gửi phiếu &amp; Đánh giá
+            <div>
+              <h1 className="text-sm sm:text-base font-bold text-white">
+                Trợ Lý Hỗ Trợ BATTLE ULTRA SEA
+              </h1>
+              <p className="text-[11px] text-slate-400">
+                Hỗ trợ tài khoản trực tuyến
+              </p>
             </div>
           </div>
 
@@ -1381,29 +1272,6 @@ export function SupportView({
           {aiError && (
             <div className="rounded-xl border border-red-500/50 bg-red-950/50 px-4 py-3 text-xs text-red-200">
               {aiError}
-            </div>
-          )}
-
-          {!aiTicketResult && aiOtpToken && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-2.5 text-xs">
-              <div className="text-slate-200">
-                <span className="font-semibold text-amber-300">Đang chờ xác thực OTP:</span>{' '}
-                {aiOtpEmailSent
-                  ? `Nhập mã 6 chữ số đã gửi tới ${aiOtpGmail || senderEmail} vào khung chat bên dưới.`
-                  : `Máy chủ chưa bật SMTP — mã OTP thử nghiệm: `}
-                {!aiOtpEmailSent && aiOtpMockCode && (
-                  <strong className="font-mono text-amber-300">{aiOtpMockCode}</strong>
-                )}
-              </div>
-              <button
-                type="button"
-                disabled={aiOtpSending || aiSending}
-                onClick={() => void handleRequestAiOtp()}
-                className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-amber-400/50 bg-[#071222] px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:border-amber-300 disabled:opacity-50 cursor-pointer shrink-0"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                <span>{aiOtpSending ? 'Đang gửi lại...' : 'Gửi lại OTP'}</span>
-              </button>
             </div>
           )}
 
@@ -1658,37 +1526,6 @@ export function SupportView({
           )}
         </section>
       )}
-
-      {/* Quick AI Entry for users who cannot log in */}
-      <section className="mb-5 rounded-2xl border border-cyan-500/40 bg-gradient-to-r from-[#091b33] via-[#0d223f] to-[#091b33] p-4 sm:p-5 shadow-lg">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5">
-          <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300">
-              <Bot className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-sm sm:text-base font-bold text-white">
-                Không thể đăng nhập vào tài khoản?
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-300 leading-relaxed">
-                Không cần đăng nhập hay điền trước biểu mẫu — Trợ Lý AI sẽ hỏi từng bước, thu thập thông tin và gửi OTP xác minh ngay.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setSupportType('Không thể đăng nhập');
-              setErrorMsg(null);
-              void startDedicatedAiRecovery(description.trim());
-            }}
-            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-cyan-400/70 bg-cyan-500/20 px-4 py-2.5 text-xs font-extrabold text-cyan-100 hover:bg-cyan-500/30 transition-colors cursor-pointer shrink-0"
-          >
-            <Sparkles className="h-4 w-4 text-cyan-300" />
-            <span>Chat AI Khôi Phục Ngay</span>
-          </button>
-        </div>
-      </section>
 
       {/* Main Support Form */}
       <section className="rounded-2xl border border-slate-700/60 bg-[#0d1e36] p-4 sm:p-8 shadow-2xl">
@@ -2102,20 +1939,6 @@ export function SupportView({
                   <option value="Quên mật khẩu">Quên mật khẩu</option>
                   <option value="Tài khoản bị hack">Tài khoản bị hack</option>
                 </select>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3.5 py-2.5 text-xs">
-                <span className="text-cyan-100">
-                  Bạn có thể mở thẳng Trợ Lý AI để trò chuyện &amp; để AI tự thu thập thông tin mà không cần điền hết các ô trên.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void startDedicatedAiRecovery(description.trim())}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-cyan-400/70 bg-cyan-500/20 px-3 py-1.5 font-bold text-cyan-100 hover:bg-cyan-500/30 cursor-pointer shrink-0"
-                >
-                  <Bot className="h-3.5 w-3.5" />
-                  <span>Mở khung chat AI ngay</span>
-                </button>
               </div>
             </div>
           )}
