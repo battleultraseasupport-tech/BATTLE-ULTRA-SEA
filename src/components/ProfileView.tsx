@@ -43,6 +43,7 @@ import {
   LINH_THACH_UNIT_TIERS,
   parseLinhThachValue,
 } from '../lib/linhThach.ts';
+import { RobloxXuTienWithdrawPanel } from './RobloxXuTienWithdrawPanel.tsx';
 import type {
   AuthUser,
   CardRechargeRecord,
@@ -93,6 +94,7 @@ interface ProfileViewProps {
 
 type AccountSection =
   | 'menu'
+  | 'withdraw-roblox'
   | 'transactions'
   | 'manage-transactions'
   | 'manage-cards'
@@ -519,10 +521,13 @@ export function ProfileView({
       if (qIdx === -1) return;
       const params = new URLSearchParams(rawHash.slice(qIdx + 1));
       const requested = (params.get('section') || '').trim().toLowerCase();
+      const requestedTab = (params.get('tab') || '').trim().toLowerCase();
       if (requested === 'manage-cards' && isOwnerUser) {
         setCardFilter('all');
         setSection('manage-cards');
         void loadOwnerCards();
+      } else if (requested === 'withdraw-roblox' || requestedTab === 'withdraw') {
+        setSection('withdraw-roblox');
       }
     };
     syncSectionFromHash();
@@ -1575,6 +1580,20 @@ export function ProfileView({
                 <ArrowLeftRight className="h-4 w-4 text-cyan-300 shrink-0" />
                 <span>Chuyển Linh Thạch</span>
               </button>
+
+              {/* Rút Xu Tiên trực tiếp về Roblox button visible for everyone */}
+              <button
+                type="button"
+                onClick={() => setSection((prev) => (prev === 'withdraw-roblox' ? 'menu' : 'withdraw-roblox'))}
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-sm ${
+                  section === 'withdraw-roblox'
+                    ? 'border-emerald-300 bg-emerald-600 text-white shadow-emerald-600/30'
+                    : 'border-emerald-400/70 bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/30'
+                }`}
+              >
+                <Gamepad2 className={`h-4 w-4 shrink-0 ${section === 'withdraw-roblox' ? 'text-white' : 'text-emerald-300'}`} />
+                <span>Rút Xu Tiên (Roblox)</span>
+              </button>
             </div>
           </div>
         </div>
@@ -1758,6 +1777,36 @@ export function ProfileView({
                 <span>Xóa Tài Khoản</span>
               </span>
             </button>
+          </div>
+        )}
+
+        {/* Section: Rút Xu Tiên trực tiếp vào game Roblox */}
+        {section === 'withdraw-roblox' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setSection('menu')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#071222] px-3 py-1.5 text-xs font-bold text-slate-200 hover:border-emerald-400/60 hover:text-emerald-200 cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>Quay lại</span>
+              </button>
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-300">
+                <Gamepad2 className="h-4 w-4 shrink-0" />
+                <span>Rút Xu Tiên (Roblox)</span>
+              </span>
+            </div>
+
+            <RobloxXuTienWithdrawPanel
+              currentUser={currentUser}
+              authToken={authToken}
+              userProfile={profile}
+              onRecoverToken={onRecoverToken}
+              onProfileUpdated={(nextProfile) => {
+                if (nextProfile) onProfileUpdated(nextProfile);
+              }}
+            />
           </div>
         )}
 

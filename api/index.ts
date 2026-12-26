@@ -245,6 +245,7 @@ const DEFAULT_DATA_FILES: Record<string, string> = {
   'card-recharges.json': '[]',
   'battle-cards.json': '[]',
   'donate-orders.json': '[]',
+  'roblox-withdrawals.json': '[]',
   'bank-transactions.json': '[]',
   'card-support-tickets.json': '[]',
   'reviews.json': '[]',
@@ -1838,6 +1839,9 @@ export function createApiApp(): express.Express {
         robloxPlayer: 'GET /api/v1/roblox/player/:username',
         robloxRedeemCard: 'POST /api/v1/roblox/redeem-card (requires X-API-Key)',
         robloxSyncLinhThach: 'POST /api/v1/roblox/sync-linh-thach (requires X-API-Key)',
+        robloxWithdrawalsPending: 'GET /api/v1/roblox/withdrawals/pending (requires X-API-Key)',
+        robloxWithdrawalsConfirm: 'POST /api/v1/roblox/withdrawals/confirm (requires X-API-Key)',
+        robloxWithdrawalsRefund: 'POST /api/v1/roblox/withdrawals/refund (requires X-API-Key)',
         bankWebhook: 'POST /api/bank/webhook (requires Authorization / X-API-Key / secure-token)',
         bankSync: 'POST /api/v1/bank/sync (polls BANK_HISTORY_API_URL)',
         state: 'GET /api/state',
@@ -2314,6 +2318,484 @@ export function createApiApp(): express.Express {
       linhThachExact: String(built.linhThachExact || built.linhThach || 0),
       linhThachInf: Boolean(built.linhThachInf),
       verified: Boolean(built.verified),
+    });
+  });
+
+  // 0c. Direct Linh Thạch -> Roblox In-Game Xu Tiên Withdrawal Flow
+  interface RobloxWithdrawalRecord {
+    id: string;
+    withdrawalCode: string;
+    userIdentifier: string;
+    userAuthType: 'gmail' | 'roblox';
+    robloxUserId: string;
+    robloxUsername: string;
+    robloxDisplayName: string;
+    robloxVerified: boolean;
+    linhThachAmount: number;
+    xuTienAmount: number;
+    rate: number;
+    deductedFromBalance: boolean;
+    status: 'pending' | 'delivered' | 'refunded';
+    openCloudPushed?: boolean;
+    createdAt: string;
+    deliveredAt: string | null;
+    refundedAt: string | null;
+    note?: string;
+  }
+
+  function getXuTienRate(): number {
+    const raw = Number(process.env.XU_TIEN_PER_LINH_THACH || 1);
+    if (!Number.isFinite(raw) || raw < 1 || raw > 1_000_000) return 1;
+    return Math.floor(raw);
+  }
+
+  async function verifyRobloxUserIdOnline(rawId: unknown): Promise<{
+    valid: boolean;
+    robloxUserId?: string;
+    username?: string;
+    displayName?: string;
+    hasVerifiedBadge?: boolean;
+    error?: string;
+  }> {
+    const cleanId = String(rawId ?? '').trim();
+    if (!/^\d{1,20}$/.test(cleanId) || cleanId === '0') {
+      return {
+        valid: false,
+        error: 'ID Roblox không hợp lệ (chỉ gồm chữ số, ví dụ: 123456789).',
+      };
+    }
+    try {
+      const response = await fetch(`https://users.roblox.com/v1/users/${encodeURIComponent(cleanId)}`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(6500),
+      });
+      if (response.status === 404) {
+        return {
+          valid: false,
+          error: `ID Roblox ${cleanId} không tồn tại trên hệ thống Roblox.`,
+        };
+      }
+      if (!response.ok) {
+        return {
+          valid: false,
+          error: `Không thể xác minh ID Roblox lúc này (HTTP ${response.status}). Vui lòng thử lại.`,
+        };
+      }
+      const data: any = await response.json().catch(() => null);
+      if (!data || !data.id || !data.name) {
+        return {
+          valid: false,
+          error: `ID Roblox ${cleanId} không hợp lệ hoặc không tìm thấy tài khoản.`,
+        };
+      }
+      if (data.isBanned) {
+        return {
+          valid: false,
+          error: `Tài khoản Roblox @${String(data.name)} đang bị khóa nên không thể nhận Xu Tiên.`,
+        };
+      }
+      return {
+        valid: true,
+        robloxUserId: String(data.id),
+        username: String(data.name),
+        displayName: String(data.displayName || data.name),
+        hasVerifiedBadge: Boolean(data.hasVerifiedBadge),
+      };
+    } catch {
+      return {
+        valid: false,
+        error: 'Không kết nối được tới máy chủ Roblox để kiểm tra ID. Vui lòng thử lại sau.',
+      };
+    }
+  }
+
+  async function tryPushRobloxOpenCloudXuTien(record: RobloxWithdrawalRecord): Promise<boolean> {
+    const apiKey = (process.env.ROBLOX_OPEN_CLOUD_API_KEY || '').trim();
+    const universeId = (process.env.ROBLOX_UNIVERSE_ID || '').trim();
+    if (!apiKey || !/^\d{1,20}$/.test(universeId)) {
+      return false;
+    }
+    try {
+      const payload = {
+        message: JSON.stringify({
+          id: record.id,
+          withdrawalCode: record.withdrawalCode,
+          robloxUserId: Number(record.robloxUserId),
+          robloxUsername: record.robloxUsername,
+          linhThachAmount: record.linhThachAmount,
+          xuTienAmount: record.xuTienAmount,
+          createdAt: record.createdAt,
+        }),
+      };
+      const res = await fetch(
+        `https://apis.roblox.com/messaging-service/v1/universes/${encodeURIComponent(
+          universeId
+        )}/topics/battle_ultra_sea_xu_tien`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': apiKey,
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(5000),
+        }
+      );
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  function refundPendingWithdrawal(
+    index: number,
+    reason: string,
+    actor: string
+  ): { ok: true; withdrawal: RobloxWithdrawalRecord } | { ok: false; status: number; error: string } {
+    const withdrawals = readJson<RobloxWithdrawalRecord[]>('roblox-withdrawals.json', []);
+    const target = withdrawals[index];
+    if (!target) {
+      return { ok: false, status: 404, error: 'Không tìm thấy lệnh rút Xu Tiên.' };
+    }
+    if (target.status !== 'pending') {
+      return {
+        ok: false,
+        status: 400,
+        error:
+          target.status === 'delivered'
+            ? 'Lệnh rút này đã được chuyển vào game Roblox, không thể hủy.'
+            : 'Lệnh rút này đã được hoàn trả trước đó.',
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    if (target.deductedFromBalance && target.linhThachAmount > 0) {
+      const profiles = readJson<Record<string, any>>('user-profiles.json', {});
+      const rawKey = `${target.userAuthType}:${target.userIdentifier}`;
+      const pKey = resolveRecordKey(profiles, rawKey);
+      if (profiles[pKey] && !profiles[pKey].linhThachInf) {
+        const curExact = safeBigInt(profiles[pKey].linhThachExact || profiles[pKey].linhThach || 0);
+        const nextExact = curExact + BigInt(target.linhThachAmount);
+        profiles[pKey].linhThachExact = nextExact.toString();
+        profiles[pKey].linhThach = Number(nextExact);
+        profiles[pKey].updatedAt = nowIso;
+        writeJson('user-profiles.json', profiles);
+      }
+
+      const txs = readJson<any[]>('linh-thach-transactions.json', []);
+      txs.unshift({
+        id: crypto.randomUUID(),
+        type: 'roblox_withdraw_refund',
+        amount: target.linhThachAmount,
+        amountExact: target.linhThachAmount.toString(),
+        withdrawalCode: target.withdrawalCode,
+        senderIdentifier: actor,
+        senderAuthType: 'system',
+        recipientIdentifier: target.userIdentifier,
+        recipientAuthType: target.userAuthType,
+        note: reason || `Hoàn Linh Thạch từ lệnh rút ${target.withdrawalCode}`,
+        createdAt: nowIso,
+      });
+      writeJson('linh-thach-transactions.json', txs);
+    }
+
+    const updated: RobloxWithdrawalRecord = {
+      ...target,
+      status: 'refunded',
+      refundedAt: nowIso,
+      note: reason ? String(reason).slice(0, 200) : target.note,
+    };
+    withdrawals[index] = updated;
+    writeJson('roblox-withdrawals.json', withdrawals);
+    return { ok: true, withdrawal: updated };
+  }
+
+  app.get('/api/roblox/verify-user/:id', async (req, res) => {
+    const check = await verifyRobloxUserIdOnline(req.params.id);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    if (!check.valid) {
+      return res.status(400).json({ ok: false, exists: false, error: check.error });
+    }
+    return res.json({
+      ok: true,
+      exists: true,
+      robloxUserId: check.robloxUserId,
+      username: check.username,
+      displayName: check.displayName,
+      hasVerifiedBadge: Boolean(check.hasVerifiedBadge),
+    });
+  });
+
+  app.get('/api/roblox/withdrawals/my', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+    const withdrawals = readJson<RobloxWithdrawalRecord[]>('roblox-withdrawals.json', []);
+    const mine = withdrawals
+      .filter(
+        (w) =>
+          String(w.userIdentifier || '').trim().toLowerCase() ===
+            auth.user.identifier.trim().toLowerCase() &&
+          w.userAuthType === auth.user.authType
+      )
+      .slice(0, 30);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    return res.json({
+      ok: true,
+      rate: getXuTienRate(),
+      withdrawals: mine,
+      profile: getOrBuildProfile(auth.user),
+    });
+  });
+
+  app.post('/api/roblox/withdraw', async (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth) {
+      return res.status(401).json({ error: 'Vui lòng đăng nhập tài khoản để rút Xu Tiên về Roblox.' });
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const parsedAmount = Number(body.linhThachAmount ?? body.amount);
+    if (
+      !Number.isFinite(parsedAmount) ||
+      !Number.isInteger(parsedAmount) ||
+      parsedAmount < 1 ||
+      parsedAmount > 100_000_000
+    ) {
+      return res.status(400).json({
+        error: 'Số Linh Thạch rút không hợp lệ (số nguyên từ 1 đến 100.000.000).',
+      });
+    }
+
+    const verifyRes = await verifyRobloxUserIdOnline(body.robloxUserId);
+    if (!verifyRes.valid || !verifyRes.robloxUserId || !verifyRes.username) {
+      return res.status(400).json({
+        error: verifyRes.error || 'ID Roblox không hợp lệ hoặc không tồn tại.',
+      });
+    }
+
+    const profiles = readJson<Record<string, any>>('user-profiles.json', {});
+    const rawKey = `${auth.user.authType}:${auth.user.identifier}`;
+    const pKey = resolveRecordKey(profiles, rawKey);
+    const existing = profiles[pKey] || {
+      key: rawKey,
+      displayName: '',
+      avatarUrl: '',
+      linhThach: 100,
+      linhThachExact: '100',
+      linhThachInf: false,
+      linhThachUnlocked: true,
+      giftBoxClaimed: false,
+    };
+
+    const isInf = Boolean(existing.linhThachInf);
+    const deductBig = BigInt(parsedAmount);
+    const nowIso = new Date().toISOString();
+
+    if (!isInf) {
+      const curExact = safeBigInt(existing.linhThachExact || existing.linhThach || 0);
+      if (curExact < deductBig) {
+        return res.status(400).json({
+          error: `Số dư Linh Thạch không đủ (hiện có ${curExact.toString()} Linh Thạch).`,
+        });
+      }
+      const nextExact = curExact - deductBig;
+      existing.linhThachExact = nextExact.toString();
+      existing.linhThach = Number(nextExact);
+      existing.updatedAt = nowIso;
+      profiles[pKey] = existing;
+      writeJson('user-profiles.json', profiles);
+    }
+
+    const rate = getXuTienRate();
+    const xuTienAmount = parsedAmount * rate;
+    const withdrawalCode = `XT-${crypto.randomInt(100000, 999999)}`;
+    const record: RobloxWithdrawalRecord = {
+      id: crypto.randomUUID(),
+      withdrawalCode,
+      userIdentifier: auth.user.identifier,
+      userAuthType: auth.user.authType,
+      robloxUserId: verifyRes.robloxUserId,
+      robloxUsername: verifyRes.username,
+      robloxDisplayName: verifyRes.displayName || verifyRes.username,
+      robloxVerified: Boolean(verifyRes.hasVerifiedBadge),
+      linhThachAmount: parsedAmount,
+      xuTienAmount,
+      rate,
+      deductedFromBalance: !isInf,
+      status: 'pending',
+      openCloudPushed: false,
+      createdAt: nowIso,
+      deliveredAt: null,
+      refundedAt: null,
+    };
+
+    const openCloudPushed = await tryPushRobloxOpenCloudXuTien(record);
+    record.openCloudPushed = openCloudPushed;
+
+    const withdrawals = readJson<RobloxWithdrawalRecord[]>('roblox-withdrawals.json', []);
+    withdrawals.unshift(record);
+    if (withdrawals.length > 500) {
+      withdrawals.length = 500;
+    }
+    writeJson('roblox-withdrawals.json', withdrawals);
+
+    if (!isInf) {
+      const txs = readJson<any[]>('linh-thach-transactions.json', []);
+      txs.unshift({
+        id: crypto.randomUUID(),
+        type: 'roblox_withdraw_xu_tien',
+        amount: parsedAmount,
+        amountExact: deductBig.toString(),
+        xuTienAmount,
+        withdrawalCode,
+        robloxUserId: record.robloxUserId,
+        robloxUsername: record.robloxUsername,
+        senderIdentifier: auth.user.identifier,
+        senderAuthType: auth.user.authType,
+        recipientIdentifier: `roblox_id:${record.robloxUserId}`,
+        recipientAuthType: 'roblox',
+        note: `Rút ${parsedAmount} Linh Thạch -> +${xuTienAmount} Xu Tiên cho @${record.robloxUsername} (ID ${record.robloxUserId})`,
+        createdAt: nowIso,
+      });
+      writeJson('linh-thach-transactions.json', txs);
+    }
+
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    return res.json({
+      ok: true,
+      withdrawal: record,
+      rate,
+      profile: getOrBuildProfile(auth.user),
+      message: openCloudPushed
+        ? `Đã gửi lệnh rút +${xuTienAmount.toLocaleString('vi-VN')} Xu Tiên thẳng vào máy chủ Roblox cho @${record.robloxUsername} (ID ${record.robloxUserId})!`
+        : `Đã tạo lệnh rút ${withdrawalCode}: +${xuTienAmount.toLocaleString('vi-VN')} Xu Tiên cho @${record.robloxUsername} (ID ${record.robloxUserId}). Vào game Roblox để nhận trực tiếp!`,
+    });
+  });
+
+  app.post('/api/roblox/withdrawals/:id/cancel', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth) {
+      return res.status(401).json({ error: 'Vui lòng đăng nhập.' });
+    }
+    const id = String(req.params.id || '').trim();
+    const withdrawals = readJson<RobloxWithdrawalRecord[]>('roblox-withdrawals.json', []);
+    const idx = withdrawals.findIndex((w) => w.id === id);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Không tìm thấy lệnh rút Xu Tiên.' });
+    }
+    const target = withdrawals[idx];
+    const isSameOwner =
+      String(target.userIdentifier || '').trim().toLowerCase() ===
+        auth.user.identifier.trim().toLowerCase() &&
+      target.userAuthType === auth.user.authType;
+    if (!isSameOwner) {
+      return res.status(403).json({ error: 'Bạn chỉ có thể hủy lệnh rút của chính mình.' });
+    }
+    const result = refundPendingWithdrawal(
+      idx,
+      `Người chơi hủy lệnh rút ${target.withdrawalCode}`,
+      auth.user.identifier
+    );
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json({
+      ok: true,
+      withdrawal: result.withdrawal,
+      profile: getOrBuildProfile(auth.user),
+      message: `Đã hủy lệnh ${target.withdrawalCode} và hoàn lại +${target.linhThachAmount} Linh Thạch.`,
+    });
+  });
+
+  app.get('/api/v1/roblox/withdrawals/pending', (req, res) => {
+    if (!requireRobloxServerApiKey(req, res)) return;
+    const rawUserId = String(req.query.robloxUserId || req.query.userId || '').trim();
+    if (rawUserId && !/^\d{1,20}$/.test(rawUserId)) {
+      return res.status(400).json({ ok: false, error: 'robloxUserId không hợp lệ.' });
+    }
+    const withdrawals = readJson<RobloxWithdrawalRecord[]>('roblox-withdrawals.json', []);
+    const pending = withdrawals.filter((w) => {
+      if (w.status !== 'pending') return false;
+      if (rawUserId && w.robloxUserId !== rawUserId) return false;
+      return true;
+    });
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    return res.json({
+      ok: true,
+      count: pending.length,
+      rate: getXuTienRate(),
+      withdrawals: pending,
+    });
+  });
+
+  app.post('/api/v1/roblox/withdrawals/confirm', (req, res) => {
+    if (!requireRobloxServerApiKey(req, res)) return;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const id = String(body.withdrawalId || body.id || '').trim();
+    const code = String(body.withdrawalCode || '').trim().toUpperCase();
+    if (!id && !code) {
+      return res.status(400).json({ ok: false, error: 'Thiếu withdrawalId hoặc withdrawalCode.' });
+    }
+    const withdrawals = readJson<RobloxWithdrawalRecord[]>('roblox-withdrawals.json', []);
+    const idx = withdrawals.findIndex(
+      (w) => (id && w.id === id) || (code && w.withdrawalCode.toUpperCase() === code)
+    );
+    if (idx === -1) {
+      return res.status(404).json({ ok: false, error: 'Không tìm thấy lệnh rút Xu Tiên.' });
+    }
+    const target = withdrawals[idx];
+    if (target.status === 'delivered') {
+      return res.json({ ok: true, alreadyDelivered: true, withdrawal: target });
+    }
+    if (target.status === 'refunded') {
+      return res.status(409).json({
+        ok: false,
+        error: 'Lệnh rút này đã bị hủy và hoàn tiền trước đó, không cộng Xu Tiên nữa.',
+      });
+    }
+    const nowIso = new Date().toISOString();
+    const updated: RobloxWithdrawalRecord = {
+      ...target,
+      status: 'delivered',
+      deliveredAt: nowIso,
+    };
+    withdrawals[idx] = updated;
+    writeJson('roblox-withdrawals.json', withdrawals);
+    return res.json({
+      ok: true,
+      alreadyDelivered: false,
+      withdrawal: updated,
+      message: `Đã xác nhận cộng +${updated.xuTienAmount} Xu Tiên cho @${updated.robloxUsername} (ID ${updated.robloxUserId}).`,
+    });
+  });
+
+  app.post('/api/v1/roblox/withdrawals/refund', (req, res) => {
+    if (!requireRobloxServerApiKey(req, res)) return;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const id = String(body.withdrawalId || body.id || '').trim();
+    const code = String(body.withdrawalCode || '').trim().toUpperCase();
+    const reason = String(body.reason || 'Máy chủ Roblox từ chối/hoàn trả lệnh rút').trim().slice(0, 180);
+    if (!id && !code) {
+      return res.status(400).json({ ok: false, error: 'Thiếu withdrawalId hoặc withdrawalCode.' });
+    }
+    const withdrawals = readJson<RobloxWithdrawalRecord[]>('roblox-withdrawals.json', []);
+    const idx = withdrawals.findIndex(
+      (w) => (id && w.id === id) || (code && w.withdrawalCode.toUpperCase() === code)
+    );
+    if (idx === -1) {
+      return res.status(404).json({ ok: false, error: 'Không tìm thấy lệnh rút Xu Tiên.' });
+    }
+    const result = refundPendingWithdrawal(idx, reason, 'Roblox Game Server');
+    if (!result.ok) {
+      return res.status(result.status).json({ ok: false, error: result.error });
+    }
+    return res.json({
+      ok: true,
+      withdrawal: result.withdrawal,
+      message: `Đã hoàn lại +${result.withdrawal.linhThachAmount} Linh Thạch cho ${result.withdrawal.userIdentifier}.`,
     });
   });
 

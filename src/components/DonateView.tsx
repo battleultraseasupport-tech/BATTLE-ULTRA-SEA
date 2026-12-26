@@ -44,7 +44,15 @@ export function DonateView({
   onBack,
   onProfileUpdated,
 }: DonateViewProps) {
-  const [activeTab, setActiveTab] = useState<'card' | 'qr'>('card');
+  const [activeTab, setActiveTab] = useState<'card' | 'qr'>(() => {
+    try {
+      const hash = window.location.hash || '';
+      if (hash.includes('tab=qr')) return 'qr';
+    } catch {
+      // Ignore
+    }
+    return 'card';
+  });
   const [donateCode, setDonateCode] = useState('482910');
   const [donateAmount, setDonateAmount] = useState('50000');
   const [qrError, setQrError] = useState(false);
