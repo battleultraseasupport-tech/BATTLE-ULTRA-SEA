@@ -901,15 +901,41 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const err: any = new Error(`${label} timed out after ${timeoutMs}ms`);
+      err.status = 504;
+      err.code = 'ETIMEDOUT';
+      reject(err);
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
 function isTransientGeminiError(err: any): boolean {
   const status = Number(err?.status || 0);
+  const code = String(err?.code || '');
   const msg = String(err?.message || '');
   return (
     status === 503 ||
+    status === 504 ||
     status === 429 ||
     status === 500 ||
-    /"code":\s*(503|429|500)/i.test(msg) ||
-    /UNAVAILABLE|high demand|RESOURCE_EXHAUSTED|try again later/i.test(msg)
+    code === 'ETIMEDOUT' ||
+    /"code":\s*(503|504|429|500)/i.test(msg) ||
+    /UNAVAILABLE|high demand|RESOURCE_EXHAUSTED|try again later|timed out|TIMEOUT|DEADLINE_EXCEEDED/i.test(
+      msg
+    )
   );
 }
 
@@ -930,6 +956,12 @@ function formatGeminiApiError(err: any): { status: number; message: string } {
       // Keep rawMsg
     }
   }
+  if (parsedStatus === 504 || /timed out|TIMEOUT|DEADLINE_EXCEEDED/i.test(innerMsg)) {
+    return {
+      status: 504,
+      message: 'Trợ Lý AI phản hồi quá lâu (HTTP 504). Vui lòng thử lại sau vài giây.',
+    };
+  }
   if (parsedStatus === 503 || /UNAVAILABLE|high demand/i.test(innerMsg)) {
     return {
       status: 503,
@@ -948,28 +980,71 @@ function formatGeminiApiError(err: any): { status: number; message: string } {
   };
 }
 
+function normalizeJsonSchemaForInteractions(schema: any): any {
+  if (!schema || typeof schema !== 'object') return schema;
+  const out: any = { ...schema };
+  if (typeof out.type === 'string') {
+    out.type = out.type.toLowerCase();
+  }
+  if (out.properties && typeof out.properties === 'object') {
+    const props: Record<string, any> = {};
+    for (const [key, val] of Object.entries(out.properties)) {
+      props[key] = normalizeJsonSchemaForInteractions(val);
+    }
+    out.properties = props;
+  }
+  if (out.items) {
+    out.items = normalizeJsonSchemaForInteractions(out.items);
+  }
+  return out;
+}
+
 async function generateGeminiContentWithRetry(
   ai: GoogleGenAI,
   params: { contents: any; config?: any }
-) {
-  const candidateModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
-  let lastError: any = null;
-  for (let i = 0; i < candidateModels.length; i++) {
-    try {
-      return await ai.models.generateContent({
-        model: candidateModels[i],
-        contents: params.contents,
-        ...(params.config ? { config: params.config } : {}),
-      });
-    } catch (err: any) {
-      lastError = err;
-      if (!isTransientGeminiError(err) || i === candidateModels.length - 1) {
-        throw err;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 650 * (i + 1)));
-    }
+): Promise<{ text: string }> {
+  const timeoutMs = 12000;
+  let input: any = params.contents;
+  if (Array.isArray(params.contents)) {
+    input = params.contents
+      .map((item: any) => {
+        const roleLabel = item?.role === 'model' ? 'Trợ Lý AI' : 'Người chơi';
+        const txt = Array.isArray(item?.parts)
+          ? item.parts.map((p: any) => String(p?.text || '')).join(' ')
+          : String(item?.text || '');
+        return `${roleLabel}: ${txt}`;
+      })
+      .join('\n\n');
   }
-  throw lastError;
+  const systemInstruction = params.config?.systemInstruction
+    ? String(params.config.systemInstruction)
+    : undefined;
+  const wantsJson = params.config?.responseMimeType === 'application/json';
+  const normalizedSchema = params.config?.responseSchema
+    ? normalizeJsonSchemaForInteractions(params.config.responseSchema)
+    : undefined;
+
+  const interaction = await withTimeout(
+    ai.interactions.create({
+      model: 'gemini-3.5-flash-lite',
+      input,
+      ...(systemInstruction ? { system_instruction: systemInstruction } : {}),
+      generation_config: { thinking_level: 'minimal' },
+      ...(wantsJson && normalizedSchema
+        ? {
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: normalizedSchema,
+            } as any,
+          }
+        : {}),
+      store: false,
+    }),
+    timeoutMs,
+    'Gemini AI support'
+  );
+  return { text: (interaction.output_text || '').trim() };
 }
 
 async function createGeminiInteractionWithRetry(
@@ -980,35 +1055,25 @@ async function createGeminiInteractionWithRetry(
     thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
   }
 ): Promise<string> {
-  const candidateModels = ['gemini-3.5-flash-lite', 'gemini-helium'];
-  let lastError: any = null;
-  for (let i = 0; i < candidateModels.length; i++) {
-    const model = candidateModels[i];
-    try {
-      const interaction = await ai.interactions.create({
-        model,
-        input: params.input,
-        ...(params.systemInstruction ? { system_instruction: params.systemInstruction } : {}),
-        generation_config: {
-          thinking_level:
-            params.thinkingLevel ?? (model === 'gemini-3.5-flash-lite' ? 'minimal' : 'low'),
-        },
-        store: false,
-      });
-      const text = (interaction.output_text || '').trim();
-      if (!text) {
-        throw new Error('Trợ Lý AI không trả về nội dung.');
-      }
-      return text;
-    } catch (err: any) {
-      lastError = err;
-      if (!isTransientGeminiError(err) || i === candidateModels.length - 1) {
-        throw err;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 600 * (i + 1)));
-    }
+  const timeoutMs = 12000;
+  const interaction = await withTimeout(
+    ai.interactions.create({
+      model: 'gemini-3.5-flash-lite',
+      input: params.input,
+      ...(params.systemInstruction ? { system_instruction: params.systemInstruction } : {}),
+      generation_config: {
+        thinking_level: params.thinkingLevel === 'low' ? 'minimal' : (params.thinkingLevel ?? 'minimal'),
+      },
+      store: false,
+    }),
+    timeoutMs,
+    'Gemini AI card support'
+  );
+  const text = (interaction.output_text || '').trim();
+  if (!text) {
+    throw new Error('Trợ Lý AI không trả về nội dung.');
   }
-  throw lastError;
+  return text;
 }
 
 function computeCredentialSignature(user: StoredUser): string {

@@ -80,6 +80,16 @@ export async function readJsonSafe<T = Record<string, unknown>>(res: Response): 
         `Web này chưa chạy máy chủ Node.js (/api) (HTTP ${res.status}). Hãy chạy bằng npm start hoặc cấu hình VITE_API_BASE.`
       );
     }
+    if (res.status === 504) {
+      throw new Error(
+        'Máy chủ /api xử lý quá thời gian chờ (HTTP 504). Vui lòng thử lại sau vài giây.'
+      );
+    }
+    if (res.status === 502 || res.status === 503) {
+      throw new Error(
+        `Máy chủ /api đang bận hoặc khởi động lại (HTTP ${res.status}). Vui lòng thử lại sau vài giây.`
+      );
+    }
     throw new Error(
       `Máy chủ /api phản hồi không hợp lệ (HTTP ${res.status}). Kiểm tra lại máy chủ Node.js hoặc biến VITE_API_BASE.`
     );
