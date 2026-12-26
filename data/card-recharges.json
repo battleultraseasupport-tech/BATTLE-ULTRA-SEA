@@ -1,1 +1,27 @@
-[]
+[
+  {
+    "id": "c12044d2-a749-42dd-9361-22a1b546b388",
+    "cardType": "BATTLE ULTRA SEA",
+    "declaredAmount": 50000,
+    "actualAmount": 50000,
+    "linhThachAmount": 50,
+    "serial": "S123",
+    "pin": "C123",
+    "userIdentifier": "delA_1798246987114",
+    "userAuthType": "roblox",
+    "userDisplayName": "delA_1798246987114",
+    "status": "approved",
+    "validationCheck": {
+      "formatValid": true,
+      "duplicateDetected": false,
+      "usableAssessment": "valid_format",
+      "detail": "Thẻ Battle Ultra Sea đã nạp (BUS-100003 · 50.000 VNĐ)."
+    },
+    "verifiedNote": "Đã Nạp BATTLE ULTRA SEA 50.000 VNĐ (+50 Linh Thạch)",
+    "checkedAt": "2026-12-26T01:03:07.114Z",
+    "checkedBy": "Hệ Thống Battle Ultra Sea",
+    "createdAt": "2026-12-26T01:03:07.114Z",
+    "processedAt": "2026-12-26T01:03:07.114Z",
+    "processedBy": "Hệ Thống Battle Ultra Sea"
+  }
+]

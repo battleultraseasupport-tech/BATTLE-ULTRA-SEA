@@ -252,6 +252,9 @@ export function BattleUltraSeaCardsView({
   // My cards state
   const [myCards, setMyCards] = useState<BattleUltraSeaCardRecord[]>([]);
   const [loadingMyCards, setLoadingMyCards] = useState(false);
+  const [myNotice, setMyNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [myConfirmDeleteId, setMyConfirmDeleteId] = useState<string | null>(null);
+  const [myDeletingId, setMyDeletingId] = useState<string | null>(null);
 
   // Admin state
   const [adminCards, setAdminCards] = useState<BattleUltraSeaCardRecord[]>([]);
@@ -449,6 +452,49 @@ export function BattleUltraSeaCardsView({
       }
     },
     [pendingQrOrder, hasCurrentUser, authFetch, canManageAdminCards, fetchAdminCards]
+  );
+
+  const handleDeleteMyPendingCard = useCallback(
+    async (cardId: string) => {
+      if (!currentUser || myDeletingId) return;
+      setMyNotice(null);
+      setMyDeletingId(cardId);
+      try {
+        const res = await authFetch(`/api/battle-cards/${encodeURIComponent(cardId)}`, {
+          method: 'DELETE',
+        });
+        const data = await readJsonSafe<{
+          ok?: boolean;
+          deletedId?: string;
+          orderCode?: string;
+          message?: string;
+          error?: string;
+        }>(res);
+        if (!res.ok || !data.ok) {
+          setMyNotice({
+            ok: false,
+            text: data.error || 'Không thể xóa đơn thẻ chờ thanh toán.',
+          });
+          return;
+        }
+        setMyCards((prev) => prev.filter((c) => c.id !== cardId));
+        setPendingQrOrder((prev) => (prev?.order?.id === cardId ? null : prev));
+        setMyConfirmDeleteId(null);
+        setMyNotice({
+          ok: true,
+          text: data.message || 'Đã xóa đơn thẻ chờ thanh toán.',
+        });
+        if (canManageAdminCards) void fetchAdminCards();
+      } catch {
+        setMyNotice({
+          ok: false,
+          text: 'Lỗi kết nối máy chủ khi xóa đơn thẻ chờ thanh toán.',
+        });
+      } finally {
+        setMyDeletingId(null);
+      }
+    },
+    [currentUser, myDeletingId, authFetch, canManageAdminCards, fetchAdminCards]
   );
 
   useEffect(() => {
@@ -1497,6 +1543,18 @@ export function BattleUltraSeaCardsView({
               </button>
             </div>
 
+            {myNotice && (
+              <div
+                className={`rounded-xl border p-3 text-xs font-medium ${
+                  myNotice.ok
+                    ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-200'
+                    : 'border-red-500/50 bg-red-500/10 text-red-200'
+                }`}
+              >
+                {myNotice.text}
+              </div>
+            )}
+
             {!currentUser ? (
               <div className="rounded-xl border border-slate-800 bg-[#071222] p-6 text-center text-xs text-slate-400 space-y-3">
                 <p>Vui lòng đăng nhập để xem lịch sử thẻ Battle Ultra Sea đã mua.</p>
@@ -1666,6 +1724,42 @@ export function BattleUltraSeaCardsView({
                             <span>Nạp ngay</span>
                           </button>
                         )}
+                        {card.status === 'pending_payment' &&
+                          (myConfirmDeleteId === card.id ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={myDeletingId === card.id}
+                                onClick={() => void handleDeleteMyPendingCard(card.id)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-red-500 cursor-pointer disabled:opacity-50"
+                              >
+                                {myDeletingId === card.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                )}
+                                <span>Xác nhận xóa</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={myDeletingId === card.id}
+                                onClick={() => setMyConfirmDeleteId(null)}
+                                className="inline-flex items-center rounded-lg border border-slate-600 bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer disabled:opacity-50"
+                              >
+                                Hủy
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={myDeletingId === card.id}
+                              onClick={() => setMyConfirmDeleteId(card.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-400/60 bg-red-500/15 px-2.5 py-1 text-[11px] font-bold text-red-200 hover:bg-red-500/25 cursor-pointer disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Xóa thẻ</span>
+                            </button>
+                          ))}
                       </div>
                     </div>
                   </div>

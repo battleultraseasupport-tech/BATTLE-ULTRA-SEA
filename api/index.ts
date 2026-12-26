@@ -6248,6 +6248,43 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     return res.json({ ok: true, cards: myCards });
   });
 
+  const handleDeleteMyPendingBattleCard: express.RequestHandler = (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth) {
+      return res.status(401).json({ error: 'Vui lòng đăng nhập để xóa đơn thẻ chờ thanh toán.' });
+    }
+    const cardId = String(req.params.id || '').trim();
+    if (!cardId) {
+      return res.status(400).json({ error: 'Thiếu mã đơn thẻ cần xóa.' });
+    }
+    const battleCards = pruneExpiredPendingBattleCards();
+    const idx = battleCards.findIndex((c) => c.id === cardId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Không tìm thấy đơn thẻ (có thể đã được xóa hoặc hết hạn).' });
+    }
+    const target = battleCards[idx];
+    const isSameOwner =
+      String(target.buyerIdentifier || '').trim().toLowerCase() ===
+        auth.user.identifier.trim().toLowerCase() &&
+      target.buyerAuthType === auth.user.authType;
+    if (!isSameOwner) {
+      return res.status(403).json({ error: 'Bạn chỉ có thể xóa đơn thẻ chờ thanh toán của chính mình.' });
+    }
+    if (target.status !== 'pending_payment') {
+      return res.status(400).json({ error: 'Chỉ được phép xóa thẻ đang chờ thanh toán.' });
+    }
+    const [removed] = battleCards.splice(idx, 1);
+    writeJson('battle-cards.json', battleCards);
+    return res.json({
+      ok: true,
+      deletedId: removed.id,
+      orderCode: removed.orderCode,
+      message: `Đã xóa đơn thẻ chờ thanh toán ${removed.orderCode}.`,
+    });
+  };
+  app.delete('/api/battle-cards/:id', handleDeleteMyPendingBattleCard);
+  app.post('/api/battle-cards/:id/delete', handleDeleteMyPendingBattleCard);
+
   app.get('/api/admin/battle-cards', async (req, res) => {
     const auth = getAuthUser(req);
     if (!auth) {
