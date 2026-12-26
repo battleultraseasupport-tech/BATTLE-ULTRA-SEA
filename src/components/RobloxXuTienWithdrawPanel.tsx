@@ -375,7 +375,7 @@ export function RobloxXuTienWithdrawPanel({
             <span>Rút Linh Thạch trực tiếp thành Xu Tiên trong Roblox</span>
           </div>
           <p className="text-xs text-slate-300 leading-relaxed">
-            Nhập đúng <strong>Username Roblox</strong> của bạn (ví dụ: <span className="font-mono text-emerald-200">hieuchoyyyyy</span>). Hệ thống tự kiểm tra tài khoản Roblox thật và tự lấy ID trước khi trừ Linh Thạch — sai tên sẽ bị chặn ngay để tránh mất Xu Tiên.
+            Nhập đúng <strong>Username Roblox</strong> của bạn (ví dụ: <span className="font-mono text-emerald-200">abcd</span>). Hệ thống tự kiểm tra tài khoản Roblox thật và tự lấy ID trước khi trừ Linh Thạch — sai tên sẽ bị chặn ngay để tránh mất Xu Tiên.
           </p>
         </div>
         {currentUser && (
@@ -405,7 +405,7 @@ export function RobloxXuTienWithdrawPanel({
               spellCheck={false}
               value={robloxInput}
               onChange={(e) => handleRobloxInputChange(e.target.value)}
-              placeholder="Ví dụ: hieuchoyyyyy"
+              placeholder="Ví dụ: abcd"
               className="flex-1 rounded-xl border border-slate-700 bg-[#0b1628] px-4 py-2.5 font-mono text-sm text-white placeholder-slate-500 focus:border-emerald-400 focus:outline-none"
             />
             <button
