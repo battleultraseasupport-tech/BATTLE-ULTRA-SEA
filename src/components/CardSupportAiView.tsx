@@ -8,6 +8,7 @@ import {
   Info,
   Loader2,
   RefreshCw,
+  RotateCcw,
   Send,
   ShieldCheck,
   Sparkles,
@@ -21,6 +22,7 @@ import {
   type CardSupportTicketRecord,
 } from '../types.ts';
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
+import { SupportChatRatingBar } from './SupportChatRatingBar.tsx';
 
 interface CardSupportAiViewProps {
   displayName: string;
@@ -126,10 +128,19 @@ export function CardSupportAiView({
   const [chatSending, setChatSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
 
+  const [otpToken, setOtpToken] = useState('');
+  const [otpEmailSent, setOtpEmailSent] = useState(true);
+  const [otpMockCode, setOtpMockCode] = useState<string | null>(null);
+  const [otpSending, setOtpSending] = useState(false);
+  const [contactEmail, setContactEmail] = useState(senderEmail);
+
   const [ticketSubmitting, setTicketSubmitting] = useState(false);
   const [issuedTicket, setIssuedTicket] = useState<{
     ticketCode: string;
     emailDispatched: boolean;
+    smtpConfigured: boolean;
+    ratingToken: string;
+    verifiedGmail: string;
   } | null>(null);
   const [ticketError, setTicketError] = useState<string | null>(null);
 
@@ -224,9 +235,21 @@ export function CardSupportAiView({
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [messages, checking, chatSending]);
 
+  const handleResetCardChat = () => {
+    setMessages([{ id: `user-init-${Date.now()}`, role: 'user', text: initialDescription }]);
+    setChatInput('');
+    setChatError(null);
+    setTicketError(null);
+    setOtpToken('');
+    setOtpMockCode(null);
+    setOtpEmailSent(true);
+    setIssuedTicket(null);
+    void runInitialCheck();
+  };
+
   const handleSendChat = async () => {
     const text = chatInput.trim();
-    if (!text || chatSending) return;
+    if (!text || chatSending || issuedTicket) return;
     const nextUserMsg: CardChatMessage = {
       id: `user-${Date.now()}`,
       role: 'user',
@@ -254,15 +277,28 @@ export function CardSupportAiView({
           orderCode,
           declaredAmount,
           issueCategory: initialIssueCategory,
-          senderEmail,
+          senderEmail: contactEmail,
           displayName,
           robloxId,
+          description: initialDescription,
+          otpToken,
+          ticketLocked: Boolean(issuedTicket),
         }),
       });
       const data = await readJsonSafe<{
         ok?: boolean;
+        verified?: boolean;
+        chatLocked?: boolean;
+        ticketCode?: string;
+        emailDispatched?: boolean;
+        smtpConfigured?: boolean;
+        ratingToken?: string;
+        otpDispatched?: boolean;
+        otpToken?: string;
+        emailSent?: boolean;
+        mockOtp?: string;
         inspection?: CardSupportInspection;
-        extracted?: { serial?: string; code?: string; orderCode?: string; amount?: number };
+        extracted?: { serial?: string; code?: string; orderCode?: string; amount?: number; email?: string };
         aiReply?: string | null;
         aiError?: string | null;
         error?: string;
@@ -274,11 +310,17 @@ export function CardSupportAiView({
       if (data.extracted?.code) setCode(data.extracted.code);
       if (data.extracted?.orderCode) setOrderCode(data.extracted.orderCode);
       if (data.extracted?.amount) setDeclaredAmount(data.extracted.amount);
+      if (data.extracted?.email) setContactEmail(data.extracted.email);
       if (data.inspection) {
         setInspection(data.inspection);
       }
       if (data.aiError) {
         setAiError(data.aiError);
+      }
+      if (data.otpDispatched && data.otpToken) {
+        setOtpToken(data.otpToken);
+        setOtpEmailSent(data.emailSent !== false);
+        setOtpMockCode(data.emailSent === false && data.mockOtp ? data.mockOtp : null);
       }
       if (data.aiReply) {
         setMessages((prev) => [
@@ -290,6 +332,18 @@ export function CardSupportAiView({
           },
         ]);
       }
+      if (data.verified && data.ticketCode) {
+        setOtpToken('');
+        setOtpMockCode(null);
+        setIssuedTicket({
+          ticketCode: data.ticketCode,
+          emailDispatched: Boolean(data.emailDispatched),
+          smtpConfigured: data.smtpConfigured !== false,
+          ratingToken: data.ratingToken || '',
+          verifiedGmail: contactEmail,
+        });
+        await onRefreshState();
+      }
     } catch (err) {
       setChatError(err instanceof Error ? err.message : 'Lỗi kết nối Trợ Lý AI.');
     } finally {
@@ -297,50 +351,63 @@ export function CardSupportAiView({
     }
   };
 
-  const handleSubmitCardTicket = async () => {
-    if (ticketSubmitting || issuedTicket) return;
-    setTicketSubmitting(true);
+  const handleRequestCardOtp = async () => {
+    if (otpSending || ticketSubmitting || issuedTicket) return;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail.trim())) {
+      setTicketError('Vui lòng cung cấp Gmail hợp lệ để nhận mã OTP xác thực trước khi gửi phiếu.');
+      return;
+    }
+    setOtpSending(true);
     setTicketError(null);
-    const lastAiText = [...messages].reverse().find((m) => m.role === 'assistant')?.text || '';
     try {
-      const res = await apiFetch('/api/support/card-ticket', {
+      const res = await apiFetch('/api/support/card-ai-request-otp', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
         },
         body: JSON.stringify({
-          displayName,
-          robloxId,
-          senderEmail,
-          issueCategory: initialIssueCategory,
-          description: initialDescription,
+          senderEmail: contactEmail.trim(),
           serial,
           code,
           orderCode,
           declaredAmount,
-          aiSummary: lastAiText,
+          issueCategory: initialIssueCategory,
         }),
       });
       const data = await readJsonSafe<{
         ok?: boolean;
-        ticketCode?: string;
-        emailDispatched?: boolean;
+        otpToken?: string;
+        emailSent?: boolean;
+        mockOtp?: string;
         error?: string;
       }>(res);
-      if (!res.ok || !data.ticketCode) {
-        throw new Error(data.error || 'Không thể gửi phiếu hỗ trợ lỗi nạp thẻ.');
+      if (!res.ok || !data.otpToken) {
+        throw new Error(data.error || 'Không thể gửi mã OTP xác thực.');
       }
-      setIssuedTicket({
-        ticketCode: data.ticketCode,
-        emailDispatched: Boolean(data.emailDispatched),
-      });
-      await onRefreshState();
+      setOtpToken(data.otpToken);
+      setOtpEmailSent(data.emailSent !== false);
+      setOtpMockCode(data.emailSent === false && data.mockOtp ? data.mockOtp : null);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `ai-card-otp-${Date.now()}`,
+          role: 'assistant',
+          text:
+            data.emailSent !== false
+              ? `Mình vừa gửi mã OTP 6 chữ số tới Gmail ${contactEmail.trim()}. Bạn hãy nhập 6 chữ số đó trực tiếp vào khung chat bên dưới để mình xác thực và gửi phiếu hỗ trợ đến Gmail nhé!`
+              : `Máy chủ chưa bật SMTP gửi thư ngoài — bạn hãy nhập mã OTP thử nghiệm hiển thị bên dưới vào khung chat để xác thực và hoàn tất gửi phiếu hỗ trợ nhé!`,
+        },
+      ]);
     } catch (err) {
-      setTicketError(err instanceof Error ? err.message : 'Lỗi gửi phiếu hỗ trợ.');
+      setTicketError(err instanceof Error ? err.message : 'Lỗi gửi mã OTP xác thực.');
     } finally {
-      setTicketSubmitting(false);
+      setOtpSending(false);
     }
+  };
+
+  const handleSubmitCardTicket = async () => {
+    await handleRequestCardOtp();
   };
 
   const sev = getSeverityClasses(inspection?.severity);
@@ -527,17 +594,60 @@ export function CardSupportAiView({
 
       {/* AI Chat Box */}
       <div className="rounded-2xl border border-cyan-500/40 bg-[#0b192d] p-4 sm:p-5 space-y-4 shadow-2xl">
-        <div className="flex items-center gap-2.5 border-b border-slate-700/60 pb-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300">
-            <Bot className="h-5 w-5" />
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-700/60 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300">
+              <Bot className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-sm sm:text-base font-bold text-white">
+                Trợ Lý AI Giải Đáp &amp; Hỗ Trợ Đúng Thẻ Này
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                AI tự thu thập thông tin thẻ, gửi OTP xác thực Gmail và khóa chat để đánh giá sau khi gửi phiếu
+              </p>
+            </div>
           </div>
-          <div>
-            <h2 className="text-sm sm:text-base font-bold text-white">
-              Trợ Lý AI Giải Đáp &amp; Hỗ Trợ Đúng Thẻ Này
-            </h2>
-            <p className="text-[11px] text-slate-400">
-              Bạn có thể hỏi thêm hoặc dán lại Số Seri (14), Mã Thẻ (12) / Mã đơn (BUS-XXXXXX) ngay trong khung chat
-            </p>
+          <button
+            type="button"
+            onClick={handleResetCardChat}
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-600/80 bg-[#071222] px-3 py-1 text-xs font-semibold text-slate-300 hover:border-cyan-400/60 hover:text-white cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>Làm mới</span>
+          </button>
+        </div>
+
+        {/* 3-step Roblox Support Progress */}
+        <div className="grid grid-cols-3 gap-2 text-[11px] font-semibold">
+          <div
+            className={`rounded-lg border px-2.5 py-1.5 text-center transition-colors ${
+              !otpToken && !issuedTicket
+                ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-200'
+                : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+            }`}
+          >
+            1. Thu thập thông tin
+          </div>
+          <div
+            className={`rounded-lg border px-2.5 py-1.5 text-center transition-colors ${
+              issuedTicket
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                : otpToken
+                ? 'border-amber-400/60 bg-amber-500/15 text-amber-200'
+                : 'border-slate-700/70 bg-[#071222] text-slate-500'
+            }`}
+          >
+            2. Xác thực OTP Gmail
+          </div>
+          <div
+            className={`rounded-lg border px-2.5 py-1.5 text-center transition-colors ${
+              issuedTicket
+                ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                : 'border-slate-700/70 bg-[#071222] text-slate-500'
+            }`}
+          >
+            3. Gửi phiếu &amp; Đánh giá
           </div>
         </div>
 
@@ -589,86 +699,101 @@ export function CardSupportAiView({
           </div>
         )}
 
-        <div className="flex items-center gap-2">
-          <input
-            type="text"
-            value={chatInput}
-            onChange={(e) => setChatInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                void handleSendChat();
-              }
-            }}
-            placeholder="Hỏi thêm về lỗi nạp thẻ hoặc dán Seri (14) / Mã thẻ (12) / BUS-XXXXXX..."
-            className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#071222] px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
-          />
-          <button
-            type="button"
-            disabled={chatSending || !chatInput.trim()}
-            onClick={() => void handleSendChat()}
-            className="inline-flex min-h-[46px] items-center gap-1.5 rounded-xl border border-cyan-400/70 bg-cyan-500/25 px-4 py-3 text-xs font-extrabold text-cyan-200 hover:bg-cyan-500/35 disabled:opacity-50 cursor-pointer shrink-0"
-          >
-            <Send className="h-4 w-4" />
-            <span>Gửi</span>
-          </button>
-        </div>
-
-        {/* Ticket Escalation Footer */}
-        <div className="border-t border-slate-700/60 pt-4 space-y-3">
-          {ticketError && (
-            <div className="rounded-xl border border-red-500/50 bg-red-950/40 px-3.5 py-2.5 text-xs text-red-200">
-              {ticketError}
-            </div>
-          )}
-
-          {issuedTicket ? (
-            <div className="rounded-xl border border-emerald-400/60 bg-emerald-950/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5 text-xs text-emerald-200">
-                <CheckCircle2 className="h-5 w-5 text-emerald-400 shrink-0 mt-0.5" />
-                <div>
-                  <div className="font-extrabold text-sm text-white">
-                    Đã gửi phiếu hỗ trợ thành công: <span className="font-mono text-emerald-300">{issuedTicket.ticketCode}</span>
-                  </div>
-                  <p className="mt-0.5">
-                    Phiếu đã đính kèm kết quả kiểm tra thẻ Battle Ultra Sea ({inspection?.statusLabel}).
-                    {issuedTicket.emailDispatched
-                      ? ' Đã gửi thông báo về Gmail Admin.'
-                      : ' Đã lưu trong danh sách quản lý của Owner/Admin.'}
-                  </p>
-                </div>
-              </div>
-              {onReturnToAnnouncement && (
-                <button
-                  type="button"
-                  onClick={onReturnToAnnouncement}
-                  className="inline-flex min-h-[38px] items-center justify-center rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500 cursor-pointer shrink-0"
-                >
-                  Về Trang Chủ
-                </button>
+        {!issuedTicket && otpToken && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-2.5 text-xs">
+            <div className="text-slate-200">
+              <span className="font-semibold text-amber-300">Đang chờ xác thực OTP:</span>{' '}
+              {otpEmailSent
+                ? `Nhập mã 6 chữ số đã gửi tới ${contactEmail} vào khung chat bên dưới.`
+                : `Máy chủ chưa bật SMTP — mã OTP thử nghiệm: `}
+              {!otpEmailSent && otpMockCode && (
+                <strong className="font-mono text-amber-300">{otpMockCode}</strong>
               )}
             </div>
-          ) : (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <p className="text-xs text-slate-300">
-                Chưa tự xử lý được? Gửi phiếu đính kèm kết quả kiểm tra thẻ này để Owner/Admin kiểm tra trực tiếp.
-              </p>
+            <button
+              type="button"
+              disabled={otpSending || chatSending}
+              onClick={() => void handleRequestCardOtp()}
+              className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-amber-400/50 bg-[#071222] px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:border-amber-300 disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>{otpSending ? 'Đang gửi lại...' : 'Gửi lại OTP'}</span>
+            </button>
+          </div>
+        )}
+
+        {ticketError && (
+          <div className="rounded-xl border border-red-500/50 bg-red-950/40 px-3.5 py-2.5 text-xs text-red-200">
+            {ticketError}
+          </div>
+        )}
+
+        {/* Composer slot: locked and replaced by inline rating bar after OTP + ticket sent */}
+        {issuedTicket ? (
+          <SupportChatRatingBar
+            ticketCode={issuedTicket.ticketCode}
+            verifiedGmail={issuedTicket.verifiedGmail}
+            ratingToken={issuedTicket.ratingToken}
+            emailDispatched={issuedTicket.emailDispatched}
+            smtpConfigured={issuedTicket.smtpConfigured}
+            onResetChat={handleResetCardChat}
+            onBack={onReturnToAnnouncement || onBack}
+            backLabel={onReturnToAnnouncement ? 'Về Trang Chủ' : 'Quay lại biểu mẫu'}
+          />
+        ) : (
+          <>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                disabled={chatSending}
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleSendChat();
+                  }
+                }}
+                placeholder={
+                  otpToken
+                    ? 'Nhập mã OTP 6 chữ số đã gửi về Gmail hoặc hỏi thêm...'
+                    : 'Hỏi thêm về lỗi nạp thẻ hoặc dán Seri (14) / Mã thẻ (12) / BUS-XXXXXX...'
+                }
+                className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#071222] px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none disabled:opacity-50"
+              />
               <button
                 type="button"
-                disabled={ticketSubmitting || checking}
-                onClick={() => void handleSubmitCardTicket()}
-                className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-slate-950 shadow-lg hover:from-amber-400 hover:to-orange-400 disabled:opacity-50 cursor-pointer shrink-0"
+                disabled={chatSending || !chatInput.trim()}
+                onClick={() => void handleSendChat()}
+                className="inline-flex min-h-[46px] items-center gap-1.5 rounded-xl border border-cyan-400/70 bg-cyan-500/25 px-4 py-3 text-xs font-extrabold text-cyan-200 hover:bg-cyan-500/35 disabled:opacity-50 cursor-pointer shrink-0"
               >
-                {ticketSubmitting ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Ticket className="h-4 w-4" />
-                )}
-                <span>{ticketSubmitting ? 'Đang gửi phiếu...' : 'Gửi Phiếu Hỗ Trợ Cho Admin'}</span>
+                <Send className="h-4 w-4" />
+                <span>Gửi</span>
               </button>
             </div>
-          )}
-        </div>
+
+            {!otpToken && (
+              <div className="border-t border-slate-700/60 pt-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-xs text-slate-400">
+                  AI sẽ tự gửi OTP khi thu thập đủ thông tin, hoặc bấm bên cạnh để nhận OTP gửi phiếu ngay.
+                </p>
+                <button
+                  type="button"
+                  disabled={otpSending || checking}
+                  onClick={() => void handleSubmitCardTicket()}
+                  className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-4 py-2 text-xs font-extrabold text-slate-950 shadow-lg hover:from-amber-400 hover:to-orange-400 disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  {otpSending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Ticket className="h-4 w-4" />
+                  )}
+                  <span>{otpSending ? 'Đang gửi OTP...' : 'Xác Thực OTP & Gửi Phiếu'}</span>
+                </button>
+              </div>
+            )}
+          </>
+        )}
       </div>
     </div>
   );

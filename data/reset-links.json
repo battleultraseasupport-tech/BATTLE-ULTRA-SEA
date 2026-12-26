@@ -1,1 +1,8 @@
-{}
+{
+  "99a6934cf1c81ffd0c02e461c07b92208c1000fda6034ce0c8882bef67536d62": {
+    "identifier": "autotest_1797336966293@gmail.com",
+    "authType": "gmail",
+    "credSig": "bfa323ae736a3dbe",
+    "expiresAt": "2026-12-26T05:22:36.772Z"
+  }
+}

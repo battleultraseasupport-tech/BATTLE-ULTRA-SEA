@@ -1361,6 +1361,10 @@ export default function App() {
               }
               onSuccess={handleAuthSuccess}
               onBack={addAccountMode && currentUser ? () => setAddAccountMode(null) : undefined}
+              onOpenLoginSupport={() => {
+                setAddAccountMode(null);
+                navigateTo('support', 'ai=login');
+              }}
               discordUrl={portalState?.discordUrl}
               canManageDiscord={Boolean(currentUser && isAdmin)}
               onUpdateDiscordUrl={handleUpdateDiscordUrl}

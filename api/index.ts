@@ -249,6 +249,8 @@ const DEFAULT_DATA_FILES: Record<string, string> = {
   'roblox-xutien-config.json': '{}',
   'bank-transactions.json': '[]',
   'card-support-tickets.json': '[]',
+  'support-tickets.json': '[]',
+  'ai-support-ratings.json': '[]',
   'reviews.json': '[]',
   'verifications.json': '{}',
   'notify-preferences.json': '{}',
@@ -4651,6 +4653,247 @@ export function createApiApp(): express.Express {
     return res.json(state.support);
   });
 
+  interface SupportTicketRecord {
+    id: string;
+    ticketCode: string;
+    source: 'form' | 'ai_account' | 'ai_card';
+    displayName: string;
+    robloxId: string;
+    senderEmail: string;
+    supportType: string;
+    accountType?: 'gmail' | 'roblox' | '';
+    accountIdentifier?: string;
+    issueType?: string;
+    description: string;
+    summary?: string;
+    adminEmailSent: boolean;
+    playerEmailSent: boolean;
+    emailDispatched: boolean;
+    rating?: number | null;
+    ratingComment?: string | null;
+    ratedAt?: string | null;
+    createdAt: string;
+  }
+
+  interface AiSupportRatingRecord {
+    id: string;
+    ticketCode: string;
+    source: 'ai_account' | 'ai_card';
+    senderEmail: string;
+    rating: number;
+    comment: string;
+    createdAt: string;
+  }
+
+  function signAiRatingToken(params: {
+    ticketCode: string;
+    source: 'ai_account' | 'ai_card';
+    senderEmail: string;
+  }): string {
+    return signStatelessToken(
+      'ai-support-rating',
+      {
+        ticketCode: params.ticketCode,
+        source: params.source,
+        senderEmail: params.senderEmail,
+      },
+      24 * 60 * 60 * 1000
+    );
+  }
+
+  async function dispatchSupportTicketEmails(params: {
+    source: 'form' | 'ai_account' | 'ai_card';
+    displayName: string;
+    robloxId?: string;
+    playerEmail: string;
+    supportType: string;
+    accountType?: 'gmail' | 'roblox' | '';
+    accountIdentifier?: string;
+    issueType?: string;
+    description: string;
+    transcriptSummary?: string;
+    extraHtmlBlock?: string;
+    extraTextBlock?: string;
+    scheduledResetNotice?: string;
+    existingTicketCode?: string;
+  }): Promise<{
+    ticketCode: string;
+    smtpConfigured: boolean;
+    adminEmailSent: boolean;
+    playerEmailSent: boolean;
+    emailDispatched: boolean;
+  }> {
+    const state = readJson<any>('portal-state.json', {});
+    let ticketCode = params.existingTicketCode || '';
+    if (!ticketCode) {
+      const ticketNum = (state.support?.nextTicketNumber || 0) + 1;
+      if (!state.support) state.support = { nextTicketNumber: ticketNum, categories: [] };
+      state.support.nextTicketNumber = ticketNum;
+      state.updatedAt = new Date().toISOString();
+      writeJson('portal-state.json', state);
+      ticketCode = `TICKET-${String(ticketNum).padStart(7, '0')}`;
+    }
+
+    const cleanPlayerEmail = String(params.playerEmail || '').trim().toLowerCase();
+    const safeName = String(params.displayName || '').trim().slice(0, 80) || 'Người chơi';
+    const safeRobloxId = String(params.robloxId || '').trim().slice(0, 80) || '—';
+    const safeType = String(params.supportType || 'Hỗ trợ').trim().slice(0, 120);
+    const safeDesc = String(params.description || '').trim().slice(0, 2000);
+    const safeSummary = String(params.transcriptSummary || '').trim().slice(0, 2500);
+
+    let adminEmailSent = false;
+    let playerEmailSent = false;
+    const smtp = createSmtpTransporter();
+    if (smtp) {
+      const recipients = [
+        String(state.support?.recipientEmail || 'battleultraseasupport@gmail.com').trim(),
+        ...(Array.isArray(state.support?.additionalRecipientEmails)
+          ? state.support.additionalRecipientEmails.map((x: any) => String(x || '').trim())
+          : []),
+      ].filter((e, idx, arr) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && arr.indexOf(e) === idx);
+
+      if (recipients.length > 0) {
+        try {
+          await smtp.transporter.sendMail({
+            from: `"BATTLE ULTRA SEA Support" <${smtp.from}>`,
+            to: recipients.join(', '),
+            replyTo: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanPlayerEmail)
+              ? cleanPlayerEmail
+              : smtp.smtpUser,
+            subject: `[${ticketCode}] Phiếu hỗ trợ: ${safeType}${params.accountIdentifier ? ` (${params.accountIdentifier})` : ''}`,
+            text: [
+              `Phiếu hỗ trợ mới: ${ticketCode}`,
+              `Loại hỗ trợ: ${safeType}`,
+              `Người gửi: ${safeName} (ID: ${safeRobloxId})`,
+              `Gmail xác thực: ${cleanPlayerEmail}`,
+              params.accountIdentifier
+                ? `Tài khoản cần hỗ trợ: ${params.accountIdentifier} (${params.accountType || '—'})`
+                : '',
+              params.issueType ? `Lý do: ${params.issueType}` : '',
+              params.extraTextBlock || '',
+              `Mô tả: ${safeDesc}`,
+              safeSummary ? `Tóm tắt trao đổi AI:\n${safeSummary}` : '',
+              params.scheduledResetNotice || '',
+            ]
+              .filter(Boolean)
+              .join('\n'),
+            html: `
+              <div style="font-family:Arial,sans-serif;background:#071222;color:#f1f5f9;padding:24px;border-radius:14px;max-width:620px;margin:0 auto;border:1px solid #38bdf8;">
+                <h2 style="margin:0 0 12px 0;color:#fbbf24;">Phiếu Hỗ Trợ: ${escapeHtml(ticketCode)}</h2>
+                <p style="font-size:13px;color:#cbd5e1;margin:5px 0;"><strong>Loại hỗ trợ:</strong> ${escapeHtml(safeType)}</p>
+                <p style="font-size:13px;color:#cbd5e1;margin:5px 0;"><strong>Người gửi:</strong> ${escapeHtml(safeName)} (ID: ${escapeHtml(safeRobloxId)})</p>
+                <p style="font-size:13px;color:#cbd5e1;margin:5px 0;"><strong>Gmail đã xác thực OTP:</strong> ${escapeHtml(cleanPlayerEmail)}</p>
+                ${
+                  params.accountIdentifier
+                    ? `<p style="font-size:13px;color:#cbd5e1;margin:5px 0;"><strong>Tài khoản cần hỗ trợ:</strong> ${escapeHtml(params.accountIdentifier)} (${escapeHtml(params.accountType || '—')})</p>`
+                    : ''
+                }
+                ${
+                  params.issueType
+                    ? `<p style="font-size:13px;color:#cbd5e1;margin:5px 0;"><strong>Lý do sự cố:</strong> ${escapeHtml(params.issueType)}</p>`
+                    : ''
+                }
+                ${params.extraHtmlBlock || ''}
+                <div style="background:#0d1e36;border:1px solid #334155;border-radius:10px;padding:12px;margin:12px 0;font-size:13px;color:#f8fafc;white-space:pre-line;"><strong>Nội dung yêu cầu:</strong><br/>${escapeHtml(safeDesc || '—')}</div>
+                ${
+                  safeSummary
+                    ? `<div style="background:#0b192d;border:1px solid #1e3a5f;border-radius:10px;padding:12px;margin:12px 0;font-size:12px;color:#cbd5e1;white-space:pre-line;"><strong style="color:#38bdf8;">Tóm tắt hội thoại Trợ Lý AI:</strong><br/>${escapeHtml(safeSummary)}</div>`
+                    : ''
+                }
+                ${
+                  params.scheduledResetNotice
+                    ? `<div style="margin-top:12px;padding:10px;background:#064e3b;border:1px solid #10b981;border-radius:8px;font-size:12px;color:#d1fae5;">${escapeHtml(params.scheduledResetNotice)}</div>`
+                    : ''
+                }
+              </div>
+            `,
+          });
+          adminEmailSent = true;
+        } catch (mailErr) {
+          console.error('Failed to email admin support ticket:', mailErr);
+        }
+      }
+
+      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanPlayerEmail)) {
+        try {
+          await smtp.transporter.sendMail({
+            from: `"BATTLE ULTRA SEA Support" <${smtp.from}>`,
+            replyTo: recipients[0] || smtp.smtpUser,
+            to: cleanPlayerEmail,
+            subject: `[${ticketCode}] Đã tiếp nhận phiếu hỗ trợ BATTLE ULTRA SEA`,
+            text: [
+              `Xin chào ${safeName},`,
+              `Hệ thống Hỗ Trợ BATTLE ULTRA SEA đã tiếp nhận phiếu hỗ trợ ${ticketCode} của bạn.`,
+              `Loại hỗ trợ: ${safeType}`,
+              params.accountIdentifier ? `Tài khoản: ${params.accountIdentifier}` : '',
+              params.issueType ? `Vấn đề: ${params.issueType}` : '',
+              params.scheduledResetNotice || '',
+              `Chúng tôi sẽ phản hồi tiếp qua Gmail này sớm nhất có thể.`,
+            ]
+              .filter(Boolean)
+              .join('\n\n'),
+            html: `
+              <div style="font-family:Arial,sans-serif;background:#071222;color:#f1f5f9;padding:24px;border-radius:14px;max-width:560px;margin:0 auto;border:1px solid #22d3ee;">
+                <h2 style="margin:0 0 10px 0;color:#fbbf24;">BATTLE ULTRA SEA Support</h2>
+                <p style="font-size:14px;color:#e2e8f0;margin:0 0 12px 0;">Xin chào <strong>${escapeHtml(safeName)}</strong>, chúng tôi đã xác thực OTP thành công và gửi phiếu hỗ trợ của bạn tới đội ngũ hỗ trợ.</p>
+                <div style="background:#0d1e36;border:1px solid #334155;border-radius:10px;padding:14px;margin:14px 0;font-size:13px;">
+                  <div style="color:#34d399;font-weight:bold;font-size:15px;margin-bottom:6px;">Mã phiếu: ${escapeHtml(ticketCode)}</div>
+                  <div><strong>Chuyên mục:</strong> ${escapeHtml(safeType)}</div>
+                  ${params.accountIdentifier ? `<div><strong>Tài khoản:</strong> ${escapeHtml(params.accountIdentifier)}</div>` : ''}
+                  ${params.issueType ? `<div><strong>Lý do:</strong> ${escapeHtml(params.issueType)}</div>` : ''}
+                </div>
+                ${
+                  params.scheduledResetNotice
+                    ? `<p style="font-size:12px;color:#a7f3d0;background:#064e3b;border:1px solid #10b981;padding:10px;border-radius:8px;">${escapeHtml(params.scheduledResetNotice)}</p>`
+                    : ''
+                }
+                <p style="font-size:12px;color:#94a3b8;margin:12px 0 0 0;">Vui lòng giữ lại mã phiếu này để tiện theo dõi. Mọi cập nhật sẽ được gửi trực tiếp về Gmail ${escapeHtml(cleanPlayerEmail)}.</p>
+              </div>
+            `,
+          });
+          playerEmailSent = true;
+        } catch (mailErr) {
+          console.error('Failed to email player support receipt:', mailErr);
+        }
+      }
+    }
+
+    const emailDispatched = adminEmailSent || playerEmailSent;
+    if (params.source !== 'ai_card') {
+      const tickets = readJson<SupportTicketRecord[]>('support-tickets.json', []);
+      tickets.unshift({
+        id: crypto.randomUUID(),
+        ticketCode,
+        source: params.source,
+        displayName: safeName,
+        robloxId: safeRobloxId,
+        senderEmail: cleanPlayerEmail,
+        supportType: safeType,
+        accountType: params.accountType,
+        accountIdentifier: params.accountIdentifier,
+        issueType: params.issueType,
+        description: safeDesc,
+        summary: safeSummary || undefined,
+        adminEmailSent,
+        playerEmailSent,
+        emailDispatched,
+        rating: null,
+        ratingComment: null,
+        ratedAt: null,
+        createdAt: new Date().toISOString(),
+      });
+      writeJson('support-tickets.json', tickets);
+    }
+
+    return {
+      ticketCode,
+      smtpConfigured: Boolean(smtp),
+      adminEmailSent,
+      playerEmailSent,
+      emailDispatched,
+    };
+  }
+
   app.post('/api/support/request-otp', async (req, res) => {
     const { senderEmail, confirmSenderEmail } = req.body || {};
     const cleanEmail = String(senderEmail || '').trim().toLowerCase();
@@ -4687,8 +4930,20 @@ export function createApiApp(): express.Express {
     });
   });
 
-  app.post('/api/support/submit', (req, res) => {
-    const { otp, otpToken, senderEmail } = req.body || {};
+  app.post('/api/support/submit', async (req, res) => {
+    const {
+      otp,
+      otpToken,
+      senderEmail,
+      displayName,
+      robloxId,
+      supportType,
+      loginAccountType,
+      loginAccountIdentifier,
+      loginIssueType,
+      description,
+    } = req.body || {};
+    let verifiedEmail = String(senderEmail || '').trim().toLowerCase();
     if (otpToken) {
       const cleanOtp = String(otp || '').trim();
       const record =
@@ -4705,22 +4960,34 @@ export function createApiApp(): express.Express {
       if (!record || !verifyOtpDigest(cleanOtp, record.salt, record.otpDigest)) {
         return res.status(400).json({ error: 'Mã OTP không chính xác hoặc đã hết hạn.' });
       }
-      if (senderEmail && String(senderEmail).trim().toLowerCase() !== record.email) {
+      if (verifiedEmail && verifiedEmail !== record.email) {
         return res.status(400).json({ error: 'Gmail gửi phiếu không khớp với mã OTP.' });
       }
+      verifiedEmail = record.email;
       markJtiUsed(record.jti, record.exp);
     }
-    const state = readJson<any>('portal-state.json', {});
-    const ticketNum = (state.support?.nextTicketNumber || 0) + 1;
-    if (!state.support) state.support = { nextTicketNumber: ticketNum, categories: [] };
-    state.support.nextTicketNumber = ticketNum;
-    state.updatedAt = new Date().toISOString();
-    writeJson('portal-state.json', state);
-    const ticketCode = `TICKET-${String(ticketNum).padStart(7, '0')}`;
-    return res.json({ ok: true, ticketCode, emailDispatched: false });
+    const dispatched = await dispatchSupportTicketEmails({
+      source: 'form',
+      displayName: String(displayName || '').trim(),
+      robloxId: String(robloxId || '').trim(),
+      playerEmail: verifiedEmail,
+      supportType: String(supportType || 'Hỗ trợ chung').trim(),
+      accountType:
+        loginAccountType === 'gmail' || loginAccountType === 'roblox' ? loginAccountType : '',
+      accountIdentifier: String(loginAccountIdentifier || '').trim(),
+      issueType: String(loginIssueType || '').trim(),
+      description: String(description || '').trim(),
+    });
+    return res.json({
+      ok: true,
+      ticketCode: dispatched.ticketCode,
+      emailDispatched: dispatched.emailDispatched,
+      adminEmailSent: dispatched.adminEmailSent,
+      playerEmailSent: dispatched.playerEmailSent,
+    });
   });
 
-  // 17b. AI Support Recovery Chat + Gmail OTP Verification + 48h Automatic Reset Link
+  // 17b. AI Support Recovery Chat + Gmail OTP Verification + Ticket Dispatch + Rating Lock
   app.post('/api/support/ai-chat', async (req, res) => {
     await processScheduledResetLinks();
     const {
@@ -4730,9 +4997,18 @@ export function createApiApp(): express.Express {
       accountIdentifier,
       issueType,
       gmail,
+      displayName,
+      robloxId,
       otpToken,
       autoDispatchOtp,
+      ticketLocked,
     } = req.body || {};
+
+    if (ticketLocked) {
+      return res.status(409).json({
+        error: 'Phiên hỗ trợ đã kết thúc và phiếu đã gửi đến Gmail. Vui lòng đánh giá hoặc mở cuộc trò chuyện mới.',
+      });
+    }
 
     const cleanMessage = String(message || '').trim().slice(0, 1200);
     if (!cleanMessage) {
@@ -4745,6 +5021,8 @@ export function createApiApp(): express.Express {
     const cleanIssue: 'Quên mật khẩu' | 'Tài khoản bị hack' | '' =
       issueType === 'Quên mật khẩu' || issueType === 'Tài khoản bị hack' ? issueType : '';
     const cleanTargetGmail = String(gmail || (cleanType === 'gmail' ? cleanId : '')).trim().toLowerCase();
+    const cleanDisplayName = String(displayName || '').trim().slice(0, 80);
+    const cleanRobloxId = String(robloxId || '').trim().slice(0, 80);
 
     // 1. Kiểm tra nếu người chơi nhập trực tiếp mã OTP 6 chữ số vào khung chat
     const digitsOnly = cleanMessage.replace(/\D/g, '');
@@ -4768,7 +5046,7 @@ export function createApiApp(): express.Express {
           ok: true,
           verified: false,
           otpFailed: true,
-          reply: `Mã xác thực "${sixDigitMatch}" bạn vừa nhập không chính xác hoặc đã hết hạn. Vui lòng kiểm tra lại Gmail (${record?.gmail || cleanTargetGmail || 'của bạn'}) và nhập đúng mã OTP 6 chữ số vào khung chat này để AI kiểm tra nhé!`,
+          reply: `Mã xác thực "${sixDigitMatch}" bạn vừa nhập không chính xác hoặc đã hết hạn. Vui lòng kiểm tra lại Gmail (${record?.gmail || cleanTargetGmail || 'của bạn'}) và nhập đúng mã OTP 6 chữ số vào khung chat này để mình xác thực và gửi phiếu hỗ trợ nhé!`,
         });
       }
 
@@ -4820,11 +5098,52 @@ export function createApiApp(): express.Express {
       }
       writeJson('scheduled-reset-links.json', jobs);
 
-      const successReply = `MÃ CỦA BẠN ĐÃ KHỚP VỚI MÃ TÔI GỬI\n\n${AI_FINAL_RESET_MESSAGE}\n\n(Lưu ý: Sau khi nhận được qua Gmail, đường link đặt lại mật khẩu có hiệu lực trong vòng 15 phút.)`;
+      const transcriptSummary = Array.isArray(history)
+        ? history
+            .slice(-14)
+            .filter((item: any) => item && typeof item.text === 'string')
+            .map((item: any) => `${item.role === 'assistant' ? 'AI' : 'Người chơi'}: ${String(item.text).trim().slice(0, 400)}`)
+            .join('\n')
+        : '';
+
+      const ticketRes = await dispatchSupportTicketEmails({
+        source: 'ai_account',
+        displayName: cleanDisplayName || record.targetIdentifier,
+        robloxId: cleanRobloxId,
+        playerEmail: record.gmail,
+        supportType: `Không thể đăng nhập · ${record.issueType}`,
+        accountType: record.targetAuthType,
+        accountIdentifier: record.targetIdentifier,
+        issueType: record.issueType,
+        description: `Yêu cầu hỗ trợ khôi phục tài khoản ${record.targetIdentifier} (${record.targetAuthType}) đã được Trợ Lý AI thu thập thông tin và xác thực OTP Gmail thành công.`,
+        transcriptSummary,
+        scheduledResetNotice: `${AI_FINAL_RESET_MESSAGE} (Đường link đặt lại mật khẩu có hiệu lực trong vòng 15 phút kể từ khi gửi.)`,
+      });
+
+      const ratingToken = signAiRatingToken({
+        ticketCode: ticketRes.ticketCode,
+        source: 'ai_account',
+        senderEmail: record.gmail,
+      });
+
+      const emailStatusLine = ticketRes.emailDispatched
+        ? `Chúng tôi đã gửi phiếu hỗ trợ ${ticketRes.ticketCode} đến Gmail ${record.gmail} và bộ phận hỗ trợ.`
+        : ticketRes.smtpConfigured
+        ? `Đã tạo phiếu hỗ trợ ${ticketRes.ticketCode} và lưu trên hệ thống (gửi Gmail tạm gián đoạn, Admin sẽ kiểm tra trực tiếp).`
+        : `Đã tạo phiếu hỗ trợ ${ticketRes.ticketCode} cho Gmail ${record.gmail} (máy chủ chưa bật SMTP gửi thư ngoài).`;
+
+      const successReply = `Xác thực OTP thành công! Mã của bạn đã khớp.\n\n${emailStatusLine}\n${AI_FINAL_RESET_MESSAGE} (Đường link đặt lại mật khẩu có hiệu lực 15 phút khi gửi.)\n\nPhiên trò chuyện này đã được khóa lại. Bạn vui lòng đánh giá trải nghiệm hỗ trợ AI ngay ở khung bên dưới giúp mình nhé!`;
 
       return res.json({
         ok: true,
         verified: true,
+        chatLocked: true,
+        ticketCode: ticketRes.ticketCode,
+        emailDispatched: ticketRes.emailDispatched,
+        adminEmailSent: ticketRes.adminEmailSent,
+        playerEmailSent: ticketRes.playerEmailSent,
+        smtpConfigured: ticketRes.smtpConfigured,
+        ratingToken,
         finalMessage: AI_FINAL_RESET_MESSAGE,
         reply: successReply,
         scheduledReset: {
@@ -4868,7 +5187,159 @@ export function createApiApp(): express.Express {
       return { status: 'found', matchedUser: matched };
     };
 
-    const initialCheck = resolveAccountCheck(cleanId, cleanType);
+    const extractAccountSupportFromMessages = (
+      latestMessage: string,
+      hist: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>,
+      seed: {
+        accountType: 'gmail' | 'roblox' | '';
+        accountIdentifier: string;
+        issueType: 'Quên mật khẩu' | 'Tài khoản bị hack' | '';
+        targetGmail: string;
+      }
+    ): {
+      accountType: 'gmail' | 'roblox' | '';
+      accountIdentifier: string;
+      issueType: 'Quên mật khẩu' | 'Tài khoản bị hack' | '';
+      targetGmail: string;
+    } => {
+      const userTexts = [
+        ...hist.filter((h) => h.role === 'user').map((h) => h.parts.map((p) => p.text).join(' ')),
+        latestMessage,
+      ]
+        .map((t) => String(t || '').trim())
+        .filter(Boolean);
+
+      let accountType: 'gmail' | 'roblox' | '' = seed.accountType;
+      let accountIdentifier = seed.accountIdentifier;
+      let issueType: 'Quên mật khẩu' | 'Tài khoản bị hack' | '' = seed.issueType;
+      let targetGmail = seed.targetGmail;
+
+      const stopwords = new Set([
+        'roblox',
+        'gmail',
+        'email',
+        'mail',
+        'toi',
+        'tôi',
+        'minh',
+        'mình',
+        'ban',
+        'bạn',
+        'la',
+        'là',
+        'cua',
+        'của',
+        'bi',
+        'bị',
+        'quen',
+        'quên',
+        'hack',
+        'mat',
+        'mất',
+        'khau',
+        'khẩu',
+        'otp',
+        'code',
+        'nick',
+        'tai',
+        'tài',
+        'khoan',
+        'khoản',
+        'khong',
+        'không',
+        'the',
+        'thể',
+        'dang',
+        'đăng',
+        'nhap',
+        'nhập',
+        'nhan',
+        'nhận',
+        'gui',
+        'gửi',
+        've',
+        'về',
+        'giup',
+        'giúp',
+        'cho',
+      ]);
+
+      for (const txt of userTexts) {
+        const lower = txt.toLowerCase();
+        const emails = txt.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [];
+        if (emails.length > 0) {
+          targetGmail = emails[emails.length - 1].toLowerCase();
+        }
+
+        if (/hack|chiếm|mất\s*nick|đổi\s*mật\s*khẩu|bị\s*lấy|xâm\s*nhập/i.test(txt)) {
+          issueType = 'Tài khoản bị hack';
+        } else if (
+          /quên|quen|không\s*nhớ|mất\s*mật\s*khẩu|sai\s*mật\s*khẩu|không\s*vào\s*được|không\s*đăng\s*nhập/i.test(
+            txt
+          ) &&
+          !issueType
+        ) {
+          issueType = 'Quên mật khẩu';
+        }
+
+        const robloxExplicitMatch = txt.match(
+          /(?:tài\s*khoản|tai\s*khoan|nick|username|user|tên\s*đăng\s*nhập|ten\s*dang\s*nhap|roblox|id)\s*(?:roblox)?\s*(?:là|la|:|=)?\s*([a-zA-Z0-9_.-]{3,32})/i
+        );
+        if (robloxExplicitMatch) {
+          const candidate = robloxExplicitMatch[1];
+          const candLower = candidate.toLowerCase();
+          if (!candLower.includes('@') && !stopwords.has(candLower) && !/^\d{6}$/.test(candLower)) {
+            accountType = 'roblox';
+            accountIdentifier = candidate;
+          }
+        } else if (/\broblox\b/i.test(lower)) {
+          accountType = 'roblox';
+        } else if (/\bgmail\b|\bemail\b/i.test(lower) && !accountType) {
+          accountType = 'gmail';
+        }
+
+        // Check known usernames in users.json if user mentioned an exact identifier token
+        const tokens = txt.match(/\b[a-zA-Z0-9_.-]{3,40}\b/g) || [];
+        for (const token of tokens) {
+          const tokLower = token.toLowerCase();
+          if (stopwords.has(tokLower) || /^\d{6}$/.test(tokLower)) continue;
+          const matchedUser = users.find((u) => u.identifier.toLowerCase() === tokLower);
+          if (matchedUser) {
+            accountType = matchedUser.authType;
+            accountIdentifier = matchedUser.identifier;
+            if (matchedUser.authType === 'gmail' && !targetGmail) {
+              targetGmail = matchedUser.identifier.toLowerCase();
+            }
+          }
+        }
+      }
+
+      if (!accountIdentifier && targetGmail && accountType !== 'roblox') {
+        accountType = accountType || 'gmail';
+        accountIdentifier = targetGmail;
+      }
+
+      return {
+        accountType,
+        accountIdentifier: accountIdentifier.trim(),
+        issueType,
+        targetGmail: targetGmail.trim().toLowerCase(),
+      };
+    };
+
+    const preExtracted = extractAccountSupportFromMessages(cleanMessage, safeHistory, {
+      accountType: cleanType,
+      accountIdentifier: cleanId,
+      issueType: cleanIssue,
+      targetGmail: cleanTargetGmail,
+    });
+
+    const resolvedType = preExtracted.accountType;
+    const resolvedId = preExtracted.accountIdentifier;
+    const resolvedIssue = preExtracted.issueType;
+    const resolvedTargetGmail = preExtracted.targetGmail;
+
+    const initialCheck = resolveAccountCheck(resolvedId, resolvedType);
     const accountCheckStatus = initialCheck.status;
     const otpPending = Boolean(otpToken);
     const explicitOtpIntent =
@@ -4923,17 +5394,37 @@ export function createApiApp(): express.Express {
         };
       }
 
+      const validEmail = Boolean(params.targetGmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(params.targetGmail));
+      if (!params.accountId || !validEmail) {
+        const missingItems: string[] = [];
+        if (!params.accountId) {
+          missingItems.push('- Loại tài khoản bạn đăng nhập (Gmail hay Roblox) và tên đăng nhập / Gmail của tài khoản bị mất.');
+        }
+        if (!params.issueType) {
+          missingItems.push('- Tình trạng sự cố hiện tại (Quên mật khẩu, sai mật khẩu hay nghi bị hack).');
+        }
+        if (!validEmail) {
+          missingItems.push('- Địa chỉ Gmail bạn đang truy cập được để mình gửi mã OTP xác minh và phiếu hỗ trợ.');
+        }
+        return {
+          reply: `Mình sẵn sàng hỗ trợ bạn khôi phục quyền đăng nhập ngay mà không cần điền biểu mẫu trước.\n\nĐể mình kiểm tra đúng tài khoản theo quy trình Roblox Support, bạn nhắn giúp mình các thông tin sau nhé:\n${missingItems.join('\n')}`,
+          readyToSendOtp: false,
+          wantsResendOtp: false,
+        };
+      }
+
+      const looksLikeClarifyingQuestion =
+        /\?|tại\s*sao|vì\s*sao|bao\s*lâu|mấy\s*ngày|làm\s*sao|cách\s*nào|không\s*nhớ\s*gmail|mất\s*gmail/i.test(
+          params.message
+        );
       if (
         (explicitOtpIntent ||
-          (params.historyCount >= 3 &&
-            /^(có|vâng|ok|được|rồi|vẫn\s*còn|đúng\s*rồi|tiếp\s*tục|xác\s*minh|tôi\s*còn|còn\s*dùng)/i.test(
-              params.message.trim()
-            ))) &&
-        params.targetGmail &&
+          (params.historyCount >= 3 && !looksLikeClarifyingQuestion)) &&
+        validEmail &&
         params.accountId
       ) {
         return {
-          reply: `Cảm ơn bạn đã xác nhận thông tin cho tài khoản ${params.accountId}. Để bảo vệ tài khoản theo đúng quy trình xác minh chính chủ, mình sẽ gửi ngay một mã xác thực 6 chữ số tới Gmail ${params.targetGmail} để đối chiếu.`,
+          reply: `Cảm ơn bạn đã cung cấp đầy đủ thông tin cho tài khoản ${params.accountId}. Mình sẽ tiến hành gửi ngay mã OTP 6 chữ số tới Gmail ${params.targetGmail} để xác thực chính chủ trước khi gửi phiếu hỗ trợ đến Gmail nhé.`,
           readyToSendOtp: true,
           wantsResendOtp: false,
         };
@@ -5008,11 +5499,18 @@ export function createApiApp(): express.Express {
         otp,
         `Chuyên viên Hỗ Trợ BATTLE ULTRA SEA đang xác thực quyền sở hữu Gmail ${params.gmail} cho yêu cầu khôi phục (${params.issue}) tài khoản ${check.matchedUser?.identifier || params.id}.`
       );
+      if (mailRes.configured && !mailRes.sent) {
+        return {
+          blockedReason:
+            mailRes.error ||
+            `Không thể gửi mã OTP tới Gmail ${params.gmail} lúc này. Vui lòng kiểm tra lại địa chỉ Gmail hoặc cấu hình SMTP rồi thử lại.`,
+        };
+      }
       return {
         otpData: {
           otpToken: newOtpToken,
           emailSent: Boolean(mailRes.sent),
-          ...(mailRes.sent ? {} : { mockOtp: otp }),
+          ...(!mailRes.configured ? { mockOtp: otp } : {}),
         },
       };
     };
@@ -5021,16 +5519,17 @@ export function createApiApp(): express.Express {
     if (!ai) {
       const fb = buildRobloxStyleAccountFallback({
         message: cleanMessage,
-        accountType: cleanType,
-        accountId: cleanId,
-        issueType: cleanIssue,
-        targetGmail: cleanTargetGmail,
+        accountType: resolvedType,
+        accountId: resolvedId,
+        issueType: resolvedIssue,
+        targetGmail: resolvedTargetGmail,
         checkStatus: accountCheckStatus,
         otpPending,
         historyCount: safeHistory.length,
       });
       const wantsDispatch =
-        Boolean(cleanTargetGmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTargetGmail)) &&
+        Boolean(resolvedTargetGmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(resolvedTargetGmail)) &&
+        Boolean(resolvedId) &&
         (autoDispatchOtp === true ||
           (fb.wantsResendOtp && otpPending) ||
           (!otpPending && fb.readyToSendOtp && (hasCompletedInitialTriage || explicitOtpIntent)));
@@ -5039,16 +5538,16 @@ export function createApiApp(): express.Express {
       let dispatchedOtp: { otpToken: string; mockOtp?: string; emailSent: boolean } | undefined;
       if (wantsDispatch) {
         const resOtp = await dispatchSupportOtp({
-          gmail: cleanTargetGmail,
-          id: cleanId || cleanTargetGmail,
-          authType: cleanType || 'gmail',
-          issue: cleanIssue || 'Quên mật khẩu',
+          gmail: resolvedTargetGmail,
+          id: resolvedId || resolvedTargetGmail,
+          authType: resolvedType || 'gmail',
+          issue: resolvedIssue || 'Quên mật khẩu',
         });
         if (resOtp.blockedReason) {
           replyText = resOtp.blockedReason;
         } else if (resOtp.otpData) {
           dispatchedOtp = resOtp.otpData;
-          replyText = `${replyText}\n\n${AI_SECURITY_OTP_NOTICE}\n\nMã xác minh 6 chữ số đã được gửi tới Gmail ${cleanTargetGmail}.${dispatchedOtp.mockOtp ? ` (Do máy chủ chưa cấu hình SMTP ngoài: Mã OTP thử nghiệm là ${dispatchedOtp.mockOtp}).` : ''} Khi nhận được mã, bạn hãy nhập 6 chữ số trực tiếp vào khung chat này nhé.`;
+          replyText = `${replyText}\n\n${AI_SECURITY_OTP_NOTICE}\n\nMã xác minh 6 chữ số đã được gửi tới Gmail ${resolvedTargetGmail}.${dispatchedOtp.mockOtp ? ` (Do máy chủ chưa cấu hình SMTP ngoài: Mã OTP thử nghiệm là ${dispatchedOtp.mockOtp}).` : ''} Khi nhận được mã, bạn hãy nhập 6 chữ số trực tiếp vào khung chat này nhé.`;
         }
       }
 
@@ -5063,43 +5562,44 @@ export function createApiApp(): express.Express {
               emailSent: dispatchedOtp.emailSent,
             }
           : {}),
-        extractedAccountType: cleanType,
-        extractedAccountIdentifier: cleanId,
-        extractedGmail: cleanTargetGmail,
-        extractedIssueType: cleanIssue,
+        extractedAccountType: resolvedType,
+        extractedAccountIdentifier: resolvedId,
+        extractedGmail: resolvedTargetGmail,
+        extractedIssueType: resolvedIssue,
         accountFound: accountCheckStatus === 'found',
       });
     }
 
     const contextSummary = [
       `Thông tin hồ sơ hỗ trợ hiện tại:`,
-      `- Loại tài khoản: ${cleanType || 'chưa rõ'}`,
-      `- Tên đăng nhập / Gmail cần khôi phục: ${cleanId || 'chưa nhập'}`,
-      `- Lý do sự cố: ${cleanIssue || 'chưa rõ'}`,
+      `- Loại tài khoản: ${resolvedType || 'chưa rõ'}`,
+      `- Tên đăng nhập / Gmail cần khôi phục: ${resolvedId || 'chưa nhập'}`,
+      `- Lý do sự cố: ${resolvedIssue || 'chưa rõ'}`,
       `- Kết quả tra cứu nội bộ trên máy chủ: ${accountCheckStatus}`,
-      `- Gmail liên hệ dự kiến nhận mã xác thực: ${cleanTargetGmail || 'chưa có'}`,
+      `- Gmail liên hệ dự kiến nhận mã xác thực: ${resolvedTargetGmail || 'chưa có'}`,
       `- Trạng thái OTP hiện tại: ${otpPending ? 'ĐÃ GỬI OTP và đang chờ người chơi nhập hoặc hỏi thêm' : 'CHƯA GỬI OTP (đang trong giai đoạn tư vấn & hỏi đáp)'}`,
       `- Số lượt trao đổi trước đó trong hội thoại: ${safeHistory.length}`,
     ].join('\n');
 
     const systemInstruction = `Bạn là Chuyên viên Hỗ Trợ Tài Khoản của cổng game BATTLE ULTRA SEA, hoạt động và giao tiếp tự nhiên, chuyên nghiệp, đồng cảm theo đúng phong cách Roblox Support.
-Nhiệm vụ của bạn là hỗ trợ người chơi gặp sự cố "Không thể đăng nhập", "Quên mật khẩu" hoặc "Tài khoản bị hack".
+Nhiệm vụ của bạn là hỗ trợ người chơi gặp sự cố "Không thể đăng nhập", "Quên mật khẩu" hoặc "Tài khoản bị hack" — KỂ CẢ KHI HỌ CHƯA ĐĂNG NHẬP VÀ CHƯA ĐIỀN BIỂU MẪU TRƯỚC.
 
 QUY TẮC GIAO TIẾP BẮT BUỘC:
 1. LUÔN trả lời đúng vào câu hỏi, thắc mắc hoặc tình huống mà người chơi vừa nhắn — tuyệt đối KHÔNG trả lời máy móc hay tự động đòi mã OTP ngay ở tin nhắn đầu tiên khi chưa hỏi rõ tình hình.
-2. Ở lượt mở đầu (hoặc khi chưa rõ chi tiết), hãy:
+2. Nếu hồ sơ chưa đủ thông tin (chưa rõ Loại tài khoản Gmail/Roblox, Tên tài khoản/Gmail bị mất, Lý do Quên mật khẩu/Bị hack, hoặc Gmail nhận OTP): hãy hỏi nhẹ nhàng, từng bước rõ ràng để tự thu thập ngay trong khung chat mà KHÔNG bắt người chơi quay ra điền lại form.
+3. Ở lượt mở đầu (hoặc khi chưa rõ chi tiết), hãy:
    - Chào hỏi lịch sự, đồng cảm và trấn an người chơi.
-   - Báo rõ kết quả kiểm tra sơ bộ tài khoản (${accountCheckStatus === 'found' ? 'đã tìm thấy tài khoản trên hệ thống' : accountCheckStatus === 'not_found' ? 'chưa tìm thấy tài khoản khớp tên này — hãy hỏi lại tên đăng nhập/Gmail chính xác và hỏi xem họ đăng ký ở mục Gmail hay Roblox' : accountCheckStatus === 'banned' ? 'tài khoản đang bị khóa — giải thích nhẹ nhàng và hỏi rõ sự cố' : 'chưa đủ thông tin tài khoản'}).
+   - Báo rõ kết quả kiểm tra sơ bộ tài khoản (${accountCheckStatus === 'found' ? 'đã tìm thấy tài khoản trên hệ thống' : accountCheckStatus === 'not_found' ? 'chưa tìm thấy tài khoản khớp tên này — hãy hỏi lại tên đăng nhập/Gmail chính xác và hỏi xem họ đăng ký ở mục Gmail hay Roblox' : accountCheckStatus === 'banned' ? 'tài khoản đang bị khóa — giải thích nhẹ nhàng và hỏi rõ sự cố' : 'chưa đủ thông tin tài khoản — hãy hỏi tên đăng nhập/Gmail và Gmail liên hệ'}).
    - Hỏi 1-2 câu hỏi chẩn đoán ngắn gọn giống Roblox Support:
      * Với "Quên mật khẩu": hỏi đã thử đăng nhập đúng mục Gmail hay Roblox chưa, kiểm tra CapsLock/bộ gõ chưa, lần cuối vào được là khi nào, và Gmail liên kết hiện còn nhận thư bình thường không.
      * Với "Tài khoản bị hack": nhắc bảo mật ngay (đổi mật khẩu Gmail gốc, quét thiết bị/không bấm link lạ), hỏi thời điểm mất quyền truy cập, dấu hiệu lạ đã thấy (bị đổi mật khẩu hay mất đồ), và xác nhận Gmail gốc có còn an toàn để nhận mã xác minh không.
-3. Nếu người chơi hỏi đáp bình thường (ví dụ hỏi tại sao phải chờ 48h, cách phòng tránh hack, không nhớ Gmail, tại sao hệ thống báo chưa thấy nick...): giải thích tận tình, rõ ràng trước, KHÔNG ép nhập OTP trong lúc họ đang hỏi.
-4. Về việc gửi mã OTP (trường readyToSendOtp):
-   - Đặt readyToSendOtp = false nếu đây là lượt đầu tiên và người chơi chưa chủ động yêu cầu gửi mã OTP, hoặc còn thiếu thông tin tài khoản/Gmail, hoặc bạn đang hỏi thêm thông tin xác minh.
-   - Chỉ đặt readyToSendOtp = true khi: (a) đã có tên tài khoản và Gmail hợp lệ, (b) người chơi đã trả lời câu hỏi chẩn đoán và xác nhận còn truy cập Gmail / đồng ý xác minh chính chủ (hoặc chủ động nhắn yêu cầu gửi mã OTP ngay), và (c) tài khoản không bị khóa.
-5. Nếu otpPending = true (đã gửi OTP rồi) mà người chơi chưa nhập 6 số: trả lời câu hỏi của họ trước; nếu họ nói chưa thấy thư hoặc mã hết hạn thì đặt wantsResendOtp = true để máy chủ gửi lại mã mới.
-6. TUYỆT ĐỐI KHÔNG tự viết câu "${AI_FINAL_RESET_MESSAGE}" và KHÔNG tự bịa ra mã OTP hay nói "đã gửi mã OTP" khi máy chủ chưa cấp OTP.
-7. KHÔNG dùng ký tự Markdown như **, __, \`, #; chỉ viết tiếng Việt tự nhiên, rõ ràng và dùng dấu "-" nếu cần liệt kê ý.
+4. Nếu người chơi hỏi đáp bình thường (ví dụ hỏi tại sao phải chờ 48h, cách phòng tránh hack, không nhớ Gmail, tại sao hệ thống báo chưa thấy nick...): giải thích tận tình, rõ ràng trước, KHÔNG ép nhập OTP trong lúc họ đang hỏi.
+5. Về việc tự động thu thập và gửi mã OTP (trường readyToSendOtp):
+   - Đặt readyToSendOtp = false nếu còn thiếu tên tài khoản/Gmail, người chơi đang hỏi câu hỏi cần giải thích, hoặc đây là lượt đầu tiên chưa xác nhận tình huống.
+   - Đặt readyToSendOtp = true ngay khi đã thu thập đủ: (a) tên tài khoản và Gmail hợp lệ, (b) người chơi đã trả lời câu hỏi chẩn đoán và không bị khóa tài khoản (hoặc chủ động đồng ý xác minh ngay). Hệ thống sẽ TỰ ĐỘNG gửi OTP 6 số vào Gmail và sau khi người chơi nhập đúng OTP vào khung chat, hệ thống sẽ gửi phiếu hỗ trợ về Gmail và khóa khung chat để người chơi đánh giá.
+6. Nếu otpPending = true (đã gửi OTP rồi) mà người chơi chưa nhập 6 số: trả lời câu hỏi của họ trước; nếu họ nói chưa thấy thư hoặc mã hết hạn thì đặt wantsResendOtp = true để máy chủ gửi lại mã mới.
+7. TUYỆT ĐỐI KHÔNG tự viết câu "${AI_FINAL_RESET_MESSAGE}", KHÔNG tự bịa ra mã OTP, và KHÔNG nói "đã gửi phiếu hỗ trợ" hay "đã gửi mã OTP" khi máy chủ chưa thực hiện.
+8. KHÔNG dùng ký tự Markdown như **, __, \`, #; chỉ viết tiếng Việt tự nhiên, rõ ràng và dùng dấu "-" nếu cần liệt kê ý.
 
 ${contextSummary}`;
 
@@ -5165,15 +5665,15 @@ ${contextSummary}`;
       const nextAccountType: 'gmail' | 'roblox' | '' =
         parsed?.extractedAccountType === 'gmail' || parsed?.extractedAccountType === 'roblox'
           ? parsed.extractedAccountType
-          : cleanType;
+          : resolvedType;
       const nextIssueType: 'Quên mật khẩu' | 'Tài khoản bị hack' | '' =
         parsed?.extractedIssueType === 'Quên mật khẩu' ||
         parsed?.extractedIssueType === 'Tài khoản bị hack'
           ? parsed.extractedIssueType
-          : cleanIssue;
-      const nextAccountId = String(parsed?.extractedAccountIdentifier || cleanId || '').trim();
+          : resolvedIssue;
+      const nextAccountId = String(parsed?.extractedAccountIdentifier || resolvedId || '').trim();
       const nextGmail =
-        cleanTargetGmail || String(parsed?.extractedGmail || '').trim().toLowerCase();
+        resolvedTargetGmail || String(parsed?.extractedGmail || '').trim().toLowerCase();
 
       const updatedCheck = resolveAccountCheck(nextAccountId, nextAccountType);
       const validGmail = Boolean(nextGmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextGmail));
@@ -5229,26 +5729,13 @@ ${contextSummary}`;
     } catch (err: any) {
       console.error('Gemini AI support chat error:', err);
       if (isTransientGeminiError(err)) {
-        const emailMatch = cleanMessage.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-        const inferredGmail = cleanTargetGmail || (emailMatch ? emailMatch[0].toLowerCase() : '');
-        const inferredIssue: 'Quên mật khẩu' | 'Tài khoản bị hack' | '' =
-          cleanIssue ||
-          (/hack|chiếm|mất\s*nick|đổi\s*mật\s*khẩu/i.test(cleanMessage)
-            ? 'Tài khoản bị hack'
-            : /quên|quen|không\s*nhớ|login|đăng\s*nhập/i.test(cleanMessage)
-            ? 'Quên mật khẩu'
-            : '');
-        const inferredType: 'gmail' | 'roblox' | '' =
-          cleanType ||
-          (inferredGmail ? 'gmail' : /roblox/i.test(cleanMessage) ? 'roblox' : '');
-        const inferredId = cleanId || inferredGmail;
-        const fbCheck = resolveAccountCheck(inferredId, inferredType);
+        const fbCheck = resolveAccountCheck(resolvedId, resolvedType);
         const fb = buildRobloxStyleAccountFallback({
           message: cleanMessage,
-          accountType: inferredType,
-          accountId: inferredId,
-          issueType: inferredIssue,
-          targetGmail: inferredGmail,
+          accountType: resolvedType,
+          accountId: resolvedId,
+          issueType: resolvedIssue,
+          targetGmail: resolvedTargetGmail,
           checkStatus: fbCheck.status,
           otpPending,
           historyCount: safeHistory.length,
@@ -5257,24 +5744,24 @@ ${contextSummary}`;
         let replyText = fb.reply;
         let dispatchedOtp: { otpToken: string; mockOtp?: string; emailSent: boolean } | undefined;
         const shouldSendFallbackOtp =
-          Boolean(inferredGmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(inferredGmail)) &&
-          Boolean(inferredId) &&
+          Boolean(resolvedTargetGmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(resolvedTargetGmail)) &&
+          Boolean(resolvedId) &&
           (autoDispatchOtp === true ||
             (fb.wantsResendOtp && otpPending) ||
             (!otpPending && fb.readyToSendOtp && (hasCompletedInitialTriage || explicitOtpIntent)));
 
         if (shouldSendFallbackOtp) {
           const resOtp = await dispatchSupportOtp({
-            gmail: inferredGmail,
-            id: inferredId,
-            authType: inferredType || 'gmail',
-            issue: inferredIssue || 'Quên mật khẩu',
+            gmail: resolvedTargetGmail,
+            id: resolvedId,
+            authType: resolvedType || 'gmail',
+            issue: resolvedIssue || 'Quên mật khẩu',
           });
           if (resOtp.blockedReason) {
             replyText = resOtp.blockedReason;
           } else if (resOtp.otpData) {
             dispatchedOtp = resOtp.otpData;
-            replyText = `${replyText}\n\n${AI_SECURITY_OTP_NOTICE}\n\nMã OTP xác thực 6 chữ số đã được gửi tới Gmail ${inferredGmail}.${dispatchedOtp.mockOtp ? ` (Mã OTP thử nghiệm: ${dispatchedOtp.mockOtp}).` : ''} Bạn hãy nhập 6 số đó vào khung chat này để mình kiểm tra nhé.`;
+            replyText = `${replyText}\n\n${AI_SECURITY_OTP_NOTICE}\n\nMã OTP xác thực 6 chữ số đã được gửi tới Gmail ${resolvedTargetGmail}.${dispatchedOtp.mockOtp ? ` (Mã OTP thử nghiệm: ${dispatchedOtp.mockOtp}).` : ''} Bạn hãy nhập 6 số đó vào khung chat này để mình kiểm tra nhé.`;
           }
         }
 
@@ -5289,10 +5776,10 @@ ${contextSummary}`;
                 emailSent: dispatchedOtp.emailSent,
               }
             : {}),
-          extractedAccountType: inferredType,
-          extractedAccountIdentifier: inferredId,
-          extractedGmail: inferredGmail,
-          extractedIssueType: inferredIssue,
+          extractedAccountType: resolvedType,
+          extractedAccountIdentifier: resolvedId,
+          extractedGmail: resolvedTargetGmail,
+          extractedIssueType: resolvedIssue,
           accountFound: fbCheck.status === 'found',
         });
       }
@@ -5510,13 +5997,53 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     }
     writeJson('scheduled-reset-links.json', jobs);
 
+    const transcriptSummary = Array.isArray(history)
+      ? history
+          .slice(-14)
+          .filter((item: any) => item && typeof item.text === 'string')
+          .map((item: any) => `${item.role === 'assistant' ? 'AI' : 'Người chơi'}: ${String(item.text).trim().slice(0, 400)}`)
+          .join('\n')
+      : '';
+
+    const ticketRes = await dispatchSupportTicketEmails({
+      source: 'ai_account',
+      displayName: resolvedTargetId,
+      playerEmail: record.gmail,
+      supportType: `Không thể đăng nhập · ${record.issueType}`,
+      accountType: resolvedTargetAuth,
+      accountIdentifier: resolvedTargetId,
+      issueType: record.issueType,
+      description: `Yêu cầu hỗ trợ khôi phục tài khoản ${resolvedTargetId} (${resolvedTargetAuth}) đã được xác thực OTP Gmail thành công.`,
+      transcriptSummary,
+      scheduledResetNotice: `${AI_FINAL_RESET_MESSAGE} (Đường link đặt lại mật khẩu có hiệu lực trong vòng 15 phút kể từ khi gửi.)`,
+    });
+
+    const ratingToken = signAiRatingToken({
+      ticketCode: ticketRes.ticketCode,
+      source: 'ai_account',
+      senderEmail: record.gmail,
+    });
+
+    const emailStatusLine = ticketRes.emailDispatched
+      ? `Chúng tôi đã gửi phiếu hỗ trợ ${ticketRes.ticketCode} đến Gmail ${record.gmail} và bộ phận hỗ trợ.`
+      : ticketRes.smtpConfigured
+      ? `Đã tạo phiếu hỗ trợ ${ticketRes.ticketCode} và lưu trên hệ thống (gửi Gmail tạm gián đoạn).`
+      : `Đã tạo phiếu hỗ trợ ${ticketRes.ticketCode} cho Gmail ${record.gmail} (máy chủ chưa bật SMTP).`;
+
     return res.json({
       ok: true,
       verified: true,
+      chatLocked: true,
+      ticketCode: ticketRes.ticketCode,
+      emailDispatched: ticketRes.emailDispatched,
+      adminEmailSent: ticketRes.adminEmailSent,
+      playerEmailSent: ticketRes.playerEmailSent,
+      smtpConfigured: ticketRes.smtpConfigured,
+      ratingToken,
       aiCheckMessage:
         aiCheckMessage ||
-        `AI đã kiểm tra chính xác mã OTP và xác thực quyền sở hữu Gmail ${record.gmail} cho tài khoản ${resolvedTargetId}.`,
-      finalMessage: AI_FINAL_RESET_MESSAGE,
+        `Đã xác thực OTP thành công cho Gmail ${record.gmail} (${resolvedTargetId}).`,
+      finalMessage: `${emailStatusLine}\n${AI_FINAL_RESET_MESSAGE}\n\nPhiên hỗ trợ đã khóa lại. Bạn vui lòng đánh giá trải nghiệm AI ở khung bên dưới giúp mình nhé!`,
       scheduledReset: {
         id: savedJob.id,
         targetIdentifier: savedJob.targetIdentifier,
@@ -5527,6 +6054,75 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
         status: savedJob.status,
       },
     });
+  });
+
+  // 17c. AI Support Rating Submission (locks post-ticket chat review)
+  app.post('/api/support/ai-rate', (req, res) => {
+    const { ratingToken, rating, comment } = req.body || {};
+    const numRating = Number(rating);
+    if (!Number.isInteger(numRating) || numRating < 1 || numRating > 5) {
+      return res.status(400).json({ error: 'Vui lòng chọn mức đánh giá từ 1 đến 5 sao.' });
+    }
+    const cleanComment = String(comment || '').trim().slice(0, 500);
+    const record =
+      typeof ratingToken === 'string'
+        ? verifyStatelessToken<{
+            kind: string;
+            jti: string;
+            exp: number;
+            ticketCode: string;
+            source: 'ai_account' | 'ai_card';
+            senderEmail: string;
+          }>('ai-support-rating', ratingToken)
+        : null;
+    if (!record) {
+      return res.status(400).json({ error: 'Phiên đánh giá không hợp lệ hoặc đã được gửi rồi.' });
+    }
+    markJtiUsed(record.jti, record.exp);
+
+    const nowIso = new Date().toISOString();
+    const ratings = readJson<AiSupportRatingRecord[]>('ai-support-ratings.json', []);
+    ratings.unshift({
+      id: crypto.randomUUID(),
+      ticketCode: record.ticketCode,
+      source: record.source,
+      senderEmail: record.senderEmail,
+      rating: numRating,
+      comment: cleanComment,
+      createdAt: nowIso,
+    });
+    writeJson('ai-support-ratings.json', ratings);
+
+    if (record.source === 'ai_account') {
+      const tickets = readJson<SupportTicketRecord[]>('support-tickets.json', []);
+      const idx = tickets.findIndex((t) => t.ticketCode === record.ticketCode);
+      if (idx >= 0) {
+        tickets[idx] = {
+          ...tickets[idx],
+          rating: numRating,
+          ratingComment: cleanComment || null,
+          ratedAt: nowIso,
+        };
+        writeJson('support-tickets.json', tickets);
+      }
+    }
+
+    return res.json({
+      ok: true,
+      ticketCode: record.ticketCode,
+      rating: numRating,
+      comment: cleanComment,
+    });
+  });
+
+  app.get('/api/admin/ai-support-ratings', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth || !isAdminUser(auth.user)) {
+      return res.status(403).json({ error: 'Chỉ Owner và Admin mới có quyền xem đánh giá hỗ trợ AI.' });
+    }
+    const ratings = readJson<AiSupportRatingRecord[]>('ai-support-ratings.json', []);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    return res.json({ ok: true, ratings });
   });
 
   const handleCronScheduledResets: express.RequestHandler = async (_req, res) => {
@@ -8494,6 +9090,56 @@ ${JSON.stringify(inspection, null, 2)}
     });
   });
 
+  app.post('/api/support/card-ai-request-otp', async (req, res) => {
+    const {
+      senderEmail,
+      serial,
+      code,
+      orderCode,
+      declaredAmount,
+      issueCategory,
+    } = req.body || {};
+    const cleanEmail = String(senderEmail || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Vui lòng cung cấp Gmail hợp lệ để nhận mã OTP xác thực.' });
+    }
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const salt = crypto.randomBytes(16).toString('hex');
+    const otpDigest = computeOtpDigest(otp, salt);
+    const otpToken = signStatelessToken(
+      'card-ai-otp',
+      {
+        gmail: cleanEmail,
+        serial: String(serial || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 14),
+        code: String(code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12),
+        orderCode: String(orderCode || '').trim().toUpperCase(),
+        declaredAmount: declaredAmount ?? null,
+        issueCategory: String(issueCategory || 'Lỗi nạp thẻ').trim().slice(0, 120),
+        salt,
+        otpDigest,
+      },
+      15 * 60 * 1000
+    );
+    const mailRes = await sendOtpEmail(
+      cleanEmail,
+      'Mã OTP Xác Thực Phiếu Hỗ Trợ Lỗi Nạp Thẻ BATTLE ULTRA SEA',
+      otp,
+      `Trợ Lý AI đang xác thực Gmail ${cleanEmail} trước khi gửi phiếu hỗ trợ "${String(issueCategory || 'Lỗi nạp thẻ').trim()}".`
+    );
+    if (mailRes.configured && !mailRes.sent) {
+      return res.status(502).json({
+        error: mailRes.error || 'Không thể gửi mã OTP tới Gmail. Vui lòng kiểm tra cấu hình SMTP.',
+      });
+    }
+    return res.json({
+      ok: true,
+      otpToken,
+      emailSent: mailRes.sent,
+      smtpConfigured: mailRes.configured,
+      ...(mailRes.sent ? {} : { mockOtp: otp }),
+    });
+  });
+
   app.post('/api/support/ai-card-chat', async (req, res) => {
     const auth = getAuthUser(req);
     const {
@@ -8507,18 +9153,163 @@ ${JSON.stringify(inspection, null, 2)}
       senderEmail,
       displayName,
       robloxId,
+      description,
+      otpToken,
+      ticketLocked,
     } = req.body || {};
+
+    if (ticketLocked) {
+      return res.status(409).json({
+        error: 'Phiên hỗ trợ lỗi nạp thẻ đã hoàn tất và khóa lại. Vui lòng đánh giá hoặc mở phiên mới.',
+      });
+    }
 
     const cleanMessage = String(message || '').trim();
     if (!cleanMessage) {
       return res.status(400).json({ error: 'Vui lòng nhập nội dung câu hỏi hoặc thông tin thẻ.' });
     }
 
+    const emailMatch = cleanMessage.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+    const cleanEmail = String(senderEmail || (emailMatch ? emailMatch[0] : '')).trim().toLowerCase();
     const extracted = extractCardIdentifiersFromText(cleanMessage);
     const nextSerial = extracted.serial || String(serial || '');
     const nextCode = extracted.code || String(code || '');
     const nextOrderCode = extracted.orderCode || String(orderCode || '');
     const nextAmount = extracted.amount ?? declaredAmount;
+
+    // 1. Verify OTP if user enters a 6-digit code in chat while OTP is pending
+    const digitsOnly = cleanMessage.replace(/\D/g, '');
+    const sixDigitMatch =
+      digitsOnly.length === 6 ? digitsOnly : cleanMessage.match(/\b\d{6}\b/)?.[0] || '';
+    if (otpToken && sixDigitMatch && sixDigitMatch.length === 6) {
+      const record = verifyStatelessToken<{
+        kind: string;
+        jti: string;
+        exp: number;
+        gmail: string;
+        serial: string;
+        code: string;
+        orderCode: string;
+        declaredAmount: number | null;
+        issueCategory: string;
+        salt: string;
+        otpDigest: string;
+      }>('card-ai-otp', otpToken);
+
+      if (!record || !verifyOtpDigest(sixDigitMatch, record.salt, record.otpDigest)) {
+        return res.json({
+          ok: true,
+          verified: false,
+          otpFailed: true,
+          aiReply: `Mã OTP "${sixDigitMatch}" bạn vừa nhập không chính xác hoặc đã hết hạn. Bạn vui lòng kiểm tra lại Gmail (${record?.gmail || cleanEmail || 'của bạn'}) rồi nhập lại 6 chữ số đúng vào khung chat này nhé!`,
+        });
+      }
+
+      markJtiUsed(record.jti, record.exp);
+
+      const finalSerial = record.serial || nextSerial;
+      const finalCode = record.code || nextCode;
+      const finalOrderCode = record.orderCode || nextOrderCode;
+      const finalAmount = record.declaredAmount ?? nextAmount;
+      const inspection = inspectBattleCardForSupport(
+        {
+          serial: finalSerial,
+          code: finalCode,
+          orderCode: finalOrderCode,
+          declaredAmount: finalAmount,
+          callerEmail: record.gmail,
+          issueCategory: record.issueCategory || String(issueCategory || 'Lỗi nạp thẻ'),
+        },
+        auth
+      );
+
+      const transcriptSummary = Array.isArray(history)
+        ? history
+            .slice(-14)
+            .filter((item: any) => item && typeof item.text === 'string')
+            .map((item: any) => `${item.role === 'assistant' ? 'AI' : 'Người chơi'}: ${String(item.text).trim().slice(0, 400)}`)
+            .join('\n')
+        : '';
+      const lastAiText = Array.isArray(history)
+        ? [...history].reverse().find((m: any) => m && m.role === 'assistant' && typeof m.text === 'string')?.text || ''
+        : '';
+
+      const extraHtmlBlock = `
+        <div style="background:#0d1e36;border:1px solid #334155;border-radius:10px;padding:14px;margin:14px 0;font-size:13px;">
+          <div style="color:#38bdf8;font-weight:bold;margin-bottom:6px;">KẾT QUẢ KIỂM TRA THẺ: ${escapeHtml(inspection.statusLabel)}</div>
+          <div><strong>Đơn hàng:</strong> ${escapeHtml(inspection.orderCode || '—')}</div>
+          <div><strong>SỐ SERI (14 ký tự):</strong> ${escapeHtml(finalSerial || '—')}</div>
+          <div><strong>MÃ THẺ (đã ẩn):</strong> ${escapeHtml(maskCardCode(finalCode) || '—')}</div>
+          <div><strong>Mệnh giá khai / thực:</strong> ${inspection.declaredAmount ? inspection.declaredAmount.toLocaleString('vi-VN') + 'đ' : '—'} / ${inspection.actualAmount ? inspection.actualAmount.toLocaleString('vi-VN') + 'đ' : '—'}</div>
+          <div style="margin-top:8px;color:#e2e8f0;">${escapeHtml(inspection.summary)}</div>
+        </div>
+        <div style="margin-top:12px;padding:10px;background:#450a0a;border:1px solid #ef4444;border-radius:8px;font-size:12px;color:#fecaca;font-weight:bold;">
+          ${escapeHtml(BATTLE_CARD_WARNING)}
+        </div>
+      `;
+
+      const mailRes = await dispatchSupportTicketEmails({
+        source: 'ai_card',
+        displayName: String(displayName || '').trim() || 'Người chơi',
+        robloxId: String(robloxId || '').trim(),
+        playerEmail: record.gmail,
+        supportType: `Lỗi nạp thẻ · ${record.issueCategory || 'Battle Ultra Sea'}`,
+        issueType: inspection.statusLabel,
+        description: String(description || cleanMessage).trim().slice(0, 1500),
+        transcriptSummary,
+        extraHtmlBlock,
+        extraTextBlock: `Kết quả kiểm tra thẻ: ${inspection.statusLabel} | Seri: ${finalSerial || '—'} | Đơn: ${inspection.orderCode || '—'}`,
+      });
+
+      const tickets = readJson<CardSupportTicketRecord[]>('card-support-tickets.json', []);
+      const newTicket: CardSupportTicketRecord = {
+        id: crypto.randomUUID(),
+        ticketCode: mailRes.ticketCode,
+        displayName: String(displayName || '').trim().slice(0, 80) || 'Người chơi',
+        robloxId: String(robloxId || '').trim().slice(0, 80) || '—',
+        senderEmail: record.gmail,
+        issueCategory: String(record.issueCategory || issueCategory || 'Lỗi nạp thẻ').trim().slice(0, 120),
+        description: String(description || cleanMessage).trim().slice(0, 1500),
+        declaredAmount: inspection.declaredAmount,
+        serial: String(finalSerial || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 14),
+        codeMasked: maskCardCode(finalCode),
+        orderCode: inspection.orderCode,
+        inspection,
+        aiSummary: String(lastAiText || '').trim().slice(0, 1500) || null,
+        status: 'open',
+        emailDispatched: mailRes.emailDispatched,
+        createdAt: new Date().toISOString(),
+      };
+      tickets.unshift(newTicket);
+      writeJson('card-support-tickets.json', tickets);
+
+      const ratingToken = signAiRatingToken({
+        ticketCode: mailRes.ticketCode,
+        source: 'ai_card',
+        senderEmail: record.gmail,
+      });
+
+      const emailNotice = mailRes.emailDispatched
+        ? `Chúng tôi đã gửi phiếu hỗ trợ ${mailRes.ticketCode} kèm kết quả kiểm tra thẻ đến Gmail ${record.gmail} và bộ phận hỗ trợ.`
+        : mailRes.smtpConfigured
+        ? `Đã lưu phiếu hỗ trợ ${mailRes.ticketCode} trên hệ thống (gửi Gmail tạm gián đoạn, Admin sẽ kiểm tra trực tiếp).`
+        : `Đã tạo phiếu hỗ trợ ${mailRes.ticketCode} cho Gmail ${record.gmail} (máy chủ chưa bật SMTP gửi thư ngoài).`;
+
+      return res.json({
+        ok: true,
+        verified: true,
+        chatLocked: true,
+        inspection,
+        ticketCode: mailRes.ticketCode,
+        ticket: newTicket,
+        emailDispatched: mailRes.emailDispatched,
+        adminEmailSent: mailRes.adminEmailSent,
+        playerEmailSent: mailRes.playerEmailSent,
+        smtpConfigured: mailRes.smtpConfigured,
+        ratingToken,
+        aiReply: `Xác thực OTP thành công!\n\n${emailNotice}\n\nPhiên trò chuyện này đã được khóa lại. Bạn vui lòng đánh giá trải nghiệm hỗ trợ AI ở khung bên dưới giúp mình nhé!`,
+      });
+    }
 
     const inspection = inspectBattleCardForSupport(
       {
@@ -8526,7 +9317,7 @@ ${JSON.stringify(inspection, null, 2)}
         code: nextCode,
         orderCode: nextOrderCode,
         declaredAmount: nextAmount,
-        callerEmail: String(senderEmail || '').trim().toLowerCase(),
+        callerEmail: cleanEmail,
         issueCategory: String(issueCategory || '').trim(),
       },
       auth
@@ -8556,13 +9347,78 @@ ${JSON.stringify(inspection, null, 2)}
       issueCategory: String(issueCategory || '').trim(),
       isInitialCheck: false,
     });
+
+    const userTurnsCount = Array.isArray(history)
+      ? history.filter((h: any) => h && h.role === 'user').length + 1
+      : 1;
+    const hasValidGmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail);
+    const wantsResendOtp =
+      Boolean(otpToken) &&
+      /(gửi\s*lại|chưa\s*nhận|không\s*thấy\s*(mã|thư|mail)|hết\s*hạn)/i.test(cleanMessage);
+    const explicitTicketOrOtpIntent =
+      /(gửi\s*phiếu|lập\s*phiếu|gửi\s*admin|nhờ\s*admin|gửi\s*otp|xác\s*thực|xác\s*minh|ok\s*gửi|đồng\s*ý|tiếp\s*tục\s*gửi|báo\s*admin)/i.test(
+        cleanMessage
+      );
+    const hasCollectedEnoughCardInfo =
+      hasValidGmail &&
+      (explicitTicketOrOtpIntent ||
+        (userTurnsCount >= 2 &&
+          (inspection.statusCode !== 'missing_input' || Boolean(String(description || '').trim()))));
+
+    let replyText = aiRes.text || '';
+    let dispatchedOtp: { otpToken: string; mockOtp?: string; emailSent: boolean; smtpConfigured: boolean } | undefined;
+
+    if (hasValidGmail && (wantsResendOtp || (!otpToken && hasCollectedEnoughCardInfo))) {
+      const otp = Math.floor(100000 + Math.random() * 900000).toString();
+      const salt = crypto.randomBytes(16).toString('hex');
+      const otpDigest = computeOtpDigest(otp, salt);
+      const nextOtpToken = signStatelessToken(
+        'card-ai-otp',
+        {
+          gmail: cleanEmail,
+          serial: String(nextSerial || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 14),
+          code: String(nextCode || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12),
+          orderCode: String(nextOrderCode || '').trim().toUpperCase(),
+          declaredAmount: nextAmount ?? null,
+          issueCategory: String(issueCategory || 'Lỗi nạp thẻ').trim().slice(0, 120),
+          salt,
+          otpDigest,
+        },
+        15 * 60 * 1000
+      );
+      const mailRes = await sendOtpEmail(
+        cleanEmail,
+        'Mã OTP Xác Thực Phiếu Hỗ Trợ Lỗi Nạp Thẻ BATTLE ULTRA SEA',
+        otp,
+        `Trợ Lý AI đang xác thực Gmail ${cleanEmail} để gửi phiếu hỗ trợ "${String(issueCategory || 'Lỗi nạp thẻ').trim()}" (${inspection.statusLabel}).`
+      );
+      if (!mailRes.configured || mailRes.sent) {
+        dispatchedOtp = {
+          otpToken: nextOtpToken,
+          emailSent: mailRes.sent,
+          smtpConfigured: mailRes.configured,
+          ...(mailRes.sent ? {} : { mockOtp: otp }),
+        };
+        replyText = `${replyText ? `${replyText}\n\n` : ''}Mình đã thu thập đủ thông tin cần thiết để lập phiếu hỗ trợ. Để xác thực chính chủ, mình vừa gửi mã OTP 6 chữ số tới Gmail ${cleanEmail}.${dispatchedOtp.mockOtp ? ` (Do máy chủ chưa bật SMTP ngoài: Mã OTP thử nghiệm là ${dispatchedOtp.mockOtp}).` : ''} Bạn hãy nhập 6 chữ số đó trực tiếp vào khung chat này để mình gửi phiếu hỗ trợ đến Gmail nhé!`;
+      }
+    }
+
     return res.json({
       ok: true,
       inspection,
-      extracted,
-      aiReply: aiRes.text,
+      extracted: { ...extracted, ...(emailMatch ? { email: cleanEmail } : {}) },
+      aiReply: replyText || null,
       aiError: aiRes.error,
-      aiAvailable: Boolean(aiRes.text),
+      aiAvailable: Boolean(replyText),
+      ...(dispatchedOtp
+        ? {
+            otpDispatched: true,
+            otpToken: dispatchedOtp.otpToken,
+            emailSent: dispatchedOtp.emailSent,
+            smtpConfigured: dispatchedOtp.smtpConfigured,
+            ...(dispatchedOtp.mockOtp ? { mockOtp: dispatchedOtp.mockOtp } : {}),
+          }
+        : {}),
     });
   });
 
@@ -8579,9 +9435,31 @@ ${JSON.stringify(inspection, null, 2)}
       orderCode,
       declaredAmount,
       aiSummary,
+      otp,
+      otpToken,
     } = req.body || {};
 
-    const cleanEmail = String(senderEmail || '').trim().toLowerCase();
+    let cleanEmail = String(senderEmail || '').trim().toLowerCase();
+    if (otpToken) {
+      const cleanOtp = String(otp || '').replace(/\D/g, '').trim();
+      const record =
+        typeof otpToken === 'string'
+          ? verifyStatelessToken<{
+              kind: string;
+              jti: string;
+              exp: number;
+              gmail: string;
+              salt: string;
+              otpDigest: string;
+            }>('card-ai-otp', otpToken)
+          : null;
+      if (!record || !verifyOtpDigest(cleanOtp, record.salt, record.otpDigest)) {
+        return res.status(400).json({ error: 'Mã OTP không chính xác hoặc đã hết hạn.' });
+      }
+      cleanEmail = record.gmail;
+      markJtiUsed(record.jti, record.exp);
+    }
+
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return res.status(400).json({ error: 'Vui lòng nhập Gmail hợp lệ để nhận phản hồi hỗ trợ.' });
     }
@@ -8602,19 +9480,38 @@ ${JSON.stringify(inspection, null, 2)}
       auth
     );
 
-    const state = readJson<any>('portal-state.json', {});
-    const ticketNum = (state.support?.nextTicketNumber || 0) + 1;
-    if (!state.support) state.support = { nextTicketNumber: ticketNum, categories: [] };
-    state.support.nextTicketNumber = ticketNum;
-    state.updatedAt = new Date().toISOString();
-    writeJson('portal-state.json', state);
-    const ticketCode = `TICKET-${String(ticketNum).padStart(7, '0')}`;
+    const cleanSerial = String(serial || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 14);
+    const extraHtmlBlock = `
+      <div style="background:#0d1e36;border:1px solid #334155;border-radius:10px;padding:14px;margin:14px 0;font-size:13px;">
+        <div style="color:#38bdf8;font-weight:bold;margin-bottom:6px;">KẾT QUẢ AI & HỆ THỐNG KIỂM TRA THẺ: ${escapeHtml(inspection.statusLabel)}</div>
+        <div><strong>Đơn hàng:</strong> ${escapeHtml(inspection.orderCode || '—')}</div>
+        <div><strong>SỐ SERI (14 ký tự):</strong> ${escapeHtml(cleanSerial || '—')}</div>
+        <div><strong>MÃ THẺ (đã ẩn bảo mật):</strong> ${escapeHtml(maskCardCode(String(code || '')) || '—')}</div>
+        <div><strong>Mệnh giá khai / thực:</strong> ${inspection.declaredAmount ? inspection.declaredAmount.toLocaleString('vi-VN') + 'đ' : '—'} / ${inspection.actualAmount ? inspection.actualAmount.toLocaleString('vi-VN') + 'đ' : '—'}</div>
+        <div style="margin-top:8px;color:#e2e8f0;">${escapeHtml(inspection.summary)}</div>
+      </div>
+      <div style="margin-top:14px;padding:10px;background:#450a0a;border:1px solid #ef4444;border-radius:8px;font-size:12px;color:#fecaca;font-weight:bold;">
+        ${escapeHtml(BATTLE_CARD_WARNING)}
+      </div>
+    `;
+
+    const mailRes = await dispatchSupportTicketEmails({
+      source: 'ai_card',
+      displayName: String(displayName || '').trim().slice(0, 80) || 'Người chơi',
+      robloxId: String(robloxId || '').trim().slice(0, 80) || '—',
+      playerEmail: cleanEmail,
+      supportType: `Lỗi nạp thẻ · ${String(issueCategory || 'Battle Ultra Sea').trim()}`,
+      issueType: inspection.statusLabel,
+      description: cleanDesc.slice(0, 1500),
+      transcriptSummary: String(aiSummary || '').trim().slice(0, 1500),
+      extraHtmlBlock,
+      extraTextBlock: `Kết quả kiểm tra thẻ: ${inspection.statusLabel} | Seri: ${cleanSerial || '—'} | Đơn: ${inspection.orderCode || '—'}`,
+    });
 
     const tickets = readJson<CardSupportTicketRecord[]>('card-support-tickets.json', []);
-    const cleanSerial = String(serial || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 14);
     const newTicket: CardSupportTicketRecord = {
       id: crypto.randomUUID(),
-      ticketCode,
+      ticketCode: mailRes.ticketCode,
       displayName: String(displayName || '').trim().slice(0, 80) || 'Người chơi',
       robloxId: String(robloxId || '').trim().slice(0, 80) || '—',
       senderEmail: cleanEmail,
@@ -8627,64 +9524,29 @@ ${JSON.stringify(inspection, null, 2)}
       inspection,
       aiSummary: String(aiSummary || '').trim().slice(0, 1500) || null,
       status: 'open',
-      emailDispatched: false,
+      emailDispatched: mailRes.emailDispatched,
       createdAt: new Date().toISOString(),
     };
 
-    let emailDispatched = false;
-    const smtp = createSmtpTransporter();
-    if (smtp) {
-      const recipients = [
-        String(state.support?.recipientEmail || 'battleultraseasupport@gmail.com').trim(),
-        ...(Array.isArray(state.support?.additionalRecipientEmails)
-          ? state.support.additionalRecipientEmails.map((x: any) => String(x || '').trim())
-          : []),
-      ].filter((e, idx, arr) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && arr.indexOf(e) === idx);
-
-      if (recipients.length > 0) {
-        try {
-          await smtp.transporter.sendMail({
-            from: `"BATTLE ULTRA SEA Support" <${smtp.from}>`,
-            to: recipients.join(', '),
-            replyTo: cleanEmail,
-            subject: `[${ticketCode}] Lỗi nạp thẻ Battle Ultra Sea — ${inspection.statusLabel}`,
-            html: `
-              <div style="font-family:Arial,sans-serif;background:#071222;color:#f1f5f9;padding:24px;border-radius:14px;max-width:600px;margin:0 auto;border:1px solid #38bdf8;">
-                <h2 style="margin:0 0 12px 0;color:#fbbf24;">Phiếu Hỗ Trợ Lỗi Nạp Thẻ: ${escapeHtml(ticketCode)}</h2>
-                <p style="font-size:13px;color:#cbd5e1;margin:6px 0;"><strong>Người gửi:</strong> ${escapeHtml(newTicket.displayName)} (ID: ${escapeHtml(newTicket.robloxId)})</p>
-                <p style="font-size:13px;color:#cbd5e1;margin:6px 0;"><strong>Gmail người gửi:</strong> ${escapeHtml(cleanEmail)}</p>
-                <p style="font-size:13px;color:#cbd5e1;margin:6px 0;"><strong>Tình trạng báo:</strong> ${escapeHtml(newTicket.issueCategory)}</p>
-                <div style="background:#0d1e36;border:1px solid #334155;border-radius:10px;padding:14px;margin:14px 0;font-size:13px;">
-                  <div style="color:#38bdf8;font-weight:bold;margin-bottom:6px;">KẾT QUẢ AI & HỆ THỐNG KIỂM TRA THẺ: ${escapeHtml(inspection.statusLabel)}</div>
-                  <div><strong>Đơn hàng:</strong> ${escapeHtml(inspection.orderCode || '—')}</div>
-                  <div><strong>SỐ SERI (14 ký tự):</strong> ${escapeHtml(cleanSerial || '—')}</div>
-                  <div><strong>MÃ THẺ (đã ẩn bảo mật):</strong> ${escapeHtml(newTicket.codeMasked || '—')}</div>
-                  <div><strong>Mệnh giá khai / thực:</strong> ${inspection.declaredAmount ? inspection.declaredAmount.toLocaleString('vi-VN') + 'đ' : '—'} / ${inspection.actualAmount ? inspection.actualAmount.toLocaleString('vi-VN') + 'đ' : '—'}</div>
-                  <div style="margin-top:8px;color:#e2e8f0;">${escapeHtml(inspection.summary)}</div>
-                </div>
-                <div style="font-size:13px;color:#f8fafc;margin:10px 0;"><strong>Mô tả chi tiết:</strong><br/>${escapeHtml(cleanDesc)}</div>
-                <div style="margin-top:14px;padding:10px;background:#450a0a;border:1px solid #ef4444;border-radius:8px;font-size:12px;color:#fecaca;font-weight:bold;">
-                  ${escapeHtml(BATTLE_CARD_WARNING)}
-                </div>
-              </div>
-            `,
-          });
-          emailDispatched = true;
-        } catch (mailErr) {
-          console.error('Failed to email card support ticket:', mailErr);
-        }
-      }
-    }
-
-    newTicket.emailDispatched = emailDispatched;
     tickets.unshift(newTicket);
     writeJson('card-support-tickets.json', tickets);
 
+    const ratingToken = signAiRatingToken({
+      ticketCode: mailRes.ticketCode,
+      source: 'ai_card',
+      senderEmail: cleanEmail,
+    });
+
     return res.json({
       ok: true,
-      ticketCode,
+      ticketCode: mailRes.ticketCode,
       ticket: newTicket,
-      emailDispatched,
+      emailDispatched: mailRes.emailDispatched,
+      adminEmailSent: mailRes.adminEmailSent,
+      playerEmailSent: mailRes.playerEmailSent,
+      smtpConfigured: mailRes.smtpConfigured,
+      chatLocked: true,
+      ratingToken,
     });
   });
 

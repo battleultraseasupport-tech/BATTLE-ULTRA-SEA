@@ -11,8 +11,8 @@
     "status": "failed",
     "sentAt": null,
     "expiresAt": null,
-    "attempts": 1,
-    "nextRetryAt": "2026-12-25T00:55:34.061Z",
+    "attempts": 3,
+    "nextRetryAt": "2026-12-26T05:17:36.775Z",
     "lastError": "Chưa cấu hình SMTP_USER / SMTP_PASS trên máy chủ."
   }
 ]

@@ -29,6 +29,7 @@ import {
 } from '../types.ts';
 import { CardSupportAiView } from './CardSupportAiView.tsx';
 import { HumanVerifyModal } from './HumanVerifyBox.tsx';
+import { SupportChatRatingBar } from './SupportChatRatingBar.tsx';
 import { ConfirmButton, DeclineButton } from './TactileButtons.tsx';
 
 export interface SupportSubmitPayload {
@@ -188,6 +189,7 @@ export function SupportView({
   const [aiOtpToken, setAiOtpToken] = useState('');
   const [aiOtpCode, setAiOtpCode] = useState('');
   const [aiOtpEmailSent, setAiOtpEmailSent] = useState(true);
+  const [aiOtpSmtpConfigured, setAiOtpSmtpConfigured] = useState(true);
   const [aiOtpMockCode, setAiOtpMockCode] = useState<string | null>(null);
   const [aiOtpVerifying, setAiOtpVerifying] = useState(false);
   const [aiScheduledResult, setAiScheduledResult] = useState<{
@@ -195,6 +197,13 @@ export function SupportView({
     targetAuthType: 'gmail' | 'roblox';
     verifiedGmail: string;
     sendAt: string;
+  } | null>(null);
+  const [aiTicketResult, setAiTicketResult] = useState<{
+    ticketCode: string;
+    verifiedGmail: string;
+    ratingToken: string;
+    emailDispatched: boolean;
+    smtpConfigured: boolean;
   } | null>(null);
   const aiChatEndRef = useRef<HTMLDivElement | null>(null);
   const aiOtpVerifyingRef = useRef(false);
@@ -213,10 +222,28 @@ export function SupportView({
   }, [senderEmail]);
 
   useEffect(() => {
+    const checkHashForLoginAi = () => {
+      if (typeof window === 'undefined') return;
+      const hash = window.location.hash || '';
+      if (hash.startsWith('#/support') && hash.includes('ai=login')) {
+        setSupportType('Không thể đăng nhập');
+        setErrorMsg(null);
+        const rawDesc = description.trim();
+        window.history.replaceState(null, '', '#/support');
+        void startDedicatedAiRecovery(rawDesc);
+      }
+    };
+    checkHashForLoginAi();
+    window.addEventListener('hashchange', checkHashForLoginAi);
+    return () => window.removeEventListener('hashchange', checkHashForLoginAi);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
     if (supportType === 'Không thể đăng nhập' || dedicatedAiView) {
       aiChatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
-  }, [aiMessages, supportType, dedicatedAiView, aiOtpToken, aiScheduledResult]);
+  }, [aiMessages, supportType, dedicatedAiView, aiOtpToken, aiScheduledResult, aiTicketResult]);
 
   const displayCategories = useMemo(() => {
     const raw = [...(supportConfig.categories || [])];
@@ -581,6 +608,38 @@ export function SupportView({
     e.preventDefault();
     setErrorMsg(null);
 
+    const chosenType = supportType.trim();
+    if (!chosenType) {
+      setErrorMsg('Vui lòng chọn Loại hỗ trợ.');
+      return;
+    }
+
+    const cleanEmail = senderEmail.trim();
+    const cleanConfirm = confirmSenderEmail.trim();
+
+    if (chosenType === 'Không thể đăng nhập') {
+      if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        setErrorMsg('Địa chỉ Gmail bạn đã nhập chưa đúng định dạng.');
+        return;
+      }
+      if (cleanEmail && cleanConfirm && cleanEmail.toLowerCase() !== cleanConfirm.toLowerCase()) {
+        setErrorMsg('Gmail nhập lại xác nhận chưa khớp với Gmail của bạn.');
+        return;
+      }
+      if (
+        loginAccountType === 'gmail' &&
+        loginAccountIdentifier.trim() &&
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(loginAccountIdentifier.trim())
+      ) {
+        setErrorMsg('Thông tin đăng nhập Gmail không đúng định dạng.');
+        return;
+      }
+
+      // Cho phép mở thẳng trang AI hỗ trợ khôi phục tài khoản kể cả khi chưa đăng nhập hoặc chưa điền đủ form
+      void startDedicatedAiRecovery(description.trim());
+      return;
+    }
+
     if (!displayName.trim()) {
       setErrorMsg('Vui lòng nhập Tên hiển thị.');
       return;
@@ -589,50 +648,12 @@ export function SupportView({
       setErrorMsg('Vui lòng nhập ID.');
       return;
     }
-    const cleanEmail = senderEmail.trim();
-    const cleanConfirm = confirmSenderEmail.trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setErrorMsg('Vui lòng nhập địa chỉ Gmail hợp lệ của bạn.');
       return;
     }
     if (cleanEmail.toLowerCase() !== cleanConfirm.toLowerCase()) {
       setErrorMsg('Gmail nhập lại xác nhận không khớp với Gmail của bạn.');
-      return;
-    }
-    const chosenType = supportType.trim();
-    if (!chosenType) {
-      setErrorMsg('Vui lòng chọn Loại hỗ trợ.');
-      return;
-    }
-    if (chosenType === 'Không thể đăng nhập') {
-      if (!loginAccountType) {
-        setErrorMsg('Vui lòng chọn Loại tài khoản (Gmail hoặc Roblox).');
-        return;
-      }
-      const cleanLoginId = loginAccountIdentifier.trim();
-      if (!cleanLoginId) {
-        setErrorMsg(
-          loginAccountType === 'gmail'
-            ? 'Vui lòng nhập Gmail đăng nhập của tài khoản.'
-            : 'Vui lòng nhập tên hoặc ID Roblox đăng nhập của tài khoản.'
-        );
-        return;
-      }
-      if (loginAccountType === 'gmail' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanLoginId)) {
-        setErrorMsg('Thông tin đăng nhập Gmail không đúng định dạng.');
-        return;
-      }
-      if (!loginIssueType) {
-        setErrorMsg('Vui lòng chọn Lý do không thể đăng nhập.');
-        return;
-      }
-      if (!description.trim()) {
-        setErrorMsg('Vui lòng nhập Mô tả chi tiết.');
-        return;
-      }
-
-      // Khi nhấn xác nhận sau khi nhập mô tả xong -> chuyển sang trang AI riêng, giữ nguyên mô tả và AI trả lời ngay
-      void startDedicatedAiRecovery(description.trim());
       return;
     }
     if (chosenType === 'Lỗi nạp thẻ') {
@@ -653,26 +674,18 @@ export function SupportView({
     setHumanVerifyOpen(true);
   };
 
-  const startDedicatedAiRecovery = async (userDescription: string) => {
-    const greetingText = `Xin chào ${displayName.trim() || 'bạn'}! Mình là Chuyên viên AI Hỗ Trợ Tài Khoản BATTLE ULTRA SEA. Mình đã tiếp nhận mô tả sự cố "${loginIssueType}" cho tài khoản ${loginAccountIdentifier.trim()} (${loginAccountType === 'gmail' ? 'Gmail' : 'Roblox'}).`;
+  const startDedicatedAiRecovery = async (userDescription = '') => {
+    const cleanDesc = userDescription.trim();
+    const hasPrefilledAccount = Boolean(loginAccountIdentifier.trim());
+    const greetingText = hasPrefilledAccount
+      ? `Xin chào ${displayName.trim() || 'bạn'}! Mình là Chuyên viên AI Hỗ Trợ Tài Khoản BATTLE ULTRA SEA. Mình đã tiếp nhận thông tin sự cố "${loginIssueType || 'Không thể đăng nhập'}" cho tài khoản ${loginAccountIdentifier.trim()} (${loginAccountType === 'gmail' ? 'Gmail' : loginAccountType === 'roblox' ? 'Roblox' : 'tài khoản'}).`
+      : `Xin chào ${displayName.trim() || 'bạn'}! Mình là Chuyên viên AI Hỗ Trợ Tài Khoản BATTLE ULTRA SEA. Kể cả khi bạn không thể đăng nhập hoặc chưa điền biểu mẫu trước, mình vẫn sẽ trò chuyện và tự thu thập thông tin giúp bạn.\n\nĐể bắt đầu theo quy trình Roblox Support, bạn nhắn giúp mình biết:\n- Bạn đang gặp sự cố gì (Quên mật khẩu hay Tài khoản bị hack)?\n- Tài khoản của bạn đăng nhập bằng Gmail hay Roblox, và tên đăng nhập / Gmail bị mất là gì?\n- Địa chỉ Gmail bạn đang truy cập được để nhận mã OTP xác thực và phiếu hỗ trợ?`;
+
     const greetingMsg: AiChatMessage = {
       id: `ai-welcome-${Date.now()}`,
       role: 'assistant',
       text: greetingText,
     };
-    const userMsg: AiChatMessage = {
-      id: `user-desc-${Date.now() + 1}`,
-      role: 'user',
-      text: userDescription,
-    };
-
-    setAiMessages([greetingMsg, userMsg]);
-    setDedicatedAiView(true);
-    setAiError(null);
-    setAiSending(true);
-    setAiOtpToken('');
-    setAiOtpMockCode(null);
-    setAiReadyForOtp(false);
 
     const targetGmail =
       loginAccountType === 'gmail' && loginAccountIdentifier.trim()
@@ -682,6 +695,29 @@ export function SupportView({
       setAiOtpGmail(targetGmail);
     }
 
+    setDedicatedAiView(true);
+    setAiError(null);
+    setAiOtpToken('');
+    setAiOtpMockCode(null);
+    setAiReadyForOtp(false);
+    setAiScheduledResult(null);
+    setAiTicketResult(null);
+
+    if (!cleanDesc) {
+      setAiMessages([greetingMsg]);
+      setAiSending(false);
+      return;
+    }
+
+    const userMsg: AiChatMessage = {
+      id: `user-desc-${Date.now() + 1}`,
+      role: 'user',
+      text: cleanDesc,
+    };
+
+    setAiMessages([greetingMsg, userMsg]);
+    setAiSending(true);
+
     try {
       const res = await apiFetch('/api/support/ai-chat', {
         method: 'POST',
@@ -689,13 +725,15 @@ export function SupportView({
         body: JSON.stringify({
           history: [
             { role: 'assistant', text: greetingText },
-            { role: 'user', text: userDescription },
+            { role: 'user', text: cleanDesc },
           ],
-          message: userDescription,
+          message: cleanDesc,
           accountType: loginAccountType,
           accountIdentifier: loginAccountIdentifier.trim(),
           issueType: loginIssueType,
           gmail: targetGmail,
+          displayName: displayName.trim() || loginAccountIdentifier.trim(),
+          robloxId: robloxId.trim(),
           autoDispatchOtp: false,
         }),
       });
@@ -707,7 +745,10 @@ export function SupportView({
         otpToken?: string;
         mockOtp?: string;
         emailSent?: boolean;
+        extractedAccountType?: 'gmail' | 'roblox' | '';
+        extractedAccountIdentifier?: string;
         extractedGmail?: string;
+        extractedIssueType?: 'Quên mật khẩu' | 'Tài khoản bị hack' | '';
         error?: string;
       }>(res);
 
@@ -721,14 +762,26 @@ export function SupportView({
       if (typeof data.emailSent === 'boolean') {
         setAiOtpEmailSent(data.emailSent);
       }
-      if (data.extractedGmail && !aiOtpGmail.trim()) {
+      if (data.extractedAccountType === 'gmail' || data.extractedAccountType === 'roblox') {
+        setLoginAccountType(data.extractedAccountType);
+      }
+      if (data.extractedAccountIdentifier) {
+        setLoginAccountIdentifier(data.extractedAccountIdentifier);
+      }
+      if (data.extractedGmail) {
         setAiOtpGmail(data.extractedGmail);
+      }
+      if (
+        data.extractedIssueType === 'Quên mật khẩu' ||
+        data.extractedIssueType === 'Tài khoản bị hack'
+      ) {
+        setLoginIssueType(data.extractedIssueType);
       }
 
       const replyText =
         data.ok && data.reply
           ? data.reply
-          : `Mình đã ghi nhận sự cố "${loginIssueType}" của tài khoản ${loginAccountIdentifier.trim()}.\n\nĐể hỗ trợ đúng bước như quy trình tài khoản, bạn cho mình hỏi nhanh:\n- Lần cuối bạn đăng nhập thành công vào tài khoản là khoảng khi nào?\n- Bạn hiện vẫn đang giữ quyền truy cập Gmail ${targetGmail || 'đã liên kết'} bình thường chứ?`;
+          : `Mình đã ghi nhận sự cố "${loginIssueType || 'Không thể đăng nhập'}" của tài khoản ${loginAccountIdentifier.trim() || 'bạn vừa gửi'}.\n\nĐể hỗ trợ đúng bước như quy trình tài khoản, bạn cho mình hỏi nhanh:\n- Lần cuối bạn đăng nhập thành công vào tài khoản là khoảng khi nào?\n- Bạn hiện vẫn đang giữ quyền truy cập Gmail ${targetGmail || 'đã liên kết'} bình thường chứ?`;
 
       setAiMessages((prev) => [
         ...prev,
@@ -744,7 +797,7 @@ export function SupportView({
         {
           id: `ai-reply-fallback-${Date.now() + 2}`,
           role: 'assistant',
-          text: `Mình đã tiếp nhận mô tả sự cố "${loginIssueType}" của tài khoản ${loginAccountIdentifier.trim()}.\n\nTrước khi tiến hành bước xác minh, bạn cho mình biết thêm lần cuối bạn vào được tài khoản là khi nào và hộp thư ${targetGmail || 'Gmail liên kết'} hiện vẫn nhận thư bình thường chứ?`,
+          text: `Mình đã tiếp nhận mô tả sự cố "${loginIssueType || 'Không thể đăng nhập'}" của tài khoản ${loginAccountIdentifier.trim() || 'bạn vừa gửi'}.\n\nTrước khi tiến hành bước xác minh, bạn cho mình biết thêm lần cuối bạn vào được tài khoản là khi nào và hộp thư ${targetGmail || 'Gmail liên kết'} hiện vẫn nhận thư bình thường chứ?`,
         },
       ]);
     } finally {
@@ -801,12 +854,14 @@ export function SupportView({
     setAiOtpCode('');
     setAiOtpMockCode(null);
     setAiOtpEmailSent(true);
+    setAiOtpSmtpConfigured(true);
     setAiScheduledResult(null);
+    setAiTicketResult(null);
   };
 
   const handleSendAiChat = async () => {
     const cleanText = aiInput.trim();
-    if (!cleanText || aiSending || aiScheduledResult) return;
+    if (!cleanText || aiSending || aiTicketResult || aiScheduledResult) return;
     const userMsg: AiChatMessage = {
       id: `user-${Date.now()}`,
       role: 'user',
@@ -834,13 +889,21 @@ export function SupportView({
           accountIdentifier: loginAccountIdentifier.trim(),
           issueType: loginIssueType,
           gmail: targetGmail,
+          displayName: displayName.trim() || loginAccountIdentifier.trim(),
+          robloxId: robloxId.trim(),
           otpToken: aiOtpToken,
+          ticketLocked: Boolean(aiTicketResult),
         }),
       });
       const data = await readJsonSafe<{
         ok?: boolean;
         reply?: string;
         verified?: boolean;
+        chatLocked?: boolean;
+        ticketCode?: string;
+        emailDispatched?: boolean;
+        smtpConfigured?: boolean;
+        ratingToken?: string;
         finalMessage?: string;
         readyForOtp?: boolean;
         otpToken?: string;
@@ -863,8 +926,17 @@ export function SupportView({
         throw new Error(data.error || 'Trợ Lý AI không phản hồi được. Vui lòng thử lại.');
       }
 
-      if (data.verified && data.scheduledReset) {
-        setAiScheduledResult(data.scheduledReset);
+      if (data.verified) {
+        if (data.scheduledReset) {
+          setAiScheduledResult(data.scheduledReset);
+        }
+        setAiTicketResult({
+          ticketCode: data.ticketCode || 'TICKET-AI',
+          verifiedGmail: data.scheduledReset?.verifiedGmail || data.extractedGmail || targetGmail,
+          ratingToken: data.ratingToken || '',
+          emailDispatched: Boolean(data.emailDispatched),
+          smtpConfigured: data.smtpConfigured !== false,
+        });
         setAiOtpToken('');
         setAiOtpMockCode(null);
         setAiMessages((prev) => [
@@ -875,32 +947,10 @@ export function SupportView({
             text:
               data.reply ||
               data.finalMessage ||
-              'CHÚNG TÔI SẼ GỬI 1 ĐƯỜNG LINK VÀO GMAIL BẠN TRONG VÒNG 48H',
+              'Đã xác thực OTP và gửi phiếu hỗ trợ đến Gmail. Bạn vui lòng đánh giá phiên hỗ trợ ở khung bên dưới!',
             isFinalOfficialNotice: true,
           },
         ]);
-        if (aiRedirectTimerRef.current !== null) {
-          window.clearTimeout(aiRedirectTimerRef.current);
-        }
-        aiRedirectTimerRef.current = window.setTimeout(() => {
-          aiRedirectTimerRef.current = null;
-          setDedicatedAiView(false);
-          setAiScheduledResult(null);
-          setDisplayName('');
-          setRobloxId('');
-          setSenderEmail('');
-          setConfirmSenderEmail('');
-          setSupportType('');
-          setLoginAccountType('');
-          setLoginAccountIdentifier('');
-          setLoginIssueType('');
-          setDescription('');
-          if (onReturnToAnnouncement) {
-            onReturnToAnnouncement();
-          } else {
-            window.location.hash = '#/';
-          }
-        }, 5000);
         return;
       }
 
@@ -914,22 +964,18 @@ export function SupportView({
         setAiOtpEmailSent(data.emailSent);
       }
 
-      if (
-        (data.extractedAccountType === 'gmail' || data.extractedAccountType === 'roblox') &&
-        !loginAccountType
-      ) {
+      if (data.extractedAccountType === 'gmail' || data.extractedAccountType === 'roblox') {
         setLoginAccountType(data.extractedAccountType);
       }
-      if (data.extractedAccountIdentifier && !loginAccountIdentifier.trim()) {
+      if (data.extractedAccountIdentifier) {
         setLoginAccountIdentifier(data.extractedAccountIdentifier);
       }
-      if (data.extractedGmail && !aiOtpGmail.trim()) {
+      if (data.extractedGmail) {
         setAiOtpGmail(data.extractedGmail);
       }
       if (
-        (data.extractedIssueType === 'Quên mật khẩu' ||
-          data.extractedIssueType === 'Tài khoản bị hack') &&
-        !loginIssueType
+        data.extractedIssueType === 'Quên mật khẩu' ||
+        data.extractedIssueType === 'Tài khoản bị hack'
       ) {
         setLoginIssueType(data.extractedIssueType);
       }
@@ -992,6 +1038,7 @@ export function SupportView({
         ok?: boolean;
         otpToken?: string;
         emailSent?: boolean;
+        smtpConfigured?: boolean;
         mockOtp?: string;
         error?: string;
       }>(res);
@@ -1001,6 +1048,7 @@ export function SupportView({
 
       setAiOtpToken(data.otpToken);
       setAiOtpEmailSent(data.emailSent !== false);
+      setAiOtpSmtpConfigured(data.smtpConfigured !== false);
       setAiOtpMockCode(data.emailSent === false && data.mockOtp ? data.mockOtp : null);
       setAiOtpCode('');
       setAiReadyForOtp(true);
@@ -1046,6 +1094,10 @@ export function SupportView({
       const data = await readJsonSafe<{
         ok?: boolean;
         verified?: boolean;
+        ticketCode?: string;
+        emailDispatched?: boolean;
+        smtpConfigured?: boolean;
+        ratingToken?: string;
         aiCheckMessage?: string;
         finalMessage?: string;
         scheduledReset?: {
@@ -1066,6 +1118,13 @@ export function SupportView({
       if (data.scheduledReset) {
         setAiScheduledResult(data.scheduledReset);
       }
+      setAiTicketResult({
+        ticketCode: data.ticketCode || 'TICKET-AI',
+        verifiedGmail: data.scheduledReset?.verifiedGmail || aiOtpGmail || senderEmail,
+        ratingToken: data.ratingToken || '',
+        emailDispatched: Boolean(data.emailDispatched),
+        smtpConfigured: data.smtpConfigured !== false,
+      });
 
       setAiMessages((prev) => [
         ...prev,
@@ -1172,28 +1231,43 @@ export function SupportView({
         <div className="rounded-2xl border border-cyan-500/30 bg-[#0b192d]/90 p-4 sm:p-5 backdrop-blur-md">
           <div className="mb-2 flex items-center gap-2 text-xs font-bold text-cyan-300">
             <ShieldCheck className="h-4 w-4" />
-            <span>Hồ Sơ Yêu Cầu Đã Gửi Sang Trang AI</span>
+            <span>Hồ Sơ Yêu Cầu Khôi Phục Tài Khoản</span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <div className="rounded-xl border border-slate-700/80 bg-[#071222] p-2.5">
               <span className="text-[11px] text-slate-400 block">Người gửi:</span>
-              <strong className="text-white truncate block">{displayName}</strong>
-              <span className="text-[10px] text-slate-500">ID: {robloxId}</span>
+              <strong className="text-white truncate block">
+                {displayName.trim() || loginAccountIdentifier.trim() || 'Khách (chưa đăng nhập)'}
+              </strong>
+              <span className="text-[10px] text-slate-500">
+                {robloxId.trim() ? `ID: ${robloxId.trim()}` : 'Không bắt buộc khi mất tài khoản'}
+              </span>
             </div>
             <div className="rounded-xl border border-slate-700/80 bg-[#071222] p-2.5">
               <span className="text-[11px] text-slate-400 block">Gmail liên hệ:</span>
-              <strong className="text-cyan-300 truncate font-mono block">{senderEmail}</strong>
+              <strong className="text-cyan-300 truncate font-mono block">
+                {aiOtpGmail.trim() || senderEmail.trim() || 'Đang thu thập qua AI...'}
+              </strong>
             </div>
             <div className="rounded-xl border border-slate-700/80 bg-[#071222] p-2.5">
               <span className="text-[11px] text-slate-400 block">Tài khoản cần khôi phục:</span>
-              <strong className="text-amber-300 truncate font-mono block">{loginAccountIdentifier}</strong>
+              <strong className="text-amber-300 truncate font-mono block">
+                {loginAccountIdentifier.trim() || 'Đang thu thập qua AI...'}
+              </strong>
               <span className="text-[10px] text-amber-400/80">
-                Loại: {loginAccountType === 'gmail' ? 'Gmail' : 'Roblox'}
+                Loại:{' '}
+                {loginAccountType === 'gmail'
+                  ? 'Gmail'
+                  : loginAccountType === 'roblox'
+                  ? 'Roblox'
+                  : 'Chưa chọn'}
               </span>
             </div>
             <div className="rounded-xl border border-slate-700/80 bg-[#071222] p-2.5">
               <span className="text-[11px] text-slate-400 block">Lý do sự cố:</span>
-              <strong className="text-rose-300 truncate block">{loginIssueType}</strong>
+              <strong className="text-rose-300 truncate block">
+                {loginIssueType || 'Đang thu thập qua AI...'}
+              </strong>
               <span className="text-[10px] text-slate-500">Không thể đăng nhập</span>
             </div>
           </div>
@@ -1223,6 +1297,39 @@ export function SupportView({
               <RotateCcw className="h-3.5 w-3.5" />
               <span>Làm mới hội thoại</span>
             </button>
+          </div>
+
+          {/* 3-step Roblox Support Progress */}
+          <div className="grid grid-cols-3 gap-2 text-[11px] font-semibold">
+            <div
+              className={`rounded-lg border px-2.5 py-1.5 text-center transition-colors ${
+                !aiOtpToken && !aiTicketResult
+                  ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-200'
+                  : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+              }`}
+            >
+              1. Thu thập thông tin
+            </div>
+            <div
+              className={`rounded-lg border px-2.5 py-1.5 text-center transition-colors ${
+                aiTicketResult
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                  : aiOtpToken
+                  ? 'border-amber-400/60 bg-amber-500/15 text-amber-200'
+                  : 'border-slate-700/70 bg-[#071222] text-slate-500'
+              }`}
+            >
+              2. Xác thực OTP Gmail
+            </div>
+            <div
+              className={`rounded-lg border px-2.5 py-1.5 text-center transition-colors ${
+                aiTicketResult
+                  ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                  : 'border-slate-700/70 bg-[#071222] text-slate-500'
+              }`}
+            >
+              3. Gửi phiếu &amp; Đánh giá
+            </div>
           </div>
 
           {/* Transcript */}
@@ -1277,73 +1384,72 @@ export function SupportView({
             </div>
           )}
 
-          {!aiScheduledResult && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-700/80 bg-[#071222]/90 px-3.5 py-2.5 text-xs">
-              {aiOtpToken ? (
-                <div className="text-slate-300">
-                  <span className="font-semibold text-emerald-300">Đang chờ xác minh Gmail:</span>{' '}
-                  {aiOtpEmailSent
-                    ? `Nhập mã OTP 6 chữ số đã gửi tới ${aiOtpGmail || senderEmail} vào khung chat bên dưới, hoặc hỏi thêm AI nếu chưa thấy thư.`
-                    : `Máy chủ chưa bật SMTP ngoài — mã thử nghiệm: `}
-                  {!aiOtpEmailSent && aiOtpMockCode && (
-                    <strong className="font-mono text-amber-300">{aiOtpMockCode}</strong>
-                  )}
-                </div>
-              ) : (
-                <span className="text-slate-400">
-                  Bạn có thể trò chuyện hỏi đáp với AI trước, hoặc bấm gửi mã OTP khi đã sẵn sàng xác minh tài khoản.
-                </span>
-              )}
+          {!aiTicketResult && aiOtpToken && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-2.5 text-xs">
+              <div className="text-slate-200">
+                <span className="font-semibold text-amber-300">Đang chờ xác thực OTP:</span>{' '}
+                {aiOtpEmailSent
+                  ? `Nhập mã 6 chữ số đã gửi tới ${aiOtpGmail || senderEmail} vào khung chat bên dưới.`
+                  : `Máy chủ chưa bật SMTP — mã OTP thử nghiệm: `}
+                {!aiOtpEmailSent && aiOtpMockCode && (
+                  <strong className="font-mono text-amber-300">{aiOtpMockCode}</strong>
+                )}
+              </div>
               <button
                 type="button"
                 disabled={aiOtpSending || aiSending}
                 onClick={() => void handleRequestAiOtp()}
-                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-emerald-400/60 bg-emerald-500/15 px-3 py-1 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer shrink-0"
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-amber-400/50 bg-[#071222] px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:border-amber-300 disabled:opacity-50 cursor-pointer shrink-0"
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
-                <span>
-                  {aiOtpSending
-                    ? 'Đang gửi OTP...'
-                    : aiOtpToken
-                    ? 'Gửi lại mã OTP'
-                    : 'Gửi mã OTP xác minh'}
-                </span>
+                <span>{aiOtpSending ? 'Đang gửi lại...' : 'Gửi lại OTP'}</span>
               </button>
             </div>
           )}
 
-          {/* User Input Bar (Enter messages or 6-digit OTP directly in chat) */}
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              disabled={Boolean(aiScheduledResult)}
-              value={aiInput}
-              onChange={(e) => setAiInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void handleSendAiChat();
-                }
-              }}
-              placeholder={
-                aiScheduledResult
-                  ? 'Khung chat đã khóa, đang tự động quay lại trang thông báo...'
-                  : aiOtpToken
-                  ? 'Nhắn hỏi AI hoặc nhập mã OTP 6 chữ số để xác minh...'
-                  : 'Trả lời AI hoặc đặt câu hỏi về tài khoản của bạn...'
-              }
-              className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#071222] px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
+          {/* Composer slot: locked and replaced by inline Roblox Support rating widget once ticket is sent */}
+          {aiTicketResult ? (
+            <SupportChatRatingBar
+              ticketCode={aiTicketResult.ticketCode}
+              verifiedGmail={aiTicketResult.verifiedGmail}
+              ratingToken={aiTicketResult.ratingToken}
+              emailDispatched={aiTicketResult.emailDispatched}
+              smtpConfigured={aiTicketResult.smtpConfigured}
+              onResetChat={resetAiRecoverySession}
+              onBack={() => setDedicatedAiView(false)}
+              backLabel="Quay lại biểu mẫu hỗ trợ"
             />
-            <button
-              type="button"
-              disabled={aiSending || !aiInput.trim() || Boolean(aiScheduledResult)}
-              onClick={() => void handleSendAiChat()}
-              className="inline-flex min-h-[46px] items-center gap-1.5 rounded-xl border border-cyan-400/70 bg-cyan-500/25 px-5 py-3 text-xs font-extrabold text-cyan-200 hover:bg-cyan-500/35 disabled:opacity-50 cursor-pointer shrink-0 transition-colors"
-            >
-              <Send className="h-4 w-4" />
-              <span>Gửi</span>
-            </button>
-          </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                disabled={aiSending}
+                value={aiInput}
+                onChange={(e) => setAiInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleSendAiChat();
+                  }
+                }}
+                placeholder={
+                  aiOtpToken
+                    ? 'Nhập mã OTP 6 chữ số đã gửi về Gmail hoặc hỏi thêm...'
+                    : 'Trả lời AI để thu thập đủ thông tin & tự động gửi OTP...'
+                }
+                className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#071222] px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-cyan-400 focus:outline-none disabled:opacity-50"
+              />
+              <button
+                type="button"
+                disabled={aiSending || !aiInput.trim()}
+                onClick={() => void handleSendAiChat()}
+                className="inline-flex min-h-[46px] items-center gap-1.5 rounded-xl border border-cyan-400/70 bg-cyan-500/25 px-5 py-3 text-xs font-extrabold text-cyan-200 hover:bg-cyan-500/35 disabled:opacity-50 cursor-pointer shrink-0 transition-colors"
+              >
+                <Send className="h-4 w-4" />
+                <span>Gửi</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -1553,6 +1659,37 @@ export function SupportView({
         </section>
       )}
 
+      {/* Quick AI Entry for users who cannot log in */}
+      <section className="mb-5 rounded-2xl border border-cyan-500/40 bg-gradient-to-r from-[#091b33] via-[#0d223f] to-[#091b33] p-4 sm:p-5 shadow-lg">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-400/40 bg-cyan-500/15 text-cyan-300">
+              <Bot className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-sm sm:text-base font-bold text-white">
+                Không thể đăng nhập vào tài khoản?
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-300 leading-relaxed">
+                Không cần đăng nhập hay điền trước biểu mẫu — Trợ Lý AI sẽ hỏi từng bước, thu thập thông tin và gửi OTP xác minh ngay.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSupportType('Không thể đăng nhập');
+              setErrorMsg(null);
+              void startDedicatedAiRecovery(description.trim());
+            }}
+            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-cyan-400/70 bg-cyan-500/20 px-4 py-2.5 text-xs font-extrabold text-cyan-100 hover:bg-cyan-500/30 transition-colors cursor-pointer shrink-0"
+          >
+            <Sparkles className="h-4 w-4 text-cyan-300" />
+            <span>Chat AI Khôi Phục Ngay</span>
+          </button>
+        </div>
+      </section>
+
       {/* Main Support Form */}
       <section className="rounded-2xl border border-slate-700/60 bg-[#0d1e36] p-4 sm:p-8 shadow-2xl">
         {errorMsg && (
@@ -1682,6 +1819,11 @@ export function SupportView({
               className="mb-2 block text-sm font-semibold text-slate-200"
             >
               Tên hiển thị
+              {supportType === 'Không thể đăng nhập' && (
+                <span className="ml-2 text-xs font-normal text-cyan-300/90">
+                  (Tùy chọn — AI có thể hỏi trong chat)
+                </span>
+              )}
             </label>
             <div className="flex items-center overflow-hidden rounded-xl border border-slate-700 bg-[#071222] focus-within:border-amber-400">
               <input
@@ -1705,6 +1847,11 @@ export function SupportView({
               className="mb-2 block text-sm font-semibold text-slate-200"
             >
               ID
+              {supportType === 'Không thể đăng nhập' && (
+                <span className="ml-2 text-xs font-normal text-cyan-300/90">
+                  (Tùy chọn nếu bạn không nhớ ID)
+                </span>
+              )}
             </label>
             <div className="flex items-center overflow-hidden rounded-xl border border-slate-700 bg-[#071222] focus-within:border-amber-400">
               <input
@@ -1728,6 +1875,11 @@ export function SupportView({
               className="mb-2 block text-sm font-semibold text-slate-200"
             >
               Gmail của bạn
+              {supportType === 'Không thể đăng nhập' && (
+                <span className="ml-2 text-xs font-normal text-cyan-300/90">
+                  (Tùy chọn — có thể nhắn trực tiếp cho AI)
+                </span>
+              )}
             </label>
             <input
               id="support-sender-email"
@@ -1746,6 +1898,11 @@ export function SupportView({
               className="mb-2 block text-sm font-semibold text-slate-200"
             >
               Nhập lại Gmail xác nhận
+              {supportType === 'Không thể đăng nhập' && (
+                <span className="ml-2 text-xs font-normal text-cyan-300/90">
+                  (Tùy chọn)
+                </span>
+              )}
             </label>
             <input
               id="support-confirm-email"
@@ -1945,6 +2102,20 @@ export function SupportView({
                   <option value="Quên mật khẩu">Quên mật khẩu</option>
                   <option value="Tài khoản bị hack">Tài khoản bị hack</option>
                 </select>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3.5 py-2.5 text-xs">
+                <span className="text-cyan-100">
+                  Bạn có thể mở thẳng Trợ Lý AI để trò chuyện &amp; để AI tự thu thập thông tin mà không cần điền hết các ô trên.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void startDedicatedAiRecovery(description.trim())}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-cyan-400/70 bg-cyan-500/20 px-3 py-1.5 font-bold text-cyan-100 hover:bg-cyan-500/30 cursor-pointer shrink-0"
+                >
+                  <Bot className="h-3.5 w-3.5" />
+                  <span>Mở khung chat AI ngay</span>
+                </button>
               </div>
             </div>
           )}

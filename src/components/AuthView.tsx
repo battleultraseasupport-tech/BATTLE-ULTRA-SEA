@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Anchor,
   ArrowLeft,
+  Bot,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -22,6 +23,7 @@ interface AuthViewProps {
   initialMode?: 'login' | 'register' | 'claim-owner';
   onSuccess: (session: { token: string; user: AuthUser }) => void;
   onBack?: () => void;
+  onOpenLoginSupport?: () => void;
   discordUrl?: string;
   canManageDiscord?: boolean;
   onUpdateDiscordUrl?: (newUrl: string) => Promise<void>;
@@ -31,6 +33,7 @@ export function AuthView({
   initialMode = 'login',
   onSuccess,
   onBack,
+  onOpenLoginSupport,
   discordUrl,
   canManageDiscord = false,
   onUpdateDiscordUrl,
@@ -894,6 +897,19 @@ export function AuthView({
                   className="w-full py-3.5 text-sm"
                 />
               </div>
+
+              {mode === 'login' && onOpenLoginSupport && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={onOpenLoginSupport}
+                    className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-xl border border-cyan-500/45 bg-cyan-500/10 px-4 py-2.5 text-xs font-bold text-cyan-200 transition-colors hover:border-cyan-400 hover:bg-cyan-500/20 hover:text-white cursor-pointer"
+                  >
+                    <Bot className="h-4 w-4 text-cyan-300 shrink-0" />
+                    <span>Không thể đăng nhập / Quên mật khẩu? Hỗ trợ AI ngay</span>
+                  </button>
+                </div>
+              )}
             </form>
           </>
         )}
