@@ -1807,7 +1807,17 @@ export function createApiApp(): express.Express {
     const storageMode = kv ? 'remote_kv' : DATA_DIR ? 'local_file' : 'memory';
     const smtpConfigured = Boolean(createSmtpTransporter());
     const aiConfigured = Boolean(getGeminiClient());
-    const robloxApiKeyConfigured = Boolean((process.env.ROBLOX_API_KEY || '').trim());
+    const xuTienKeyCfg = readJson<{ keyHash?: string }>('roblox-xutien-config.json', {});
+    const generatedRobloxKeyActive = Boolean(
+      xuTienKeyCfg &&
+        typeof xuTienKeyCfg.keyHash === 'string' &&
+        /^[a-f0-9]{64}$/i.test(xuTienKeyCfg.keyHash)
+    );
+    const robloxApiKeyConfigured = Boolean(
+      (process.env.ROBLOX_API_KEY || '').trim() ||
+        (process.env.XU_TIEN_API_KEY || '').trim() ||
+        generatedRobloxKeyActive
+    );
     const bankWebhookConfigured = Boolean(
       (
         process.env.BANK_WEBHOOK_SECRET ||
