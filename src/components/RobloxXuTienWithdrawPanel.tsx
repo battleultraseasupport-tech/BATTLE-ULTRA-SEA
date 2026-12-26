@@ -125,6 +125,8 @@ export function RobloxXuTienWithdrawPanel({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
+  const [confirmRequeueId, setConfirmRequeueId] = useState<string | null>(null);
+  const [requeueingId, setRequeueingId] = useState<string | null>(null);
 
   const verifySeqRef = useRef(0);
   const verifyTimerRef = useRef<number | null>(null);
@@ -493,6 +495,43 @@ export function RobloxXuTienWithdrawPanel({
       });
     } finally {
       setClearingAll(false);
+    }
+  };
+
+  const handleRequeueWithdrawal = async (id: string) => {
+    if (!canManageApiKey || requeueingId) return;
+    setNotice(null);
+    setRequeueingId(id);
+    try {
+      const res = await authRequest(`/api/owner/roblox-withdrawals/${encodeURIComponent(id)}/requeue`, {
+        method: 'POST',
+      });
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        withdrawal?: RobloxWithdrawalRecord;
+        message?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.ok || !data.withdrawal) {
+        setNotice({
+          ok: false,
+          text: data.error || 'Không thể đưa lệnh về lại trạng thái chờ game nhận.',
+        });
+        return;
+      }
+      setWithdrawals((prev) => prev.map((w) => (w.id === id ? data.withdrawal! : w)));
+      setConfirmRequeueId(null);
+      setNotice({
+        ok: true,
+        text: data.message || 'Đã đưa lệnh về lại hàng chờ để game Roblox tự cộng Xu Tiên.',
+      });
+    } catch {
+      setNotice({
+        ok: false,
+        text: 'Lỗi kết nối máy chủ khi gửi lại lệnh về hàng chờ.',
+      });
+    } finally {
+      setRequeueingId(null);
     }
   };
 
@@ -875,35 +914,77 @@ export function RobloxXuTienWithdrawPanel({
                           Hủy &amp; hoàn Linh Thạch
                         </button>
                       )
-                    ) : confirmDeleteId === w.id ? (
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={deletingId === w.id}
-                          onClick={() => void handleDeleteWithdrawal(w.id)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-red-500 cursor-pointer disabled:opacity-50"
-                        >
-                          {deletingId === w.id && <Loader2 className="h-3 w-3 animate-spin" />}
-                          <span>Xác nhận xóa</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={deletingId === w.id}
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="rounded-lg border border-slate-600 bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
-                        >
-                          Hủy
-                        </button>
-                      </div>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(w.id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-600 bg-slate-800/80 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-red-400/60 hover:bg-red-500/15 hover:text-red-200 cursor-pointer"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                        <span>Xóa</span>
-                      </button>
+                      <div className="inline-flex flex-wrap items-center gap-1.5">
+                        {canManageApiKey && w.status === 'delivered' &&
+                          (confirmRequeueId === w.id ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={requeueingId === w.id}
+                                onClick={() => void handleRequeueWithdrawal(w.id)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-bold text-slate-950 hover:bg-amber-400 cursor-pointer disabled:opacity-50"
+                              >
+                                {requeueingId === w.id && <Loader2 className="h-3 w-3 animate-spin" />}
+                                <span>Xác nhận gửi lại</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={requeueingId === w.id}
+                                onClick={() => setConfirmRequeueId(null)}
+                                className="rounded-lg border border-slate-600 bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
+                              >
+                                Hủy
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteId(null);
+                                setConfirmRequeueId(w.id);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              <span>Gửi lại về game</span>
+                            </button>
+                          ))}
+
+                        {confirmDeleteId === w.id ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={deletingId === w.id}
+                              onClick={() => void handleDeleteWithdrawal(w.id)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-red-500 cursor-pointer disabled:opacity-50"
+                            >
+                              {deletingId === w.id && <Loader2 className="h-3 w-3 animate-spin" />}
+                              <span>Xác nhận xóa</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingId === w.id}
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="rounded-lg border border-slate-600 bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
+                            >
+                              Hủy
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmRequeueId(null);
+                              setConfirmDeleteId(w.id);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-600 bg-slate-800/80 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-red-400/60 hover:bg-red-500/15 hover:text-red-200 cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>Xóa</span>
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>

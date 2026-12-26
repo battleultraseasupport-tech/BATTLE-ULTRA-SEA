@@ -2717,11 +2717,12 @@ export function createApiApp(): express.Express {
     };
   }
 
-  app.get('/api/roblox/withdrawals/my', (req, res) => {
+  app.get('/api/roblox/withdrawals/my', async (req, res) => {
     const auth = getAuthUser(req);
     if (!auth) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
+    await ensureRemoteKvHydrated(true);
     const withdrawals = readJson<RobloxWithdrawalRecord[]>('roblox-withdrawals.json', []);
     const mine = withdrawals
       .filter(
@@ -2746,6 +2747,7 @@ export function createApiApp(): express.Express {
     if (!auth) {
       return res.status(401).json({ error: 'Vui lòng đăng nhập tài khoản để rút Xu Tiên về Roblox.' });
     }
+    await ensureRemoteKvHydrated(true);
 
     const eligibility = getRobloxWithdrawEligibility(auth.user);
     if (!eligibility.unlocked) {
@@ -2877,11 +2879,12 @@ export function createApiApp(): express.Express {
     });
   });
 
-  app.post('/api/roblox/withdrawals/:id/cancel', (req, res) => {
+  app.post('/api/roblox/withdrawals/:id/cancel', async (req, res) => {
     const auth = getAuthUser(req);
     if (!auth) {
       return res.status(401).json({ error: 'Vui lòng đăng nhập.' });
     }
+    await ensureRemoteKvHydrated(true);
     const id = String(req.params.id || '').trim();
     const withdrawals = readJson<RobloxWithdrawalRecord[]>('roblox-withdrawals.json', []);
     const idx = withdrawals.findIndex((w) => w.id === id);
@@ -3065,16 +3068,68 @@ export function createApiApp(): express.Express {
   app.delete('/api/owner/roblox-xutien-api-key', handleRevokeXuTienApiKey);
   app.post('/api/owner/roblox-xutien-api-key/revoke', handleRevokeXuTienApiKey);
 
-  app.get('/api/v1/roblox/withdrawals/pending', (req, res) => {
+  app.post('/api/owner/roblox-withdrawals/:id/requeue', async (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth) {
+      return res.status(401).json({ error: 'Vui lòng đăng nhập.' });
+    }
+    if (!isAdminUser(auth.user)) {
+      return res.status(403).json({ error: 'Chỉ Chủ sở hữu / Admin mới được đưa lệnh về hàng chờ.' });
+    }
+    await ensureRemoteKvHydrated(true);
+    const id = String(req.params.id || '').trim();
+    const withdrawals = readJson<RobloxWithdrawalRecord[]>('roblox-withdrawals.json', []);
+    const idx = withdrawals.findIndex((w) => w.id === id);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Không tìm thấy lệnh rút Xu Tiên.' });
+    }
+    const target = withdrawals[idx];
+    if (target.status === 'refunded') {
+      return res.status(400).json({
+        error: 'Lệnh đã hoàn Linh Thạch không thể đưa về hàng chờ. Hãy tạo lệnh rút mới.',
+      });
+    }
+    if (target.status === 'pending') {
+      return res.json({
+        ok: true,
+        withdrawal: target,
+        message: `Lệnh ${target.withdrawalCode} đang ở trạng thái chờ game nhận rồi.`,
+      });
+    }
+    const updated: RobloxWithdrawalRecord = {
+      ...target,
+      status: 'pending',
+      deliveredAt: null,
+      note: `Đưa lại vào hàng chờ bởi ${auth.user.identifier} lúc ${new Date().toISOString()}`,
+    };
+    withdrawals[idx] = updated;
+    writeJson('roblox-withdrawals.json', withdrawals);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    return res.json({
+      ok: true,
+      withdrawal: updated,
+      message: `Đã đưa lệnh ${updated.withdrawalCode} (+${updated.xuTienAmount.toLocaleString('vi-VN')} Xu Tiên) về lại trạng thái chờ game nhận.`,
+    });
+  });
+
+  app.get('/api/v1/roblox/withdrawals/pending', async (req, res) => {
+    await ensureRemoteKvHydrated(true);
     if (!requireRobloxServerApiKey(req, res)) return;
     const rawUserId = String(req.query.robloxUserId || req.query.userId || '').trim();
+    const rawUsername = String(req.query.robloxUsername || req.query.username || '')
+      .trim()
+      .replace(/^@+/, '')
+      .toLowerCase();
     if (rawUserId && !/^\d{1,20}$/.test(rawUserId)) {
       return res.status(400).json({ ok: false, error: 'robloxUserId không hợp lệ.' });
     }
     const withdrawals = readJson<RobloxWithdrawalRecord[]>('roblox-withdrawals.json', []);
     const pending = withdrawals.filter((w) => {
       if (w.status !== 'pending') return false;
-      if (rawUserId && w.robloxUserId !== rawUserId) return false;
+      if (rawUserId && String(w.robloxUserId || '') !== rawUserId) return false;
+      if (rawUsername && String(w.robloxUsername || '').trim().toLowerCase() !== rawUsername) {
+        return false;
+      }
       return true;
     });
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -3086,11 +3141,12 @@ export function createApiApp(): express.Express {
     });
   });
 
-  app.post('/api/v1/roblox/withdrawals/confirm', (req, res) => {
+  app.post('/api/v1/roblox/withdrawals/confirm', async (req, res) => {
+    await ensureRemoteKvHydrated(true);
     if (!requireRobloxServerApiKey(req, res)) return;
     const body = req.body && typeof req.body === 'object' ? req.body : {};
-    const id = String(body.withdrawalId || body.id || '').trim();
-    const code = String(body.withdrawalCode || '').trim().toUpperCase();
+    const id = String(body.withdrawalId || body.id || body.orderId || '').trim();
+    const code = String(body.withdrawalCode || body.orderCode || '').trim().toUpperCase();
     if (!id && !code) {
       return res.status(400).json({ ok: false, error: 'Thiếu withdrawalId hoặc withdrawalCode.' });
     }
@@ -3119,6 +3175,7 @@ export function createApiApp(): express.Express {
     };
     withdrawals[idx] = updated;
     writeJson('roblox-withdrawals.json', withdrawals);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     return res.json({
       ok: true,
       alreadyDelivered: false,
@@ -3127,11 +3184,12 @@ export function createApiApp(): express.Express {
     });
   });
 
-  app.post('/api/v1/roblox/withdrawals/refund', (req, res) => {
+  app.post('/api/v1/roblox/withdrawals/refund', async (req, res) => {
+    await ensureRemoteKvHydrated(true);
     if (!requireRobloxServerApiKey(req, res)) return;
     const body = req.body && typeof req.body === 'object' ? req.body : {};
-    const id = String(body.withdrawalId || body.id || '').trim();
-    const code = String(body.withdrawalCode || '').trim().toUpperCase();
+    const id = String(body.withdrawalId || body.id || body.orderId || '').trim();
+    const code = String(body.withdrawalCode || body.orderCode || '').trim().toUpperCase();
     const reason = String(body.reason || 'Máy chủ Roblox từ chối/hoàn trả lệnh rút').trim().slice(0, 180);
     if (!id && !code) {
       return res.status(400).json({ ok: false, error: 'Thiếu withdrawalId hoặc withdrawalCode.' });
@@ -3147,6 +3205,7 @@ export function createApiApp(): express.Express {
     if (!result.ok) {
       return res.status(result.status).json({ ok: false, error: result.error });
     }
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     return res.json({
       ok: true,
       withdrawal: result.withdrawal,
