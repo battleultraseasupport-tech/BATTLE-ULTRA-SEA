@@ -2349,7 +2349,7 @@ export function createApiApp(): express.Express {
     return Math.floor(raw);
   }
 
-  async function verifyRobloxUserIdOnline(rawId: unknown): Promise<{
+  async function verifyRobloxUserIdOnline(rawInput: unknown): Promise<{
     valid: boolean;
     robloxUserId?: string;
     username?: string;
@@ -2357,36 +2357,93 @@ export function createApiApp(): express.Express {
     hasVerifiedBadge?: boolean;
     error?: string;
   }> {
-    const cleanId = String(rawId ?? '').trim();
-    if (!/^\d{1,20}$/.test(cleanId) || cleanId === '0') {
+    const trimmed = String(rawInput ?? '').trim();
+    if (!trimmed) {
       return {
         valid: false,
-        error: 'ID Roblox không hợp lệ (chỉ gồm chữ số, ví dụ: 123456789).',
+        error: 'Vui lòng nhập Username Roblox (hoặc ID Roblox dạng số).',
       };
     }
+
+    const stripped = trimmed.replace(/^@+/, '').trim();
+    const isNumericId = /^\d{1,20}$/.test(stripped);
+    const isUsername = /^[A-Za-z0-9_]{3,20}$/.test(stripped) && !isNumericId;
+
+    if (!isNumericId && !isUsername) {
+      return {
+        valid: false,
+        error: 'Username Roblox không hợp lệ (3–20 ký tự gồm chữ, số, dấu gạch dưới).',
+      };
+    }
+    if (isNumericId && stripped === '0') {
+      return {
+        valid: false,
+        error: 'ID Roblox không hợp lệ.',
+      };
+    }
+
     try {
-      const response = await fetch(`https://users.roblox.com/v1/users/${encodeURIComponent(cleanId)}`, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(6500),
-      });
+      let targetUserId = isNumericId ? stripped : '';
+
+      if (isUsername) {
+        const lookupRes = await fetch('https://users.roblox.com/v1/usernames/users', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            usernames: [stripped],
+            excludeBannedUsers: false,
+          }),
+          signal: AbortSignal.timeout(6500),
+        });
+        if (!lookupRes.ok) {
+          return {
+            valid: false,
+            error: `Không thể tìm Username Roblox lúc này (HTTP ${lookupRes.status}). Vui lòng thử lại.`,
+          };
+        }
+        const lookupData: any = await lookupRes.json().catch(() => null);
+        const match = Array.isArray(lookupData?.data) ? lookupData.data[0] : null;
+        if (!match || !match.id || !match.name) {
+          return {
+            valid: false,
+            error: `Không tìm thấy tài khoản Roblox có username "@${stripped}".`,
+          };
+        }
+        targetUserId = String(match.id);
+      }
+
+      const response = await fetch(
+        `https://users.roblox.com/v1/users/${encodeURIComponent(targetUserId)}`,
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(6500),
+        }
+      );
       if (response.status === 404) {
         return {
           valid: false,
-          error: `ID Roblox ${cleanId} không tồn tại trên hệ thống Roblox.`,
+          error: isUsername
+            ? `Không tìm thấy tài khoản Roblox "@${stripped}".`
+            : `ID Roblox ${stripped} không tồn tại trên hệ thống Roblox.`,
         };
       }
       if (!response.ok) {
         return {
           valid: false,
-          error: `Không thể xác minh ID Roblox lúc này (HTTP ${response.status}). Vui lòng thử lại.`,
+          error: `Không thể xác minh tài khoản Roblox lúc này (HTTP ${response.status}). Vui lòng thử lại.`,
         };
       }
       const data: any = await response.json().catch(() => null);
       if (!data || !data.id || !data.name) {
         return {
           valid: false,
-          error: `ID Roblox ${cleanId} không hợp lệ hoặc không tìm thấy tài khoản.`,
+          error: isUsername
+            ? `Username Roblox "@${stripped}" không hợp lệ hoặc không tồn tại.`
+            : `ID Roblox ${stripped} không hợp lệ hoặc không tìm thấy tài khoản.`,
         };
       }
       if (data.isBanned) {
@@ -2405,7 +2462,7 @@ export function createApiApp(): express.Express {
     } catch {
       return {
         valid: false,
-        error: 'Không kết nối được tới máy chủ Roblox để kiểm tra ID. Vui lòng thử lại sau.',
+        error: 'Không kết nối được tới máy chủ Roblox để kiểm tra tài khoản. Vui lòng thử lại sau.',
       };
     }
   }
@@ -2569,10 +2626,11 @@ export function createApiApp(): express.Express {
       });
     }
 
-    const verifyRes = await verifyRobloxUserIdOnline(body.robloxUserId);
+    const targetIdentifier = body.robloxUsername ?? body.robloxIdentifier ?? body.robloxUserId;
+    const verifyRes = await verifyRobloxUserIdOnline(targetIdentifier);
     if (!verifyRes.valid || !verifyRes.robloxUserId || !verifyRes.username) {
       return res.status(400).json({
-        error: verifyRes.error || 'ID Roblox không hợp lệ hoặc không tồn tại.',
+        error: verifyRes.error || 'Username hoặc ID Roblox không hợp lệ hoặc không tồn tại.',
       });
     }
 

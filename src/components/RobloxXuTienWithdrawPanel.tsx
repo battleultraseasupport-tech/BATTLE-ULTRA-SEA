@@ -68,7 +68,9 @@ export function RobloxXuTienWithdrawPanel({
   onRecoverToken,
   onProfileUpdated,
 }: RobloxXuTienWithdrawPanelProps) {
-  const [robloxIdInput, setRobloxIdInput] = useState('');
+  const [robloxInput, setRobloxInput] = useState(() =>
+    currentUser?.authType === 'roblox' && currentUser.identifier ? currentUser.identifier : ''
+  );
   const [verifyingId, setVerifyingId] = useState(false);
   const [verifiedUser, setVerifiedUser] = useState<VerifiedRobloxUser | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
@@ -153,9 +155,9 @@ export function RobloxXuTienWithdrawPanel({
     return () => window.clearInterval(timer);
   }, [currentUser, hasPendingWithdrawal, fetchWithdrawals]);
 
-  const verifyRobloxId = useCallback(async (rawId: string) => {
-    const cleanId = rawId.replace(/\D/g, '');
-    if (!cleanId || cleanId === '0') {
+  const verifyRobloxAccount = useCallback(async (rawInput: string) => {
+    const clean = rawInput.trim().replace(/^@+/, '').trim();
+    if (!clean) {
       setVerifiedUser(null);
       setVerifyError(null);
       return;
@@ -165,7 +167,7 @@ export function RobloxXuTienWithdrawPanel({
     setVerifyError(null);
     setVerifiedUser(null);
     try {
-      const res = await apiFetch(`/api/roblox/verify-user/${encodeURIComponent(cleanId)}`);
+      const res = await apiFetch(`/api/roblox/verify-user/${encodeURIComponent(clean)}`);
       const data = await readJsonSafe<{
         ok?: boolean;
         exists?: boolean;
@@ -186,12 +188,12 @@ export function RobloxXuTienWithdrawPanel({
         setVerifyError(null);
       } else {
         setVerifiedUser(null);
-        setVerifyError(data.error || 'ID Roblox không hợp lệ hoặc không tồn tại.');
+        setVerifyError(data.error || 'Username Roblox không hợp lệ hoặc không tồn tại.');
       }
     } catch {
       if (seq === verifySeqRef.current) {
         setVerifiedUser(null);
-        setVerifyError('Không kết nối được tới máy chủ để kiểm tra ID Roblox.');
+        setVerifyError('Không kết nối được tới máy chủ để kiểm tra Username Roblox.');
       }
     } finally {
       if (seq === verifySeqRef.current) {
@@ -199,6 +201,14 @@ export function RobloxXuTienWithdrawPanel({
       }
     }
   }, []);
+
+  // Auto-verify pre-filled Roblox username on mount when signed in with Roblox
+  useEffect(() => {
+    const initial = currentUser?.authType === 'roblox' && currentUser.identifier ? currentUser.identifier.trim() : '';
+    if (initial.length >= 3) {
+      void verifyRobloxAccount(initial);
+    }
+  }, [currentUser?.authType, currentUser?.identifier, verifyRobloxAccount]);
 
   useEffect(() => {
     return () => {
@@ -208,9 +218,9 @@ export function RobloxXuTienWithdrawPanel({
     };
   }, []);
 
-  const handleRobloxIdChange = (value: string) => {
-    const digitsOnly = value.replace(/\D/g, '').slice(0, 20);
-    setRobloxIdInput(digitsOnly);
+  const handleRobloxInputChange = (value: string) => {
+    const sanitized = value.replace(/[^A-Za-z0-9_@]/g, '').slice(0, 21);
+    setRobloxInput(sanitized);
     setNotice(null);
     setVerifiedUser(null);
     setVerifyError(null);
@@ -218,12 +228,21 @@ export function RobloxXuTienWithdrawPanel({
       window.clearTimeout(verifyTimerRef.current);
       verifyTimerRef.current = null;
     }
-    if (digitsOnly.length >= 3) {
+    const clean = sanitized.replace(/^@+/, '');
+    if (clean.length >= 3) {
       verifyTimerRef.current = window.setTimeout(() => {
-        void verifyRobloxId(digitsOnly);
+        void verifyRobloxAccount(clean);
       }, 500);
     }
   };
+
+  const normalizedInput = robloxInput.trim().replace(/^@+/, '').toLowerCase();
+  const isVerifiedMatchingInput = Boolean(
+    verifiedUser &&
+      normalizedInput &&
+      (verifiedUser.username.toLowerCase() === normalizedInput ||
+        verifiedUser.robloxUserId === normalizedInput)
+  );
 
   const parsedLinhThach = Math.floor(Number(linhThachInput) || 0);
   const xuTienPreview = parsedLinhThach > 0 ? parsedLinhThach * rate : 0;
@@ -242,19 +261,19 @@ export function RobloxXuTienWithdrawPanel({
       });
       return;
     }
-    const cleanId = robloxIdInput.replace(/\D/g, '');
-    if (!cleanId) {
-      setNotice({ ok: false, text: 'Vui lòng nhập ID Roblox (dạng số) của người nhận.' });
+    const cleanInput = robloxInput.trim().replace(/^@+/, '').trim();
+    if (!cleanInput) {
+      setNotice({ ok: false, text: 'Vui lòng nhập Username Roblox của người nhận.' });
       return;
     }
     if (!Number.isInteger(parsedLinhThach) || parsedLinhThach < 1) {
       setNotice({ ok: false, text: 'Số Linh Thạch rút phải là số nguyên từ 1 trở lên.' });
       return;
     }
-    if (!verifiedUser || verifiedUser.robloxUserId !== cleanId) {
+    if (!isVerifiedMatchingInput || !verifiedUser) {
       setNotice({
         ok: false,
-        text: verifyError || 'Vui lòng kiểm tra và nhập đúng ID Roblox đang tồn tại trước khi rút.',
+        text: verifyError || 'Vui lòng kiểm tra và nhập đúng Username Roblox đang tồn tại trước khi rút.',
       });
       return;
     }
@@ -265,7 +284,8 @@ export function RobloxXuTienWithdrawPanel({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          robloxUserId: cleanId,
+          robloxUsername: verifiedUser.username,
+          robloxUserId: verifiedUser.robloxUserId,
           linhThachAmount: parsedLinhThach,
         }),
       });
@@ -355,7 +375,7 @@ export function RobloxXuTienWithdrawPanel({
             <span>Rút Linh Thạch trực tiếp thành Xu Tiên trong Roblox</span>
           </div>
           <p className="text-xs text-slate-300 leading-relaxed">
-            Nhập đúng <strong>ID Roblox</strong> (dạng số). Hệ thống tự kiểm tra tài khoản Roblox thật trước khi trừ Linh Thạch — sai ID sẽ bị chặn ngay để tránh mất Xu Tiên.
+            Nhập đúng <strong>Username Roblox</strong> của bạn (ví dụ: <span className="font-mono text-emerald-200">hieuchoyyyyy</span>). Hệ thống tự kiểm tra tài khoản Roblox thật và tự lấy ID trước khi trừ Linh Thạch — sai tên sẽ bị chặn ngay để tránh mất Xu Tiên.
           </p>
         </div>
         {currentUser && (
@@ -372,25 +392,26 @@ export function RobloxXuTienWithdrawPanel({
       </div>
 
       <form onSubmit={handleWithdrawSubmit} className="space-y-4">
-        {/* Roblox User ID */}
+        {/* Roblox Username */}
         <div className="space-y-2">
-          <label htmlFor="roblox-withdraw-user-id" className="block text-xs font-bold text-slate-200">
-            1. Nhập ID Roblox nhận Xu Tiên (chỉ gồm chữ số):
+          <label htmlFor="roblox-withdraw-username" className="block text-xs font-bold text-slate-200">
+            1. Nhập Username Roblox nhận Xu Tiên:
           </label>
           <div className="flex flex-col sm:flex-row gap-2">
             <input
-              id="roblox-withdraw-user-id"
+              id="roblox-withdraw-username"
               type="text"
-              inputMode="numeric"
-              value={robloxIdInput}
-              onChange={(e) => handleRobloxIdChange(e.target.value)}
-              placeholder="Ví dụ: 123456789"
+              autoComplete="off"
+              spellCheck={false}
+              value={robloxInput}
+              onChange={(e) => handleRobloxInputChange(e.target.value)}
+              placeholder="Ví dụ: hieuchoyyyyy"
               className="flex-1 rounded-xl border border-slate-700 bg-[#0b1628] px-4 py-2.5 font-mono text-sm text-white placeholder-slate-500 focus:border-emerald-400 focus:outline-none"
             />
             <button
               type="button"
-              disabled={!robloxIdInput || verifyingId}
-              onClick={() => void verifyRobloxId(robloxIdInput)}
+              disabled={!robloxInput.trim() || verifyingId}
+              onClick={() => void verifyRobloxAccount(robloxInput)}
               className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-cyan-400/60 bg-cyan-500/15 px-4 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer disabled:opacity-50 shrink-0"
             >
               {verifyingId ? (
@@ -398,7 +419,7 @@ export function RobloxXuTienWithdrawPanel({
               ) : (
                 <ShieldCheck className="h-4 w-4" />
               )}
-              <span>{verifyingId ? 'Đang kiểm tra...' : 'Kiểm tra ID'}</span>
+              <span>{verifyingId ? 'Đang kiểm tra...' : 'Kiểm tra tài khoản'}</span>
             </button>
           </div>
 
@@ -479,8 +500,7 @@ export function RobloxXuTienWithdrawPanel({
             !currentUser ||
             submitting ||
             verifyingId ||
-            !verifiedUser ||
-            verifiedUser.robloxUserId !== robloxIdInput.replace(/\D/g, '') ||
+            !isVerifiedMatchingInput ||
             parsedLinhThach < 1
           }
           className="flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 px-5 py-3 text-xs sm:text-sm font-extrabold text-white shadow-lg hover:from-emerald-500 hover:to-cyan-500 cursor-pointer disabled:opacity-50"
