@@ -87,6 +87,8 @@ interface ProfileViewProps {
   onOpenAuthGate: (mode: 'login' | 'register') => void;
   onOpenMembers?: () => void;
   onOpenBattleCardAdmin?: () => void;
+  onOpenCardStore?: () => void;
+  onOpenDonateQr?: () => void;
   onRecoverToken?: () => Promise<string | null>;
   onLogout: () => Promise<void>;
   onBack: () => void;
@@ -161,12 +163,15 @@ export function ProfileView({
   onOpenAuthGate,
   onOpenMembers,
   onOpenBattleCardAdmin,
+  onOpenCardStore,
+  onOpenDonateQr,
   onRecoverToken,
   onLogout,
   onBack,
 }: ProfileViewProps) {
   const [bannerError, setBannerError] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
+  const [withdrawLocked, setWithdrawLocked] = useState(false);
 
   // Profile editing states
   const [editingName, setEditingName] = useState(false);
@@ -511,6 +516,28 @@ export function ProfileView({
     void refreshTransactions();
     if (isOwnerUser) {
       void loadOwnerCards();
+    }
+    if (!isAdminUser) {
+      let active = true;
+      (async () => {
+        try {
+          const res = await profileApiFetch('/api/roblox/withdrawals/my');
+          const data = await readJsonSafe<{
+            ok?: boolean;
+            eligibility?: { unlocked?: boolean };
+          }>(res);
+          if (active && res.ok && data.ok && data.eligibility) {
+            setWithdrawLocked(!data.eligibility.unlocked);
+          }
+        } catch {
+          // Ignore
+        }
+      })();
+      return () => {
+        active = false;
+      };
+    } else {
+      setWithdrawLocked(false);
     }
   }, [authToken, currentUser.identifier, currentUser.authType, isAdminUser, isOwnerUser]);
 
@@ -1588,11 +1615,17 @@ export function ProfileView({
                 className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-sm ${
                   section === 'withdraw-roblox'
                     ? 'border-emerald-300 bg-emerald-600 text-white shadow-emerald-600/30'
+                    : withdrawLocked && !isAdminUser
+                    ? 'border-amber-400/60 bg-amber-500/15 text-amber-100 hover:bg-amber-500/25'
                     : 'border-emerald-400/70 bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/30'
                 }`}
               >
-                <Gamepad2 className={`h-4 w-4 shrink-0 ${section === 'withdraw-roblox' ? 'text-white' : 'text-emerald-300'}`} />
-                <span>Rút Xu Tiên (Roblox)</span>
+                {withdrawLocked && !isAdminUser ? (
+                  <Lock className="h-4 w-4 shrink-0 text-amber-300" />
+                ) : (
+                  <Gamepad2 className={`h-4 w-4 shrink-0 ${section === 'withdraw-roblox' ? 'text-white' : 'text-emerald-300'}`} />
+                )}
+                <span>{withdrawLocked && !isAdminUser ? 'Rút Xu Tiên (Đã khóa)' : 'Rút Xu Tiên (Roblox)'}</span>
               </button>
             </div>
           </div>
@@ -1802,6 +1835,10 @@ export function ProfileView({
               currentUser={currentUser}
               authToken={authToken}
               userProfile={profile}
+              canManageApiKey={isAdminUser}
+              onOpenCardStore={onOpenCardStore}
+              onOpenDonateQr={onOpenDonateQr}
+              onEligibilityChange={(elig) => setWithdrawLocked(!isAdminUser && !elig.unlocked)}
               onRecoverToken={onRecoverToken}
               onProfileUpdated={(nextProfile) => {
                 if (nextProfile) onProfileUpdated(nextProfile);

@@ -246,6 +246,7 @@ const DEFAULT_DATA_FILES: Record<string, string> = {
   'battle-cards.json': '[]',
   'donate-orders.json': '[]',
   'roblox-withdrawals.json': '[]',
+  'roblox-xutien-config.json': '{}',
   'bank-transactions.json': '[]',
   'card-support-tickets.json': '[]',
   'reviews.json': '[]',
@@ -2004,12 +2005,38 @@ export function createApiApp(): express.Express {
   });
 
   // 0b. Roblox Studio HttpService Integration Endpoints
+  interface XuTienApiKeyConfig {
+    keyHash?: string;
+    maskedKey?: string;
+    createdAt?: string;
+    createdBy?: string;
+  }
+
+  function readXuTienApiKeyConfig(): XuTienApiKeyConfig {
+    const raw = readJson<XuTienApiKeyConfig>('roblox-xutien-config.json', {});
+    return raw && typeof raw === 'object' ? raw : {};
+  }
+
   function requireRobloxServerApiKey(req: express.Request, res: express.Response): boolean {
-    const configuredKey = (process.env.ROBLOX_API_KEY || '').trim();
-    if (!configuredKey) {
+    const validDigests: Buffer[] = [];
+    const envRobloxKey = (process.env.ROBLOX_API_KEY || '').trim();
+    const envXuTienKey = (process.env.XU_TIEN_API_KEY || '').trim();
+    const generatedCfg = readXuTienApiKeyConfig();
+
+    if (envRobloxKey) {
+      validDigests.push(crypto.createHash('sha256').update(envRobloxKey, 'utf8').digest());
+    }
+    if (envXuTienKey) {
+      validDigests.push(crypto.createHash('sha256').update(envXuTienKey, 'utf8').digest());
+    }
+    if (typeof generatedCfg.keyHash === 'string' && /^[a-f0-9]{64}$/i.test(generatedCfg.keyHash)) {
+      validDigests.push(Buffer.from(generatedCfg.keyHash.toLowerCase(), 'hex'));
+    }
+
+    if (validDigests.length === 0) {
       res.status(503).json({
         ok: false,
-        error: 'Chưa cấu hình biến môi trường ROBLOX_API_KEY trên Vercel / máy chủ.',
+        error: 'Chưa tạo mã API Tiên Xu trong Profile hoặc chưa cấu hình ROBLOX_API_KEY / XU_TIEN_API_KEY trên máy chủ.',
       });
       return false;
     }
@@ -2028,9 +2055,12 @@ export function createApiApp(): express.Express {
       });
       return false;
     }
-    const aDigest = crypto.createHash('sha256').update(providedKey, 'utf8').digest();
-    const bDigest = crypto.createHash('sha256').update(configuredKey, 'utf8').digest();
-    if (!crypto.timingSafeEqual(aDigest, bDigest)) {
+    const providedDigest = crypto.createHash('sha256').update(providedKey, 'utf8').digest();
+    const matched = validDigests.some((digest) => {
+      if (digest.length !== providedDigest.length) return false;
+      return crypto.timingSafeEqual(providedDigest, digest);
+    });
+    if (!matched) {
       res.status(401).json({
         ok: false,
         error: 'X-API-Key không chính xác.',
@@ -2584,6 +2614,99 @@ export function createApiApp(): express.Express {
     });
   });
 
+  const MIN_WITHDRAW_CARD_VND = 20000;
+
+  function getRobloxWithdrawEligibility(user: StoredUser): {
+    unlocked: boolean;
+    bypassedAsAdmin: boolean;
+    hasCard20k: boolean;
+    hasBankTransfer: boolean;
+    totalPaidCardAmount: number;
+    totalQrTransferAmount: number;
+    minCardRequired: number;
+    missingText: string | null;
+  } {
+    if (isAdminUser(user)) {
+      return {
+        unlocked: true,
+        bypassedAsAdmin: true,
+        hasCard20k: true,
+        hasBankTransfer: true,
+        totalPaidCardAmount: 0,
+        totalQrTransferAmount: 0,
+        minCardRequired: MIN_WITHDRAW_CARD_VND,
+        missingText: null,
+      };
+    }
+
+    const myIdent = user.identifier.trim().toLowerCase();
+    const myAuthType = user.authType;
+
+    const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+    let totalPaidCardAmount = 0;
+    let hasQrCard20k = false;
+    for (const c of battleCards) {
+      if (!c) continue;
+      const isMine =
+        String(c.buyerIdentifier || '').trim().toLowerCase() === myIdent &&
+        c.buyerAuthType === myAuthType;
+      if (!isMine) continue;
+      if (c.isTestCard || c.paymentMethod === 'owner_test') continue;
+      if (c.status !== 'issued' && c.status !== 'redeemed') continue;
+      const amt = Number(c.amount || 0);
+      if (Number.isFinite(amt) && amt > 0) {
+        totalPaidCardAmount += Math.floor(amt);
+        if (c.paymentMethod === 'qr' && amt >= MIN_WITHDRAW_CARD_VND) {
+          hasQrCard20k = true;
+        }
+      }
+    }
+
+    const donateOrders = readJson<DonateQrOrderRecord[]>('donate-orders.json', []);
+    let totalQrTransferAmount = 0;
+    for (const o of donateOrders) {
+      if (!o) continue;
+      const isMine =
+        String(o.userIdentifier || '').trim().toLowerCase() === myIdent &&
+        o.userAuthType === myAuthType;
+      if (!isMine) continue;
+      if (o.status !== 'credited') continue;
+      const amt = Number(o.amount || 0);
+      if (Number.isFinite(amt) && amt > 0) {
+        totalQrTransferAmount += Math.floor(amt);
+      }
+    }
+
+    const hasCard20k = totalPaidCardAmount >= MIN_WITHDRAW_CARD_VND;
+    const hasBankTransfer = totalQrTransferAmount > 0 || hasQrCard20k;
+    const unlocked = hasCard20k && hasBankTransfer;
+
+    let missingText: string | null = null;
+    if (!unlocked) {
+      const missing: string[] = [];
+      if (!hasCard20k) {
+        missing.push(
+          `mua thẻ Battle Ultra Sea tối thiểu ${MIN_WITHDRAW_CARD_VND.toLocaleString('vi-VN')} VNĐ (hiện có ${totalPaidCardAmount.toLocaleString('vi-VN')} VNĐ)`
+        );
+      }
+      if (!hasBankTransfer) {
+        missing.push('hoàn tất ít nhất 1 giao dịch chuyển khoản VietQR / ngân hàng');
+      }
+      missingText = `Nút rút Xu Tiên đang tạm khóa. Bạn cần ${missing.join(' và ')} để mở khóa.`;
+    }
+
+    return {
+      unlocked,
+      bypassedAsAdmin: false,
+      hasCard20k,
+      hasBankTransfer,
+      totalPaidCardAmount,
+      totalQrTransferAmount,
+      minCardRequired: MIN_WITHDRAW_CARD_VND,
+      missingText,
+    };
+  }
+
   app.get('/api/roblox/withdrawals/my', (req, res) => {
     const auth = getAuthUser(req);
     if (!auth) {
@@ -2603,6 +2726,7 @@ export function createApiApp(): express.Express {
       ok: true,
       rate: getXuTienRate(),
       withdrawals: mine,
+      eligibility: getRobloxWithdrawEligibility(auth.user),
       profile: getOrBuildProfile(auth.user),
     });
   });
@@ -2611,6 +2735,16 @@ export function createApiApp(): express.Express {
     const auth = getAuthUser(req);
     if (!auth) {
       return res.status(401).json({ error: 'Vui lòng đăng nhập tài khoản để rút Xu Tiên về Roblox.' });
+    }
+
+    const eligibility = getRobloxWithdrawEligibility(auth.user);
+    if (!eligibility.unlocked) {
+      return res.status(403).json({
+        error:
+          eligibility.missingText ||
+          'Nút rút Xu Tiên đang khóa. Vui lòng mua thẻ Battle Ultra Sea 20.000 VNĐ và hoàn tất chuyển khoản để mở khóa.',
+        eligibility,
+      });
     }
 
     const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -2767,6 +2901,159 @@ export function createApiApp(): express.Express {
       message: `Đã hủy lệnh ${target.withdrawalCode} và hoàn lại +${target.linhThachAmount} Linh Thạch.`,
     });
   });
+
+  const handleDeleteSingleRobloxWithdrawal = (req: express.Request, res: express.Response) => {
+    const auth = getAuthUser(req);
+    if (!auth) {
+      return res.status(401).json({ error: 'Vui lòng đăng nhập.' });
+    }
+    const id = String(req.params.id || '').trim();
+    const withdrawals = readJson<RobloxWithdrawalRecord[]>('roblox-withdrawals.json', []);
+    const idx = withdrawals.findIndex((w) => w.id === id);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Không tìm thấy lịch sử rút Xu Tiên này.' });
+    }
+    const target = withdrawals[idx];
+    const isSameOwner =
+      String(target.userIdentifier || '').trim().toLowerCase() ===
+        auth.user.identifier.trim().toLowerCase() &&
+      target.userAuthType === auth.user.authType;
+    if (!isSameOwner) {
+      return res.status(403).json({ error: 'Bạn chỉ có thể xóa lịch sử rút của chính mình.' });
+    }
+    if (target.status === 'pending') {
+      return res.status(400).json({
+        error: 'Lệnh đang chờ game nhận không thể xóa trực tiếp. Hãy bấm "Hủy & hoàn Linh Thạch" trước.',
+      });
+    }
+    withdrawals.splice(idx, 1);
+    writeJson('roblox-withdrawals.json', withdrawals);
+    return res.json({
+      ok: true,
+      deletedId: id,
+      message: `Đã xóa lịch sử lệnh rút ${target.withdrawalCode}.`,
+    });
+  };
+
+  app.delete('/api/roblox/withdrawals/:id', handleDeleteSingleRobloxWithdrawal);
+  app.post('/api/roblox/withdrawals/:id/delete', handleDeleteSingleRobloxWithdrawal);
+
+  app.post('/api/roblox/withdrawals/clear-history', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth) {
+      return res.status(401).json({ error: 'Vui lòng đăng nhập.' });
+    }
+    const withdrawals = readJson<RobloxWithdrawalRecord[]>('roblox-withdrawals.json', []);
+    const myIdent = auth.user.identifier.trim().toLowerCase();
+    let deletedCount = 0;
+    const kept = withdrawals.filter((w) => {
+      const isMine =
+        String(w.userIdentifier || '').trim().toLowerCase() === myIdent &&
+        w.userAuthType === auth.user.authType;
+      if (isMine && w.status !== 'pending') {
+        deletedCount += 1;
+        return false;
+      }
+      return true;
+    });
+    if (deletedCount > 0) {
+      writeJson('roblox-withdrawals.json', kept);
+    }
+    const remainingMine = kept.filter(
+      (w) =>
+        String(w.userIdentifier || '').trim().toLowerCase() === myIdent &&
+        w.userAuthType === auth.user.authType
+    );
+    return res.json({
+      ok: true,
+      deletedCount,
+      remainingPendingCount: remainingMine.filter((w) => w.status === 'pending').length,
+      withdrawals: remainingMine.slice(0, 30),
+      message:
+        deletedCount > 0
+          ? `Đã xóa ${deletedCount} mục lịch sử rút Xu Tiên đã hoàn tất.`
+          : 'Không có lịch sử đã hoàn tất nào để xóa.',
+    });
+  });
+
+  app.get('/api/owner/roblox-xutien-api-key', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth) {
+      return res.status(401).json({ error: 'Vui lòng đăng nhập.' });
+    }
+    if (!isAdminUser(auth.user)) {
+      return res.status(403).json({ error: 'Chỉ Chủ sở hữu / Admin mới được quản lý mã API Tiên Xu.' });
+    }
+    const cfg = readXuTienApiKeyConfig();
+    const hasGeneratedKey = Boolean(
+      typeof cfg.keyHash === 'string' && /^[a-f0-9]{64}$/i.test(cfg.keyHash)
+    );
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    return res.json({
+      ok: true,
+      hasGeneratedKey,
+      maskedKey: hasGeneratedKey ? cfg.maskedKey || 'xt_live_••••••••' : null,
+      createdAt: hasGeneratedKey ? cfg.createdAt || null : null,
+      createdBy: hasGeneratedKey ? cfg.createdBy || null : null,
+      envRobloxKeyConfigured: Boolean((process.env.ROBLOX_API_KEY || '').trim()),
+      envXuTienKeyConfigured: Boolean((process.env.XU_TIEN_API_KEY || '').trim()),
+      rate: getXuTienRate(),
+    });
+  });
+
+  app.post('/api/owner/roblox-xutien-api-key/generate', (req, res) => {
+    const auth = getAuthUser(req);
+    if (!auth) {
+      return res.status(401).json({ error: 'Vui lòng đăng nhập.' });
+    }
+    if (!isAdminUser(auth.user)) {
+      return res.status(403).json({ error: 'Chỉ Chủ sở hữu / Admin mới được tạo mã API Tiên Xu.' });
+    }
+    const rawSecret = `xt_live_${crypto.randomBytes(24).toString('base64url')}`;
+    const keyHash = crypto.createHash('sha256').update(rawSecret, 'utf8').digest('hex');
+    const maskedKey = `${rawSecret.slice(0, 12)}••••••••${rawSecret.slice(-4)}`;
+    const nowIso = new Date().toISOString();
+    const nextCfg: XuTienApiKeyConfig = {
+      keyHash,
+      maskedKey,
+      createdAt: nowIso,
+      createdBy: auth.user.identifier,
+    };
+    writeJson('roblox-xutien-config.json', nextCfg);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    return res.json({
+      ok: true,
+      apiKey: rawSecret,
+      hasGeneratedKey: true,
+      maskedKey,
+      createdAt: nowIso,
+      createdBy: auth.user.identifier,
+      message: 'Đã tạo mã API Tiên Xu mới cho Roblox. Hãy sao chép và lưu lại ngay — mã đầy đủ chỉ hiển thị một lần!',
+    });
+  });
+
+  const handleRevokeXuTienApiKey = (req: express.Request, res: express.Response) => {
+    const auth = getAuthUser(req);
+    if (!auth) {
+      return res.status(401).json({ error: 'Vui lòng đăng nhập.' });
+    }
+    if (!isAdminUser(auth.user)) {
+      return res.status(403).json({ error: 'Chỉ Chủ sở hữu / Admin mới được thu hồi mã API Tiên Xu.' });
+    }
+    writeJson('roblox-xutien-config.json', {});
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    return res.json({
+      ok: true,
+      hasGeneratedKey: false,
+      maskedKey: null,
+      createdAt: null,
+      createdBy: null,
+      message: 'Đã thu hồi mã API Tiên Xu đã tạo. Mã cũ sẽ ngừng hoạt động ngay.',
+    });
+  };
+
+  app.delete('/api/owner/roblox-xutien-api-key', handleRevokeXuTienApiKey);
+  app.post('/api/owner/roblox-xutien-api-key/revoke', handleRevokeXuTienApiKey);
 
   app.get('/api/v1/roblox/withdrawals/pending', (req, res) => {
     if (!requireRobloxServerApiKey(req, res)) return;

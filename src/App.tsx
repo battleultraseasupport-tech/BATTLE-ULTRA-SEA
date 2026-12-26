@@ -1612,6 +1612,8 @@ export default function App() {
             onOpenAuthGate={(mode) => setAddAccountMode(mode)}
             onOpenMembers={isAdmin ? () => navigateTo('members') : undefined}
             onOpenBattleCardAdmin={isAdmin ? () => navigateTo('cards', 'tab=admin') : undefined}
+            onOpenCardStore={() => navigateTo('cards')}
+            onOpenDonateQr={() => navigateTo('donate', 'tab=qr')}
             onRecoverToken={recoverAuthToken}
             onLogout={handleLogout}
             onBack={() => navigateTo('announcement')}

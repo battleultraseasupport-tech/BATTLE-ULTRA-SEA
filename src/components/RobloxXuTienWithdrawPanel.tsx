@@ -1,12 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Gamepad2,
+  KeyRound,
   Loader2,
+  Lock,
+  QrCode,
   RefreshCw,
   Send,
   ShieldCheck,
+  ShoppingBag,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import { apiFetch, readJsonSafe } from '../lib/http.ts';
@@ -38,10 +45,25 @@ interface VerifiedRobloxUser {
   hasVerifiedBadge?: boolean;
 }
 
+export interface WithdrawEligibility {
+  unlocked: boolean;
+  bypassedAsAdmin: boolean;
+  hasCard20k: boolean;
+  hasBankTransfer: boolean;
+  totalPaidCardAmount: number;
+  totalQrTransferAmount: number;
+  minCardRequired: number;
+  missingText: string | null;
+}
+
 interface RobloxXuTienWithdrawPanelProps {
   currentUser: AuthUser | null;
   authToken?: string;
   userProfile?: UserProfile;
+  canManageApiKey?: boolean;
+  onOpenCardStore?: () => void;
+  onOpenDonateQr?: () => void;
+  onEligibilityChange?: (eligibility: WithdrawEligibility) => void;
   onRecoverToken?: () => Promise<string | null>;
   onProfileUpdated?: (profile: any) => void;
 }
@@ -65,6 +87,10 @@ export function RobloxXuTienWithdrawPanel({
   currentUser,
   authToken = '',
   userProfile,
+  canManageApiKey = false,
+  onOpenCardStore,
+  onOpenDonateQr,
+  onEligibilityChange,
   onRecoverToken,
   onProfileUpdated,
 }: RobloxXuTienWithdrawPanelProps) {
@@ -77,6 +103,20 @@ export function RobloxXuTienWithdrawPanel({
 
   const [linhThachInput, setLinhThachInput] = useState('50');
   const [rate, setRate] = useState(1);
+  const [eligibility, setEligibility] = useState<WithdrawEligibility | null>(() =>
+    canManageApiKey
+      ? {
+          unlocked: true,
+          bypassedAsAdmin: true,
+          hasCard20k: true,
+          hasBankTransfer: true,
+          totalPaidCardAmount: 0,
+          totalQrTransferAmount: 0,
+          minCardRequired: 20000,
+          missingText: null,
+        }
+      : null
+  );
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -84,6 +124,36 @@ export function RobloxXuTienWithdrawPanel({
   const [loadingList, setLoadingList] = useState(false);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [cancelingId, setCancelingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
+
+  // Owner/Admin Xu Tiên Roblox API key states
+  const [apiKeyStatus, setApiKeyStatus] = useState<{
+    loaded: boolean;
+    hasGeneratedKey: boolean;
+    maskedKey: string | null;
+    createdAt: string | null;
+    createdBy: string | null;
+    envRobloxKeyConfigured: boolean;
+    envXuTienKeyConfigured: boolean;
+  }>({
+    loaded: false,
+    hasGeneratedKey: false,
+    maskedKey: null,
+    createdAt: null,
+    createdBy: null,
+    envRobloxKeyConfigured: false,
+    envXuTienKeyConfigured: false,
+  });
+  const [freshApiKey, setFreshApiKey] = useState<string | null>(null);
+  const [copiedApiKey, setCopiedApiKey] = useState(false);
+  const [copiedScript, setCopiedScript] = useState(false);
+  const [apiKeyBusy, setApiKeyBusy] = useState(false);
+  const [confirmRotateKey, setConfirmRotateKey] = useState(false);
+  const [confirmRevokeKey, setConfirmRevokeKey] = useState(false);
+  const [apiKeyNotice, setApiKeyNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const verifySeqRef = useRef(0);
   const verifyTimerRef = useRef<number | null>(null);
@@ -121,11 +191,16 @@ export function RobloxXuTienWithdrawPanel({
           ok?: boolean;
           rate?: number;
           withdrawals?: RobloxWithdrawalRecord[];
+          eligibility?: WithdrawEligibility;
           profile?: UserProfile;
         }>(res);
         if (!res.ok || !data.ok) return;
         if (typeof data.rate === 'number' && data.rate >= 1) {
           setRate(data.rate);
+        }
+        if (data.eligibility) {
+          setEligibility(data.eligibility);
+          if (onEligibilityChange) onEligibilityChange(data.eligibility);
         }
         if (Array.isArray(data.withdrawals)) {
           setWithdrawals(data.withdrawals);
@@ -139,14 +214,45 @@ export function RobloxXuTienWithdrawPanel({
         if (showSpinner) setLoadingList(false);
       }
     },
-    [currentUser, authRequest, onProfileUpdated]
+    [currentUser, authRequest, onProfileUpdated, onEligibilityChange]
   );
+
+  const fetchApiKeyStatus = useCallback(async () => {
+    if (!currentUser || !canManageApiKey) return;
+    try {
+      const res = await authRequest('/api/owner/roblox-xutien-api-key');
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        hasGeneratedKey?: boolean;
+        maskedKey?: string | null;
+        createdAt?: string | null;
+        createdBy?: string | null;
+        envRobloxKeyConfigured?: boolean;
+        envXuTienKeyConfigured?: boolean;
+      }>(res);
+      if (res.ok && data.ok) {
+        setApiKeyStatus({
+          loaded: true,
+          hasGeneratedKey: Boolean(data.hasGeneratedKey),
+          maskedKey: data.maskedKey || null,
+          createdAt: data.createdAt || null,
+          createdBy: data.createdBy || null,
+          envRobloxKeyConfigured: Boolean(data.envRobloxKeyConfigured),
+          envXuTienKeyConfigured: Boolean(data.envXuTienKeyConfigured),
+        });
+      }
+    } catch {
+      // Ignore transient error
+    }
+  }, [currentUser, canManageApiKey, authRequest]);
 
   useEffect(() => {
     void fetchWithdrawals(true);
-  }, [fetchWithdrawals]);
+    void fetchApiKeyStatus();
+  }, [fetchWithdrawals, fetchApiKeyStatus]);
 
   const hasPendingWithdrawal = withdrawals.some((w) => w.status === 'pending');
+  const deletableHistoryCount = withdrawals.filter((w) => w.status !== 'pending').length;
   useEffect(() => {
     if (!currentUser || !hasPendingWithdrawal) return;
     const timer = window.setInterval(() => {
@@ -261,6 +367,15 @@ export function RobloxXuTienWithdrawPanel({
       });
       return;
     }
+    if (!canManageApiKey && !eligibility?.unlocked) {
+      setNotice({
+        ok: false,
+        text:
+          eligibility?.missingText ||
+          'Nút rút Xu Tiên đang tạm khóa. Vui lòng mua thẻ Battle Ultra Sea 20.000 VNĐ và hoàn tất chuyển khoản để mở khóa.',
+      });
+      return;
+    }
     const cleanInput = robloxInput.trim().replace(/^@+/, '').trim();
     if (!cleanInput) {
       setNotice({ ok: false, text: 'Vui lòng nhập Username Roblox của người nhận.' });
@@ -366,6 +481,276 @@ export function RobloxXuTienWithdrawPanel({
     }
   };
 
+  const handleDeleteWithdrawal = async (id: string) => {
+    if (!currentUser || deletingId) return;
+    setNotice(null);
+    setDeletingId(id);
+    try {
+      const res = await authRequest(`/api/roblox/withdrawals/${encodeURIComponent(id)}/delete`, {
+        method: 'POST',
+      });
+      const data = await readJsonSafe<{ ok?: boolean; message?: string; error?: string }>(res);
+      if (!res.ok || !data.ok) {
+        setNotice({
+          ok: false,
+          text: data.error || 'Không thể xóa mục lịch sử rút Xu Tiên này.',
+        });
+        return;
+      }
+      setWithdrawals((prev) => prev.filter((w) => w.id !== id));
+      setConfirmDeleteId(null);
+      setNotice({
+        ok: true,
+        text: data.message || 'Đã xóa lịch sử rút Xu Tiên.',
+      });
+    } catch {
+      setNotice({
+        ok: false,
+        text: 'Lỗi kết nối máy chủ khi xóa lịch sử rút.',
+      });
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleClearCompletedHistory = async () => {
+    if (!currentUser || clearingAll) return;
+    setNotice(null);
+    setClearingAll(true);
+    try {
+      const res = await authRequest('/api/roblox/withdrawals/clear-history', {
+        method: 'POST',
+      });
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        withdrawals?: RobloxWithdrawalRecord[];
+        message?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.ok) {
+        setNotice({
+          ok: false,
+          text: data.error || 'Không thể xóa lịch sử rút đã hoàn tất.',
+        });
+        return;
+      }
+      if (Array.isArray(data.withdrawals)) {
+        setWithdrawals(data.withdrawals);
+      } else {
+        setWithdrawals((prev) => prev.filter((w) => w.status === 'pending'));
+      }
+      setConfirmClearAll(false);
+      setConfirmDeleteId(null);
+      setNotice({
+        ok: true,
+        text: data.message || 'Đã xóa toàn bộ lịch sử rút đã hoàn tất.',
+      });
+    } catch {
+      setNotice({
+        ok: false,
+        text: 'Lỗi kết nối máy chủ khi xóa lịch sử rút.',
+      });
+    } finally {
+      setClearingAll(false);
+    }
+  };
+
+  const handleGenerateApiKey = async () => {
+    if (!canManageApiKey || apiKeyBusy) return;
+    setApiKeyBusy(true);
+    setApiKeyNotice(null);
+    setCopiedApiKey(false);
+    try {
+      const res = await authRequest('/api/owner/roblox-xutien-api-key/generate', {
+        method: 'POST',
+      });
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        apiKey?: string;
+        maskedKey?: string | null;
+        createdAt?: string | null;
+        createdBy?: string | null;
+        message?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.ok || !data.apiKey) {
+        setApiKeyNotice({
+          ok: false,
+          text: data.error || 'Không thể tạo mã API Tiên Xu.',
+        });
+        return;
+      }
+      setFreshApiKey(data.apiKey);
+      setConfirmRotateKey(false);
+      setConfirmRevokeKey(false);
+      setApiKeyStatus((prev) => ({
+        ...prev,
+        loaded: true,
+        hasGeneratedKey: true,
+        maskedKey: data.maskedKey || null,
+        createdAt: data.createdAt || null,
+        createdBy: data.createdBy || null,
+      }));
+      setApiKeyNotice({
+        ok: true,
+        text: data.message || 'Đã tạo mã API Tiên Xu mới cho Roblox.',
+      });
+    } catch {
+      setApiKeyNotice({
+        ok: false,
+        text: 'Lỗi kết nối máy chủ khi tạo mã API Tiên Xu.',
+      });
+    } finally {
+      setApiKeyBusy(false);
+    }
+  };
+
+  const handleRevokeApiKey = async () => {
+    if (!canManageApiKey || apiKeyBusy) return;
+    setApiKeyBusy(true);
+    setApiKeyNotice(null);
+    try {
+      const res = await authRequest('/api/owner/roblox-xutien-api-key/revoke', {
+        method: 'POST',
+      });
+      const data = await readJsonSafe<{ ok?: boolean; message?: string; error?: string }>(res);
+      if (!res.ok || !data.ok) {
+        setApiKeyNotice({
+          ok: false,
+          text: data.error || 'Không thể thu hồi mã API Tiên Xu.',
+        });
+        return;
+      }
+      setFreshApiKey(null);
+      setConfirmRevokeKey(false);
+      setApiKeyStatus((prev) => ({
+        ...prev,
+        loaded: true,
+        hasGeneratedKey: false,
+        maskedKey: null,
+        createdAt: null,
+        createdBy: null,
+      }));
+      setApiKeyNotice({
+        ok: true,
+        text: data.message || 'Đã thu hồi mã API Tiên Xu.',
+      });
+    } catch {
+      setApiKeyNotice({
+        ok: false,
+        text: 'Lỗi kết nối máy chủ khi thu hồi mã API Tiên Xu.',
+      });
+    } finally {
+      setApiKeyBusy(false);
+    }
+  };
+
+  const handleCopyFreshApiKey = async () => {
+    if (!freshApiKey) return;
+    try {
+      await navigator.clipboard.writeText(freshApiKey);
+      setCopiedApiKey(true);
+      window.setTimeout(() => setCopiedApiKey(false), 2000);
+    } catch {
+      setApiKeyNotice({
+        ok: false,
+        text: 'Không tự sao chép được. Hãy bôi đen và copy mã API ở trên.',
+      });
+    }
+  };
+
+  const handleCopyRobloxScript = async () => {
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'https://battle-ultra-sea.vercel.app';
+    const keyPlaceholder = freshApiKey || 'DAN_MA_API_TIEN_XU_VAO_DAY';
+    const lua = [
+      '-- Đặt script này trong ServerScriptService (bật Allow HTTP Requests trong Game Settings -> Security)',
+      'local HttpService = game:GetService("HttpService")',
+      'local Players = game:GetService("Players")',
+      '',
+      `local BASE_URL = "${origin}"`,
+      `local API_KEY = "${keyPlaceholder}"`,
+      'local POLL_SECONDS = 8',
+      'local processing = {}',
+      '',
+      'local function findXuTienValue(player)',
+      '\t-- Tự chỉnh tên leaderstats hoặc DataStore theo game của bạn',
+      '\tlocal stats = player:FindFirstChild("leaderstats")',
+      '\tif not stats then return nil end',
+      '\treturn stats:FindFirstChild("Xu Tiên") or stats:FindFirstChild("XuTien")',
+      'end',
+      '',
+      'local function requestJson(method, path, bodyTable)',
+      '\tlocal ok, res = pcall(function()',
+      '\t\treturn HttpService:RequestAsync({',
+      '\t\t\tUrl = BASE_URL .. path,',
+      '\t\t\tMethod = method,',
+      '\t\t\tHeaders = {',
+      '\t\t\t\t["Content-Type"] = "application/json",',
+      '\t\t\t\t["X-API-Key"] = API_KEY,',
+      '\t\t\t},',
+      '\t\t\tBody = bodyTable and HttpService:JSONEncode(bodyTable) or nil,',
+      '\t\t})',
+      '\tend)',
+      '\tif not ok or not res then return nil end',
+      '\tlocal decodedOk, data = pcall(function()',
+      '\t\treturn HttpService:JSONDecode(res.Body)',
+      '\tend)',
+      '\tif not decodedOk then return nil end',
+      '\treturn res.StatusCode, data',
+      'end',
+      '',
+      'local function processPlayer(player)',
+      '\tif not player or player.Parent ~= Players then return end',
+      '\tif not findXuTienValue(player) then return end',
+      '\tlocal status, data = requestJson("GET", "/api/v1/roblox/withdrawals/pending?robloxUserId=" .. tostring(player.UserId))',
+      '\tif status ~= 200 or not data or not data.ok or type(data.withdrawals) ~= "table" then return end',
+      '\tfor _, w in ipairs(data.withdrawals) do',
+      '\t\tlocal id = tostring(w.id or "")',
+      '\t\tlocal amount = tonumber(w.xuTienAmount) or 0',
+      '\t\tif id ~= "" and amount > 0 and not processing[id] then',
+      '\t\t\tlocal coin = findXuTienValue(player)',
+      '\t\t\tif coin and player.Parent == Players then',
+      '\t\t\t\tprocessing[id] = true',
+      '\t\t\t\tlocal cStatus, cData = requestJson("POST", "/api/v1/roblox/withdrawals/confirm", { id = id })',
+      '\t\t\t\tif cStatus == 200 and cData and cData.ok and cData.alreadyDelivered == false then',
+      '\t\t\t\t\tlocal latestCoin = findXuTienValue(player) or coin',
+      '\t\t\t\t\tlatestCoin.Value = latestCoin.Value + amount',
+      '\t\t\t\tend',
+      '\t\t\t\tprocessing[id] = nil',
+      '\t\t\tend',
+      '\t\tend',
+      '\tend',
+      'end',
+      '',
+      'Players.PlayerAdded:Connect(function(player)',
+      '\ttask.wait(2)',
+      '\tprocessPlayer(player)',
+      'end)',
+      '',
+      'task.spawn(function()',
+      '\twhile true do',
+      '\t\tfor _, player in ipairs(Players:GetPlayers()) do',
+      '\t\t\tprocessPlayer(player)',
+      '\t\tend',
+      '\t\ttask.wait(POLL_SECONDS)',
+      '\tend',
+      'end)',
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(lua);
+      setCopiedScript(true);
+      window.setTimeout(() => setCopiedScript(false), 2500);
+    } catch {
+      setApiKeyNotice({
+        ok: false,
+        text: 'Không tự sao chép được Script Roblox. Vui lòng thử lại.',
+      });
+    }
+  };
+
   return (
     <div className="space-y-5 rounded-xl border border-emerald-500/35 bg-[#071222] p-4 sm:p-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-emerald-400/35 bg-emerald-500/10 p-4">
@@ -390,6 +775,90 @@ export function RobloxXuTienWithdrawPanel({
           </div>
         )}
       </div>
+
+      {/* Lock Banner when user hasn't met 20k card + bank transfer requirements (Admin/Owner exempt) */}
+      {currentUser && !canManageApiKey && eligibility && !eligibility.unlocked && (
+        <div className="rounded-xl border border-amber-400/60 bg-amber-500/15 p-4 space-y-3">
+          <div className="flex items-start gap-2.5 text-xs sm:text-sm font-extrabold text-amber-200">
+            <Lock className="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
+            <span>Nút Rút Xu Tiên đang tạm khóa — hoàn thành 2 điều kiện để mở khóa:</span>
+          </div>
+          <div className="space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-700/70 bg-[#0b1628] px-3 py-2">
+              <span className="inline-flex items-center gap-2 text-slate-200">
+                {eligibility.hasCard20k ? (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                ) : (
+                  <XCircle className="h-4 w-4 text-red-400 shrink-0" />
+                )}
+                <span>
+                  Mua thẻ Battle Ultra Sea từ{' '}
+                  <strong className="text-amber-300">
+                    {eligibility.minCardRequired.toLocaleString('vi-VN')} VNĐ
+                  </strong>
+                </span>
+              </span>
+              <span
+                className={`font-mono text-[11px] font-bold ${
+                  eligibility.hasCard20k ? 'text-emerald-300' : 'text-amber-300'
+                }`}
+              >
+                {eligibility.hasCard20k
+                  ? 'Đạt'
+                  : `${eligibility.totalPaidCardAmount.toLocaleString('vi-VN')}/${eligibility.minCardRequired.toLocaleString('vi-VN')}đ`}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-700/70 bg-[#0b1628] px-3 py-2">
+              <span className="inline-flex items-center gap-2 text-slate-200">
+                {eligibility.hasBankTransfer ? (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                ) : (
+                  <XCircle className="h-4 w-4 text-red-400 shrink-0" />
+                )}
+                <span>Hoàn tất chuyển khoản ngân hàng / VietQR</span>
+              </span>
+              <span
+                className={`text-[11px] font-bold ${
+                  eligibility.hasBankTransfer ? 'text-emerald-300' : 'text-amber-300'
+                }`}
+              >
+                {eligibility.hasBankTransfer ? 'Đạt' : 'Chưa có'}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {!eligibility.hasCard20k && onOpenCardStore && (
+              <button
+                type="button"
+                onClick={onOpenCardStore}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-cyan-400/70 bg-cyan-600 px-3.5 text-xs font-bold text-white hover:bg-cyan-500 cursor-pointer"
+              >
+                <ShoppingBag className="h-3.5 w-3.5" />
+                <span>Mua Thẻ 20k ngay</span>
+              </button>
+            )}
+            {!eligibility.hasBankTransfer && onOpenDonateQr && (
+              <button
+                type="button"
+                onClick={onOpenDonateQr}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-pink-400/70 bg-pink-600 px-3.5 text-xs font-bold text-white hover:bg-pink-500 cursor-pointer"
+              >
+                <QrCode className="h-3.5 w-3.5" />
+                <span>Chuyển khoản VietQR</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {currentUser && canManageApiKey && (
+        <div className="flex items-center gap-2 rounded-xl border border-emerald-400/45 bg-emerald-500/10 px-3.5 py-2 text-[11px] font-bold text-emerald-200">
+          <ShieldCheck className="h-4 w-4 text-emerald-300 shrink-0" />
+          <span>Tài khoản Owner / Admin được mở sẵn nút rút Xu Tiên (không cần điều kiện mua thẻ 20k &amp; chuyển khoản).</span>
+        </div>
+      )}
 
       <form onSubmit={handleWithdrawSubmit} className="space-y-4">
         {/* Roblox Username */}
@@ -498,6 +967,7 @@ export function RobloxXuTienWithdrawPanel({
           type="submit"
           disabled={
             !currentUser ||
+            (!canManageApiKey && !eligibility?.unlocked) ||
             submitting ||
             verifyingId ||
             !isVerifiedMatchingInput ||
@@ -505,7 +975,12 @@ export function RobloxXuTienWithdrawPanel({
           }
           className="flex w-full min-h-[46px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 px-5 py-3 text-xs sm:text-sm font-extrabold text-white shadow-lg hover:from-emerald-500 hover:to-cyan-500 cursor-pointer disabled:opacity-50"
         >
-          {submitting ? (
+          {!canManageApiKey && eligibility && !eligibility.unlocked ? (
+            <>
+              <Lock className="h-4 w-4" />
+              <span>Đã khóa — cần mua thẻ 20k &amp; chuyển khoản để mở rút</span>
+            </>
+          ) : submitting ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" />
               <span>Đang gửi Xu Tiên về Roblox...</span>
@@ -530,19 +1005,52 @@ export function RobloxXuTienWithdrawPanel({
       {/* Withdrawal History */}
       {currentUser && (
         <div className="space-y-3 pt-2 border-t border-slate-800">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs sm:text-sm font-extrabold text-white">
               Lịch sử rút Xu Tiên về Roblox ({withdrawals.length})
             </h3>
-            <button
-              type="button"
-              disabled={loadingList}
-              onClick={() => void fetchWithdrawals(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0b1628] px-3 py-1.5 text-xs font-semibold text-cyan-300 hover:border-cyan-400 cursor-pointer"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loadingList ? 'animate-spin' : ''}`} />
-              <span>Làm mới</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {deletableHistoryCount > 0 &&
+                (confirmClearAll ? (
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={clearingAll}
+                      onClick={() => void handleClearCompletedHistory()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-red-500 cursor-pointer disabled:opacity-50"
+                    >
+                      {clearingAll && <Loader2 className="h-3 w-3 animate-spin" />}
+                      <span>Xác nhận xóa ({deletableHistoryCount})</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={clearingAll}
+                      onClick={() => setConfirmClearAll(false)}
+                      className="rounded-lg border border-slate-600 bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
+                    >
+                      Hủy
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAll(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-400/50 bg-red-500/15 px-3 py-1.5 text-xs font-bold text-red-200 hover:bg-red-500/25 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Xóa lịch sử ({deletableHistoryCount})</span>
+                  </button>
+                ))}
+              <button
+                type="button"
+                disabled={loadingList}
+                onClick={() => void fetchWithdrawals(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0b1628] px-3 py-1.5 text-xs font-semibold text-cyan-300 hover:border-cyan-400 cursor-pointer"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingList ? 'animate-spin' : ''}`} />
+                <span>Làm mới</span>
+              </button>
+            </div>
           </div>
 
           {withdrawals.length === 0 ? (
@@ -592,8 +1100,8 @@ export function RobloxXuTienWithdrawPanel({
                       {formatDateTime(w.createdAt)}
                     </span>
 
-                    {w.status === 'pending' &&
-                      (confirmCancelId === w.id ? (
+                    {w.status === 'pending' ? (
+                      confirmCancelId === w.id ? (
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
@@ -621,12 +1129,249 @@ export function RobloxXuTienWithdrawPanel({
                         >
                           Hủy &amp; hoàn Linh Thạch
                         </button>
-                      ))}
+                      )
+                    ) : confirmDeleteId === w.id ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={deletingId === w.id}
+                          onClick={() => void handleDeleteWithdrawal(w.id)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-red-500 cursor-pointer disabled:opacity-50"
+                        >
+                          {deletingId === w.id && <Loader2 className="h-3 w-3 animate-spin" />}
+                          <span>Xác nhận xóa</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingId === w.id}
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="rounded-lg border border-slate-600 bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
+                        >
+                          Hủy
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(w.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-600 bg-slate-800/80 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:border-red-400/60 hover:bg-red-500/15 hover:text-red-200 cursor-pointer"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>Xóa</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Owner/Admin: Dedicated Xu Tiên API Key Generator for Roblox */}
+      {currentUser && canManageApiKey && (
+        <div className="space-y-3 pt-4 border-t border-amber-500/30">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-extrabold text-amber-200">
+              <KeyRound className="h-4 w-4 text-amber-300 shrink-0" />
+              <span>Mã API Tiên Xu cho Roblox (Owner / Admin)</span>
+            </div>
+            <span
+              className={`rounded-lg border px-2.5 py-0.5 text-[11px] font-bold ${
+                apiKeyStatus.hasGeneratedKey ||
+                apiKeyStatus.envRobloxKeyConfigured ||
+                apiKeyStatus.envXuTienKeyConfigured
+                  ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
+                  : 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+              }`}
+            >
+              {apiKeyStatus.hasGeneratedKey ||
+              apiKeyStatus.envRobloxKeyConfigured ||
+              apiKeyStatus.envXuTienKeyConfigured
+                ? 'Đã kích hoạt'
+                : 'Chưa tạo mã'}
+            </span>
+          </div>
+
+          <div className="rounded-xl border border-amber-500/30 bg-[#0b1628] p-3.5 space-y-3 text-xs">
+            <div className="space-y-1 text-slate-300">
+              <p>
+                Mã API Tiên Xu dùng cho header <span className="font-mono text-cyan-300">X-API-Key</span> trong Script game Roblox để đọc đơn chờ rút, xác nhận đã cộng Xu Tiên và hoàn Linh Thạch khi lỗi.
+              </p>
+              {apiKeyStatus.hasGeneratedKey && (
+                <p className="text-[11px] text-emerald-200">
+                  Mã đang hoạt động: <span className="font-mono font-bold">{apiKeyStatus.maskedKey}</span>
+                  {apiKeyStatus.createdAt ? ` · tạo lúc ${formatDateTime(apiKeyStatus.createdAt)}` : ''}
+                </p>
+              )}
+              {(apiKeyStatus.envRobloxKeyConfigured || apiKeyStatus.envXuTienKeyConfigured) && (
+                <p className="text-[11px] text-cyan-200">
+                  Biến môi trường đang bật trên máy chủ:{' '}
+                  {[
+                    apiKeyStatus.envRobloxKeyConfigured ? 'ROBLOX_API_KEY' : null,
+                    apiKeyStatus.envXuTienKeyConfigured ? 'XU_TIEN_API_KEY' : null,
+                  ]
+                    .filter(Boolean)
+                    .join(', ')}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {apiKeyStatus.hasGeneratedKey ? (
+                confirmRotateKey ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={apiKeyBusy}
+                      onClick={() => void handleGenerateApiKey()}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-amber-500 px-3 text-xs font-extrabold text-slate-950 hover:bg-amber-400 cursor-pointer disabled:opacity-50"
+                    >
+                      {apiKeyBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      <span>Xác nhận tạo mã mới</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={apiKeyBusy}
+                      onClick={() => setConfirmRotateKey(false)}
+                      className="min-h-[36px] rounded-lg border border-slate-600 bg-slate-800 px-3 text-xs font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
+                    >
+                      Hủy
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={apiKeyBusy}
+                    onClick={() => {
+                      setConfirmRevokeKey(false);
+                      setConfirmRotateKey(true);
+                    }}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-500/20 px-3.5 text-xs font-bold text-amber-100 hover:bg-amber-500/30 cursor-pointer disabled:opacity-50"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    <span>Đổi mã API Tiên Xu mới</span>
+                  </button>
+                )
+              ) : (
+                <button
+                  type="button"
+                  disabled={apiKeyBusy}
+                  onClick={() => void handleGenerateApiKey()}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 cursor-pointer disabled:opacity-50"
+                >
+                  {apiKeyBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <KeyRound className="h-3.5 w-3.5" />
+                  )}
+                  <span>Tạo mã API Tiên Xu</span>
+                </button>
+              )}
+
+              {apiKeyStatus.hasGeneratedKey &&
+                (confirmRevokeKey ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={apiKeyBusy}
+                      onClick={() => void handleRevokeApiKey()}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-red-600 px-3 text-xs font-bold text-white hover:bg-red-500 cursor-pointer disabled:opacity-50"
+                    >
+                      {apiKeyBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      <span>Xác nhận thu hồi</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={apiKeyBusy}
+                      onClick={() => setConfirmRevokeKey(false)}
+                      className="min-h-[36px] rounded-lg border border-slate-600 bg-slate-800 px-3 text-xs font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
+                    >
+                      Giữ lại
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={apiKeyBusy}
+                    onClick={() => {
+                      setConfirmRotateKey(false);
+                      setConfirmRevokeKey(true);
+                    }}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-red-400/50 bg-red-500/15 px-3 text-xs font-bold text-red-200 hover:bg-red-500/25 cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Thu hồi mã</span>
+                  </button>
+                ))}
+            </div>
+
+            {freshApiKey && (
+              <div className="rounded-xl border border-emerald-400/60 bg-emerald-950/35 p-3 space-y-2">
+                <p className="text-[11px] font-bold text-emerald-200">
+                  Mã API Tiên Xu mới (chỉ hiển thị một lần — hãy sao chép dán vào Script Roblox ngay):
+                </p>
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <code className="flex-1 break-all rounded-lg border border-emerald-500/40 bg-[#071222] px-3 py-2 font-mono text-xs text-amber-200 select-all">
+                    {freshApiKey}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyFreshApiKey()}
+                    className="inline-flex min-h-[36px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-emerald-400/60 bg-emerald-500/20 px-3 text-xs font-bold text-emerald-100 hover:bg-emerald-500/30 cursor-pointer"
+                  >
+                    {copiedApiKey ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-300" />
+                        <span>Đã sao chép</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>Sao chép</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {apiKeyNotice && (
+              <p className={`text-[11px] font-medium ${apiKeyNotice.ok ? 'text-emerald-300' : 'text-red-300'}`}>
+                {apiKeyNotice.text}
+              </p>
+            )}
+
+            <div className="rounded-lg border border-slate-800 bg-[#071222] p-2.5 space-y-2 text-[11px] text-slate-400">
+              <div className="font-mono break-all space-y-0.5">
+                <div>GET /api/v1/roblox/withdrawals/pending</div>
+                <div>POST /api/v1/roblox/withdrawals/confirm</div>
+                <div>POST /api/v1/roblox/withdrawals/refund</div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
+                <span className="text-slate-300">
+                  Header: <span className="font-mono text-cyan-300">X-API-Key: &lt;mã vừa tạo&gt;</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyRobloxScript()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/60 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                >
+                  {copiedScript ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-300" />
+                      <span>Đã copy Script Roblox</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>Copy Script Roblox</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>
