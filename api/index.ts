@@ -1490,7 +1490,16 @@ export function createApiApp(): express.Express {
     };
   }
 
-  app.use(express.json({ limit: '2mb' }));
+  app.use(
+    express.json({
+      limit: '2mb',
+      verify: (req: any, _res, buf) => {
+        if (buf && buf.length > 0) {
+          req.rawBody = buf;
+        }
+      },
+    })
+  );
 
   app.use(async (req, res, next) => {
     try {
@@ -1887,6 +1896,7 @@ export function createApiApp(): express.Express {
     );
     const bankWebhookConfigured = Boolean(
       (
+        process.env.APIPAY_WEBHOOK_SECRET ||
         process.env.BANK_WEBHOOK_SECRET ||
         process.env.VIETQR_SECRET ||
         process.env.VIETQR_API_KEY ||
@@ -1920,7 +1930,7 @@ export function createApiApp(): express.Express {
         robloxWithdrawalsPending: 'GET /api/v1/roblox/withdrawals/pending (requires X-API-Key)',
         robloxWithdrawalsConfirm: 'POST /api/v1/roblox/withdrawals/confirm (requires X-API-Key)',
         robloxWithdrawalsRefund: 'POST /api/v1/roblox/withdrawals/refund (requires X-API-Key)',
-        bankWebhook: 'POST /api/bank/webhook (requires Authorization / X-API-Key / secure-token)',
+        bankWebhook: 'POST /api/bank/webhook (supports ApiPay-Signature / X-Webhook-Secret / Authorization / X-API-Key / secure-token)',
         bankSync: 'POST /api/v1/bank/sync (polls BANK_HISTORY_API_URL)',
         state: 'GET /api/state',
         publicMembers: 'GET /api/members/public',
@@ -6726,6 +6736,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     }
 
     const updatedOrders = pruneExpiredPendingDonateOrders();
+    await flushPendingRemoteWrites();
     const rawLatest = updatedOrders.find((o) => o.id === orderId);
     if (!rawLatest) {
       return res.status(404).json({
@@ -7689,6 +7700,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
   function getBankAutoIntegrationStatus() {
     const webhookConfigured = Boolean(
       (
+        process.env.APIPAY_WEBHOOK_SECRET ||
         process.env.BANK_WEBHOOK_SECRET ||
         process.env.VIETQR_SECRET ||
         process.env.VIETQR_API_KEY ||
@@ -7837,6 +7849,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       syncRes = await syncCustomBankHistoryApi(true).catch(() => null);
     }
     const battleCards = pruneExpiredPendingBattleCards();
+    await flushPendingRemoteWrites();
     const myCards = battleCards.filter(
       (c) =>
         String(c.buyerIdentifier || '').trim().toLowerCase() ===
@@ -8079,9 +8092,10 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     });
   });
 
-  // Automatic Bank Transaction Webhook (supports SePay, Casso, VietQR, or custom bank webhook)
+  // Automatic Bank Transaction Webhook (supports ApiPay, SePay, Casso, VietQR, or custom bank webhook)
   function verifyBankWebhookSecret(req: express.Request, res: express.Response): boolean {
     const candidateSecrets = [
+      process.env.APIPAY_WEBHOOK_SECRET,
       process.env.BANK_WEBHOOK_SECRET,
       process.env.VIETQR_SECRET,
       process.env.VIETQR_API_KEY,
@@ -8093,11 +8107,48 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       res.status(503).json({
         ok: false,
         error:
-          'Chưa cấu hình BANK_WEBHOOK_SECRET (hoặc VIETQR_SECRET / VIETQR_API_KEY) trên Vercel / máy chủ.',
+          'Chưa cấu hình APIPAY_WEBHOOK_SECRET hoặc BANK_WEBHOOK_SECRET trên Vercel / máy chủ.',
       });
       return false;
     }
 
+    // 1. ApiPay HMAC-SHA256 signature verification (header: ApiPay-Signature)
+    const rawApiPaySig =
+      typeof req.headers['apipay-signature'] === 'string'
+        ? req.headers['apipay-signature'].trim()
+        : '';
+    if (rawApiPaySig) {
+      const providedSig = rawApiPaySig.replace(/^sha256=/i, '').trim().toLowerCase();
+      const rawBodyBuf: Buffer = Buffer.isBuffer((req as any).rawBody)
+        ? (req as any).rawBody
+        : Buffer.isBuffer(req.body)
+        ? req.body
+        : typeof req.body === 'string'
+        ? Buffer.from(req.body, 'utf8')
+        : Buffer.from(JSON.stringify(req.body || {}), 'utf8');
+      const sigMatched = candidateSecrets.some((secret) => {
+        const expectedHex = crypto
+          .createHmac('sha256', secret)
+          .update(rawBodyBuf)
+          .digest('hex')
+          .toLowerCase();
+        if (providedSig.length !== expectedHex.length) return false;
+        return crypto.timingSafeEqual(
+          Buffer.from(providedSig, 'utf8'),
+          Buffer.from(expectedHex, 'utf8')
+        );
+      });
+      if (sigMatched) {
+        return true;
+      }
+      res.status(401).json({
+        ok: false,
+        error: 'Chữ ký ApiPay-Signature không khớp với secret trên máy chủ.',
+      });
+      return false;
+    }
+
+    // 2. Direct header secret verification (X-Webhook-Secret, X-API-Key, secure-token, Authorization)
     const rawAuth = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
     const authToken = rawAuth.replace(/^(?:Bearer|Apikey|ApiKey)\s+/i, '').trim();
     const headerCandidates = [
@@ -8110,7 +8161,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     if (headerCandidates.length === 0) {
       res.status(401).json({
         ok: false,
-        error: 'Thiếu header xác thực webhook ngân hàng (Authorization / X-API-Key / secure-token).',
+        error: 'Thiếu header xác thực webhook ngân hàng (ApiPay-Signature / X-Webhook-Secret / Authorization / X-API-Key).',
       });
       return false;
     }
@@ -8379,13 +8430,6 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
   > {
     await ensureRemoteKvHydrated(true);
     const bankTxs = readJson<any[]>('bank-transactions.json', []);
-    const txIndexByKey = new Map<string, number>();
-    bankTxs.forEach((t, index) => {
-      const k = String(t?.txKey || '').trim();
-      if (k && !txIndexByKey.has(k)) {
-        txIndexByKey.set(k, index);
-      }
-    });
 
     const results: Array<{
       txKey: string;
@@ -8454,8 +8498,8 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
             .digest('hex')
             .slice(0, 32);
 
-      const existingIdx = txIndexByKey.get(txKey);
-      if (existingIdx !== undefined) {
+      const existingIdx = bankTxs.findIndex((t) => String(t?.txKey || '').trim() === txKey);
+      if (existingIdx !== -1) {
         const existingTx = bankTxs[existingIdx];
         if (FINALIZED_BANK_TX_STATUSES.has(String(existingTx?.status || ''))) {
           results.push({ txKey, status: 'duplicate', amount });
@@ -8482,11 +8526,10 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
         gateway: String(item.gateway || item.bankName || defaultGateway).slice(0, 40),
         receivedAt: new Date().toISOString(),
       };
-      if (existingIdx !== undefined) {
+      if (existingIdx !== -1) {
         bankTxs[existingIdx] = txRecord;
       } else {
         bankTxs.unshift(txRecord);
-        txIndexByKey.set(txKey, 0);
       }
 
       results.push({
@@ -8629,6 +8672,39 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     await ensureRemoteKvHydrated(true);
 
     const payload = req.body && typeof req.body === 'object' ? req.body : {};
+
+    // Safely acknowledge ApiPay sandbox / live test events without issuing real cards
+    if (payload.sandbox === true || payload.liveTest === true) {
+      return res.json({
+        ok: true,
+        success: true,
+        received: true,
+        sandbox: true,
+        processed: 0,
+        results: [],
+      });
+    }
+
+    // Ignore non-incoming / test events cleanly (e.g. transaction.out, webhook.test, ping)
+    const eventName = typeof payload.event === 'string' ? payload.event.trim().toLowerCase() : '';
+    if (
+      eventName &&
+      (eventName === 'transaction.out' ||
+        eventName.endsWith('.out') ||
+        eventName === 'webhook.test' ||
+        eventName === 'test' ||
+        eventName === 'ping')
+    ) {
+      return res.json({
+        ok: true,
+        success: true,
+        received: true,
+        ignoredEvent: payload.event.trim(),
+        processed: 0,
+        results: [],
+      });
+    }
+
     const extracted = extractBankItemsFromPayload(payload);
     const rawItems: any[] =
       extracted.length > 0
@@ -8642,6 +8718,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     return res.json({
       ok: true,
       success: true,
+      received: true,
       processed: results.length,
       results,
     });

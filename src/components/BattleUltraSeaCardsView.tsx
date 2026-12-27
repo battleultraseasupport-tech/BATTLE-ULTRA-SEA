@@ -481,7 +481,7 @@ export function BattleUltraSeaCardsView({
             ok: autoReady !== false,
             text:
               autoReady === false
-                ? `Đơn ${matched.orderCode} chưa tự khớp được vì máy chủ chưa kết nối Webhook / API ngân hàng tự động (SePay, Casso hoặc BANK_HISTORY_API_URL). Chủ sở hữu cần gắn webhook /api/bank/webhook để tự phát hành lập tức khi tiền vào.`
+                ? `Đơn ${matched.orderCode} chưa tự khớp được vì máy chủ chưa kết nối Webhook / API ngân hàng tự động (ApiPay, SePay, Casso hoặc BANK_HISTORY_API_URL). Chủ sở hữu cần gắn webhook /api/bank/webhook để tự phát hành lập tức khi tiền vào.`
                 : `Đơn ${matched.orderCode} chưa thấy giao dịch ngân hàng khớp. Nếu bạn vừa chuyển khoản đúng STK & nội dung ${matched.orderCode}, vui lòng đợi vài giây để hệ thống tự phát hành lập tức.`,
           });
         }
@@ -1952,7 +1952,8 @@ export function BattleUltraSeaCardsView({
                 {!bankAutoStatus.autoConfigured && (
                   <p className="text-[11px] text-amber-200/90 leading-relaxed">
                     Để thẻ tự động phát hành &amp; gửi Gmail lập tức ngay khi người mua chuyển khoản (không duyệt thủ công), hãy gắn{' '}
-                    <span className="font-mono text-white">{adminWebhookUrl || '/api/bank/webhook'}</span> trên SePay / Casso cùng biến{' '}
+                    <span className="font-mono text-white">{adminWebhookUrl || '/api/bank/webhook'}</span> trên ApiPay / SePay / Casso cùng biến{' '}
+                    <span className="font-mono text-white">APIPAY_WEBHOOK_SECRET</span> hoặc{' '}
                     <span className="font-mono text-white">BANK_WEBHOOK_SECRET</span> (hoặc cấu hình{' '}
                     <span className="font-mono text-white">BANK_HISTORY_API_URL</span>).
                   </p>
