@@ -284,8 +284,8 @@ export function DonateView({
   const transferContent = qrOrder ? qrOrder.orderCode : `Donate-${donateCode}`;
   const parsedAmount = qrOrder ? qrOrder.amount : Number(donateAmount) || 50000;
   const parsedCardAmount = cardAmount === '0' ? 0 : Number(cardAmount) || 50000;
-  const linhThachEarned = qrOrder ? qrOrder.linhThachAmount : Math.floor(parsedAmount / 1000);
-  const cardLinhThachEarned = Math.floor(parsedCardAmount / 1000);
+  const linhThachEarned = qrOrder ? qrOrder.linhThachAmount : Math.floor(parsedAmount / 500);
+  const cardLinhThachEarned = Math.floor((parsedCardAmount * 15) / 10000);
 
   // VietQR dynamic QR code URL embedding real money amount & addInfo
   const dynamicVietQrUrl =
@@ -623,7 +623,11 @@ export function DonateView({
             </div>
             <div>
               <p className="text-xs text-amber-200/80 font-semibold uppercase tracking-wider">Tỷ giá quy đổi</p>
-              <p className="text-base sm:text-lg font-black text-amber-300">1 Linh Thạch = 1.000 VNĐ</p>
+              <p className="text-base sm:text-lg font-black text-amber-300">
+                {activeTab === 'card'
+                  ? 'Thẻ: 10.000 VNĐ = 15 Linh Thạch'
+                  : 'QR: 10.000 VNĐ = 20 Linh Thạch'}
+              </p>
             </div>
           </div>
           <div className="text-xs text-slate-300 bg-[#071222]/80 px-3 py-1.5 rounded-lg border border-slate-700">
@@ -1156,7 +1160,7 @@ export function DonateView({
                     <span>
                       {qrOrder?.status === 'pending_payment'
                         ? `Tạo Mã Đơn QR Mới (${(Number(donateAmount) || 50000).toLocaleString('vi-VN')}đ)`
-                        : `Tạo Mã QR Nạp ${(Number(donateAmount) || 50000).toLocaleString('vi-VN')}đ (+${Math.floor((Number(donateAmount) || 50000) / 1000)} Linh Thạch)`}
+                        : `Tạo Mã QR Nạp ${(Number(donateAmount) || 50000).toLocaleString('vi-VN')}đ (+${Math.floor((Number(donateAmount) || 50000) / 500)} Linh Thạch)`}
                     </span>
                   </>
                 )}

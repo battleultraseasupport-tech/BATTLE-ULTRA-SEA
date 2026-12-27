@@ -852,7 +852,7 @@ export function BattleUltraSeaCardsView({
     return c.status === adminFilter;
   });
 
-  const redeemRewardLinhThach = Math.floor(redeemAmount / 1000);
+  const redeemRewardLinhThach = Math.floor((redeemAmount * 15) / 10000);
   const hasBalanceInfo = Boolean(currentUser && userProfile);
   const currentBalanceDisplay = userProfile?.linhThachInf
     ? 'Vô Hạn (∞)'
@@ -928,7 +928,7 @@ export function BattleUltraSeaCardsView({
                   Quy đổi nạp game
                 </div>
                 <div className="font-mono text-sm font-black text-amber-300">
-                  1.000đ = 1 Linh Thạch
+                  10.000đ = 15 Linh Thạch
                 </div>
               </div>
               {onOpenDonate && (
@@ -1087,7 +1087,7 @@ export function BattleUltraSeaCardsView({
                           {val.toLocaleString('vi-VN')} đ
                         </div>
                         <div className="mt-0.5 text-[11px] text-amber-300 font-semibold">
-                          {Math.floor(val / 1000)} Linh Thạch
+                          {Math.floor((val * 15) / 10000)} Linh Thạch
                         </div>
                       </button>
                     );
@@ -1864,7 +1864,7 @@ export function BattleUltraSeaCardsView({
                   >
                     {BATTLE_CARD_DENOMINATIONS.map((val) => (
                       <option key={val} value={val}>
-                        {formatVnd(val)} ({val / 1000} Linh Thạch)
+                        {formatVnd(val)} ({Math.floor((val * 15) / 10000)} Linh Thạch)
                       </option>
                     ))}
                   </select>

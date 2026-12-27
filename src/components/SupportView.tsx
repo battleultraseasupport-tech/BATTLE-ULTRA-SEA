@@ -1996,7 +1996,7 @@ export function SupportView({
                     )}
                     {BATTLE_CARD_DENOMINATIONS.map((val) => (
                       <option key={val} value={val}>
-                        {val.toLocaleString('vi-VN')} VNĐ ({Math.floor(val / 1000)} Linh Thạch)
+                        {val.toLocaleString('vi-VN')} VNĐ ({Math.floor((val * 15) / 10000)} Linh Thạch)
                       </option>
                     ))}
                   </select>

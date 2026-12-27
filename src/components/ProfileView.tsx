@@ -2391,7 +2391,7 @@ export function ProfileView({
                   const isBusy = cardActionBusyId === card.id;
                   const pinVisible = Boolean(revealedCardPins[card.id]);
                   const selectedAmount = Number(cardActualAmounts[card.id] || card.declaredAmount) || card.declaredAmount;
-                  const expectedLinhThach = Math.floor(selectedAmount / 1000);
+                  const expectedLinhThach = Math.floor((selectedAmount * 15) / 10000);
                   const assessment = card.validationCheck?.usableAssessment;
 
                   return (
@@ -2595,7 +2595,7 @@ export function ProfileView({
                               >
                                 {[10000, 20000, 50000, 100000, 200000, 500000].map((amt) => (
                                   <option key={amt} value={String(amt)}>
-                                    {amt.toLocaleString('vi-VN')} VNĐ (+{Math.floor(amt / 1000)} Linh Thạch)
+                                    {amt.toLocaleString('vi-VN')} VNĐ (+{Math.floor((amt * 15) / 10000)} Linh Thạch)
                                   </option>
                                 ))}
                               </select>

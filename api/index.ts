@@ -6599,7 +6599,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     }
 
     const amount = Math.floor(rawAmount);
-    const linhThachAmount = Math.floor(amount / 1000);
+    const linhThachAmount = Math.floor(amount / 500);
     if (linhThachAmount <= 0) {
       return res.status(400).json({
         error: 'Số tiền tối thiểu để quy đổi Linh Thạch là 1.000 VNĐ.',
@@ -7391,7 +7391,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       };
     }
 
-    const linhThachAdded = matchedBattle?.isTestCard ? 0 : Math.floor(finalAmount / 1000);
+    const linhThachAdded = matchedBattle?.isTestCard ? 0 : Math.floor((finalAmount * 15) / 10000);
     const cardTypeName = String(target.cardType || BATTLE_CARD_TYPE_LABEL).toUpperCase();
     const formattedMoney = finalAmount.toLocaleString('vi-VN') + ' VNĐ';
     const noteText = `Đã Nạp ${cardTypeName} ${formattedMoney} Đã Cộng Vào Tài Khoản +${linhThachAdded} Linh Thạch`;
@@ -7560,7 +7560,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
           const displayName =
             String(profiles[pKey]?.displayName || bc.buyerDisplayName || '').trim() || userId;
           const amount = Number(bc.amount || 0);
-          const lt = bc.isTestCard ? 0 : Number(bc.linhThachValue ?? Math.floor(amount / 1000));
+          const lt = bc.isTestCard ? 0 : Number(bc.linhThachValue ?? Math.floor((amount * 15) / 10000));
           const whenIso = bc.redeemedAt || bc.issuedAt || bc.createdAt || new Date().toISOString();
           cards.unshift({
             id: crypto.randomUUID(),
@@ -7711,7 +7711,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       });
     }
 
-    const linhThachValue = Math.floor(cleanAmount / 1000);
+    const linhThachValue = Math.floor((cleanAmount * 15) / 10000);
     const profiles = readJson<Record<string, any>>('user-profiles.json', {});
     const pKey = resolveRecordKey(profiles, `${auth.user.authType}:${auth.user.identifier}`);
     const buyerDisplayName =
@@ -7897,7 +7897,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       orderCode,
       cardType: BATTLE_CARD_TYPE_LABEL,
       amount: cleanAmount,
-      linhThachValue: Math.floor(cleanAmount / 1000),
+      linhThachValue: Math.floor((cleanAmount * 15) / 10000),
       serial,
       code,
       buyerIdentifier: cleanEmail,
@@ -9686,7 +9686,7 @@ ${JSON.stringify(inspection, null, 2)}
     }
 
     const actualAmount = Number(matched.amount || 0);
-    const linhThachValue = matched.isTestCard ? 0 : Math.floor(actualAmount / 1000);
+    const linhThachValue = matched.isTestCard ? 0 : Math.floor((actualAmount * 15) / 10000);
 
     return res.json({
       ok: true,
@@ -9847,7 +9847,7 @@ ${JSON.stringify(inspection, null, 2)}
     const pKey = resolveRecordKey(profiles, `${auth.user.authType}:${auth.user.identifier}`);
     const userDisplayName =
       String(profiles[pKey]?.displayName || '').trim() || auth.user.identifier;
-    const linhThachAmount = matchedCard.isTestCard ? 0 : Math.floor(actualAmount / 1000);
+    const linhThachAmount = matchedCard.isTestCard ? 0 : Math.floor((actualAmount * 15) / 10000);
     const cardId = crypto.randomUUID();
     const formattedMoney = matchedCard.isTestCard
       ? '0 VNĐ (Thẻ Test Owner)'
