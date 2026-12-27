@@ -2047,7 +2047,8 @@ export function createApiApp(): express.Express {
     });
   });
 
-  app.post('/api/v1/cards/verify', (req, res) => {
+  app.post('/api/v1/cards/verify', async (req, res) => {
+    await ensureRemoteKvHydrated(true);
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const serial = typeof body.serial === 'string' ? body.serial.slice(0, 64) : '';
     const code = typeof body.code === 'string' ? body.code.slice(0, 64) : '';
@@ -2199,8 +2200,9 @@ export function createApiApp(): express.Express {
     });
   });
 
-  app.post('/api/v1/roblox/redeem-card', (req, res) => {
+  app.post('/api/v1/roblox/redeem-card', async (req, res) => {
     if (!requireRobloxServerApiKey(req, res)) return;
+    await ensureRemoteKvHydrated(true);
 
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const username = String(body.username || body.identifier || '').trim().slice(0, 120);
@@ -6582,6 +6584,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     if (!auth) {
       return res.status(401).json({ error: 'Vui lòng đăng nhập tài khoản để tạo đơn nạp QR tự động.' });
     }
+    await ensureRemoteKvHydrated(true);
     const state = readJson<any>('portal-state.json', {});
     if (state.qrMaintenance?.enabled) {
       return res.status(503).json({
@@ -6656,6 +6659,8 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     if (!auth) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
+    await ensureRemoteKvHydrated(true);
+    await reconcileUnmatchedBankTransactions();
     const initialOrders = pruneExpiredPendingDonateOrders();
     if (
       (process.env.BANK_HISTORY_API_URL || '').trim() &&
@@ -6664,6 +6669,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       await syncCustomBankHistoryApi(false).catch(() => null);
     }
     const orders = pruneExpiredPendingDonateOrders();
+    await flushPendingRemoteWrites();
     const filteredOrders = orders
       .filter(
         (o) =>
@@ -6693,6 +6699,8 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     if (!auth) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
+    await ensureRemoteKvHydrated(true);
+    await reconcileUnmatchedBankTransactions();
     const orderId = String(req.params.id || '').trim();
     const initialOrders = pruneExpiredPendingDonateOrders();
     const existing = initialOrders.find((o) => o.id === orderId);
@@ -7678,6 +7686,23 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
 
   processPendingCardsIfAutoEnabled();
 
+  function getBankAutoIntegrationStatus() {
+    const webhookConfigured = Boolean(
+      (
+        process.env.BANK_WEBHOOK_SECRET ||
+        process.env.VIETQR_SECRET ||
+        process.env.VIETQR_API_KEY ||
+        ''
+      ).trim()
+    );
+    const historyApiConfigured = Boolean((process.env.BANK_HISTORY_API_URL || '').trim());
+    return {
+      webhookConfigured,
+      historyApiConfigured,
+      autoConfigured: webhookConfigured || historyApiConfigured,
+    };
+  }
+
   // Battle Ultra Sea Exclusive Card Store & Management APIs
   app.post('/api/battle-cards/purchase', async (req, res) => {
     const auth = getAuthUser(req);
@@ -7686,6 +7711,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
         error: 'Bạn cần đăng nhập để mua thẻ Battle Ultra Sea.',
       });
     }
+    await ensureRemoteKvHydrated(true);
 
     const { amount, recipientEmail, paymentMethod } = req.body || {};
     const cleanAmount = Math.floor(Number(amount) || 0);
@@ -7718,8 +7744,12 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       String(profiles[pKey]?.displayName || '').trim() || auth.user.identifier;
 
     const battleCards = pruneExpiredPendingBattleCards();
+    const existingOrderCodes = new Set(battleCards.map((c) => String(c.orderCode || '').toUpperCase()));
     const nowIso = new Date().toISOString();
-    const orderCode = `BUS-${crypto.randomInt(100000, 999999)}`;
+    let orderCode = `BUS-${crypto.randomInt(100000, 999999)}`;
+    for (let i = 0; i < 40 && existingOrderCodes.has(orderCode); i++) {
+      orderCode = `BUS-${crypto.randomInt(100000, 999999)}`;
+    }
 
     const pendingOrder: BattleUltraSeaCardRecord = {
       id: crypto.randomUUID(),
@@ -7749,13 +7779,15 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
 
     const bankInfo = getBankQrConfig();
     const qrUrl = await buildVietQrDataUrl(cleanAmount, orderCode);
+    const bankAutoStatus = getBankAutoIntegrationStatus();
     return res.json({
       ok: true,
       pending: true,
       order: pendingOrder,
       qrUrl,
       bankInfo,
-      message: `Đã tạo đơn mua thẻ Battle Ultra Sea ${cleanAmount.toLocaleString('vi-VN')} VNĐ (Mã đơn: ${orderCode}). Sau khi chuyển khoản tiền thật và xác nhận thanh toán, hệ thống sẽ gửi ảnh thẻ (gồm Số Seri, Mã Thẻ & mã QR) về Gmail ${cleanEmail}.`,
+      bankAutoStatus,
+      message: `Đã tạo đơn mua thẻ Battle Ultra Sea ${cleanAmount.toLocaleString('vi-VN')} VNĐ (Mã đơn: ${orderCode}). Ngay khi chuyển khoản thành công, hệ thống tự động phát hành thẻ lập tức và gửi ảnh thẻ (Số Seri, Mã Thẻ & QR) về Gmail ${cleanEmail} không cần duyệt thủ công.`,
     });
   });
 
@@ -7764,6 +7796,8 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     if (!auth) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
+    await ensureRemoteKvHydrated(true);
+    await reconcileUnmatchedBankTransactions();
     const initialCards = pruneExpiredPendingBattleCards();
     if (
       (process.env.BANK_HISTORY_API_URL || '').trim() &&
@@ -7772,6 +7806,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       await syncCustomBankHistoryApi(false).catch(() => null);
     }
     const battleCards = pruneExpiredPendingBattleCards();
+    await flushPendingRemoteWrites();
     const myCards = battleCards.filter(
       (c) =>
         String(c.buyerIdentifier || '').trim().toLowerCase() ===
@@ -7779,7 +7814,11 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
         c.buyerAuthType === auth.user.authType
     );
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-    return res.json({ ok: true, cards: myCards });
+    return res.json({
+      ok: true,
+      cards: myCards,
+      bankAutoStatus: getBankAutoIntegrationStatus(),
+    });
   });
 
   app.post('/api/battle-cards/check-bank', async (req, res) => {
@@ -7787,12 +7826,15 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     if (!auth) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
+    await ensureRemoteKvHydrated(true);
+    const reconciled = await reconcileUnmatchedBankTransactions();
     const initialCards = pruneExpiredPendingBattleCards();
+    let syncRes: { synced: boolean; processed: number; results: any[]; error?: string } | null = null;
     if (
       (process.env.BANK_HISTORY_API_URL || '').trim() &&
       initialCards.some((c) => c.status === 'pending_payment')
     ) {
-      await syncCustomBankHistoryApi(true).catch(() => null);
+      syncRes = await syncCustomBankHistoryApi(true).catch(() => null);
     }
     const battleCards = pruneExpiredPendingBattleCards();
     const myCards = battleCards.filter(
@@ -7802,14 +7844,21 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
         c.buyerAuthType === auth.user.authType
     );
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-    return res.json({ ok: true, cards: myCards });
+    return res.json({
+      ok: true,
+      cards: myCards,
+      reconciledCount: reconciled.matchedCards,
+      bankSynced: Boolean(syncRes?.synced),
+      bankAutoStatus: getBankAutoIntegrationStatus(),
+    });
   });
 
-  const handleDeleteMyPendingBattleCard: express.RequestHandler = (req, res) => {
+  const handleDeleteMyPendingBattleCard: express.RequestHandler = async (req, res) => {
     const auth = getAuthUser(req);
     if (!auth) {
       return res.status(401).json({ error: 'Vui lòng đăng nhập để xóa đơn thẻ chờ thanh toán.' });
     }
+    await ensureRemoteKvHydrated(true);
     const cardId = String(req.params.id || '').trim();
     if (!cardId) {
       return res.status(400).json({ error: 'Thiếu mã đơn thẻ cần xóa.' });
@@ -7850,6 +7899,8 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     if (!isOwnerIdentifier(auth.user.identifier)) {
       return res.status(403).json({ error: 'Quyền Quản Lý Thẻ trong mục Mua Thẻ đã khóa đối với Admin. Chỉ Chủ sở hữu (Owner) mới có quyền truy cập.' });
     }
+    await ensureRemoteKvHydrated(true);
+    await reconcileUnmatchedBankTransactions();
     const initialCards = pruneExpiredPendingBattleCards();
     if (
       (process.env.BANK_HISTORY_API_URL || '').trim() &&
@@ -7858,11 +7909,15 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       await syncCustomBankHistoryApi(false).catch(() => null);
     }
     const battleCards = pruneExpiredPendingBattleCards();
+    await flushPendingRemoteWrites();
+    const baseUrl = resolveBaseUrlFromRequest(req);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     return res.json({
       ok: true,
       cards: battleCards,
       smtpConfigured: Boolean(createSmtpTransporter()),
+      bankAutoStatus: getBankAutoIntegrationStatus(),
+      webhookUrl: `${baseUrl}/api/bank/webhook`,
     });
   });
 
@@ -7874,6 +7929,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     if (!isOwnerIdentifier(auth.user.identifier)) {
       return res.status(403).json({ error: 'Quyền phát hành thẻ trong mục Mua Thẻ đã khóa đối với Admin. Chỉ Chủ sở hữu (Owner) mới có quyền phát hành thẻ.' });
     }
+    await ensureRemoteKvHydrated(true);
     const { amount, recipientEmail, note } = req.body || {};
     const cleanAmount = Math.floor(Number(amount) || 0);
     if (!(BATTLE_CARD_DENOMINATIONS as readonly number[]).includes(cleanAmount)) {
@@ -7943,15 +7999,27 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
   });
 
   async function confirmPendingBattleCardOrder(
-    cardIndex: number,
+    cardId: string,
     issuedBy: string,
     bankTransactionId?: string
   ): Promise<{ card: BattleUltraSeaCardRecord; emailSent: boolean; emailNote?: string }> {
     const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+    const cardIndex = battleCards.findIndex((c) => c.id === cardId);
+    if (cardIndex === -1) {
+      throw new Error('Không tìm thấy đơn thẻ để phát hành.');
+    }
     const target = battleCards[cardIndex];
+    if (target.status !== 'pending_payment') {
+      return {
+        card: target,
+        emailSent: Boolean(target.emailSent),
+        emailNote: target.emailNote,
+      };
+    }
+
     const { serial, code } = generateUniqueBattleCardPair(battleCards);
     const nowIso = new Date().toISOString();
-    const updatedCard: BattleUltraSeaCardRecord = {
+    const issuedCard: BattleUltraSeaCardRecord = {
       ...target,
       serial,
       code,
@@ -7960,15 +8028,23 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       issuedBy,
       ...(bankTransactionId ? { bankTransactionId } : {}),
     };
-
-    const mailRes = await sendBattleCardEmail(updatedCard.recipientEmail, updatedCard);
-    updatedCard.emailSent = mailRes.sent;
-    updatedCard.emailSentAt = mailRes.sent ? new Date().toISOString() : null;
-    updatedCard.emailNote = mailRes.note;
-
-    battleCards[cardIndex] = updatedCard;
+    battleCards[cardIndex] = issuedCard;
     writeJson('battle-cards.json', battleCards);
-    return { card: updatedCard, emailSent: mailRes.sent, emailNote: mailRes.note };
+
+    const mailRes = await sendBattleCardEmail(issuedCard.recipientEmail, issuedCard);
+    const latestCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
+    const latestIdx = latestCards.findIndex((c) => c.id === cardId);
+    const finalCard: BattleUltraSeaCardRecord = {
+      ...(latestIdx !== -1 ? latestCards[latestIdx] : issuedCard),
+      emailSent: mailRes.sent,
+      emailSentAt: mailRes.sent ? new Date().toISOString() : null,
+      emailNote: mailRes.note,
+    };
+    if (latestIdx !== -1) {
+      latestCards[latestIdx] = finalCard;
+      writeJson('battle-cards.json', latestCards);
+    }
+    return { card: finalCard, emailSent: mailRes.sent, emailNote: mailRes.note };
   }
 
   app.post('/api/admin/battle-cards/:id/confirm-payment', async (req, res) => {
@@ -7979,6 +8055,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     if (!isOwnerIdentifier(auth.user.identifier)) {
       return res.status(403).json({ error: 'Quyền xác nhận giao dịch thẻ đã khóa đối với Admin. Chỉ Chủ sở hữu (Owner) mới có quyền xác nhận.' });
     }
+    await ensureRemoteKvHydrated(true);
     const cardId = String(req.params.id || '').trim();
     const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
     const idx = battleCards.findIndex((c) => c.id === cardId);
@@ -7990,7 +8067,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       return res.status(400).json({ error: 'Đơn mua thẻ này không ở trạng thái chờ thanh toán.' });
     }
 
-    const confirmed = await confirmPendingBattleCardOrder(idx, auth.user.identifier);
+    const confirmed = await confirmPendingBattleCardOrder(target.id, auth.user.identifier);
     return res.json({
       ok: true,
       card: confirmed.card,
@@ -8130,6 +8207,164 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     return { order: updatedOrder };
   }
 
+  const FINALIZED_BANK_TX_STATUSES = new Set([
+    'confirmed_and_issued',
+    'credited_donate',
+    'already_confirmed',
+    'already_credited',
+  ]);
+
+  function findMatchedBankCodes(content: string): {
+    busCodes: string[];
+    donateDigits: string[];
+  } {
+    const upper = String(content || '').toUpperCase();
+    const busCodes = Array.from(upper.matchAll(/BUS[-\s_]?(\d{6})(?=\D|$)/gi)).map(
+      (m) => `BUS-${m[1]}`
+    );
+    const donateDigits = Array.from(
+      upper.matchAll(/(?:NAP|DONATE)[-\s_]?(\d{6})(?=\D|$)/gi)
+    ).map((m) => m[1]);
+    return { busCodes, donateDigits };
+  }
+
+  async function tryFulfillBankTransaction(opts: {
+    txKey: string;
+    amount: number;
+    content: string;
+    receivedAtMs?: number;
+  }): Promise<{
+    itemStatus: string;
+    matchedOrderCode: string;
+    emailSent?: boolean;
+  }> {
+    const { txKey, amount, content, receivedAtMs } = opts;
+    const { busCodes, donateDigits } = findMatchedBankCodes(content);
+
+    if (busCodes.length > 0) {
+      const battleCards = pruneExpiredPendingBattleCards();
+      for (const orderCode of busCodes) {
+        const idx = battleCards.findIndex(
+          (c) => String(c.orderCode || '').trim().toUpperCase() === orderCode
+        );
+        if (idx === -1) continue;
+        const card = battleCards[idx];
+        const createdMs = Date.parse(String(card.createdAt || ''));
+        if (
+          receivedAtMs &&
+          Number.isFinite(createdMs) &&
+          receivedAtMs < createdMs - 60_000
+        ) {
+          return { itemStatus: 'expired_or_older_tx', matchedOrderCode: orderCode };
+        }
+        if (card.bankTransactionId === txKey || card.status === 'issued' || card.status === 'redeemed') {
+          return { itemStatus: 'already_confirmed', matchedOrderCode: orderCode };
+        }
+        if (card.status !== 'pending_payment') {
+          return { itemStatus: `ignored_${card.status}`, matchedOrderCode: orderCode };
+        }
+        if (amount < card.amount) {
+          return { itemStatus: 'underpaid', matchedOrderCode: orderCode };
+        }
+        const confirmed = await confirmPendingBattleCardOrder(
+          card.id,
+          'Ngân Hàng Tự Động',
+          txKey
+        );
+        return {
+          itemStatus: 'confirmed_and_issued',
+          matchedOrderCode: orderCode,
+          emailSent: confirmed.emailSent,
+        };
+      }
+      return { itemStatus: 'unmatched', matchedOrderCode: busCodes[0] };
+    }
+
+    if (donateDigits.length > 0) {
+      const donateOrders = pruneExpiredPendingDonateOrders();
+      for (const digits of donateDigits) {
+        const idx = donateOrders.findIndex((o) => {
+          const codeUpper = String(o.orderCode || '').trim().toUpperCase();
+          return (
+            String(o.digits || '').trim() === digits ||
+            codeUpper === `DONATE-${digits}` ||
+            codeUpper === `DONATE${digits}` ||
+            codeUpper === `NAP${digits}`
+          );
+        });
+        if (idx === -1) continue;
+        const order = donateOrders[idx];
+        const createdMs = Date.parse(String(order.createdAt || ''));
+        if (
+          receivedAtMs &&
+          Number.isFinite(createdMs) &&
+          receivedAtMs < createdMs - 60_000
+        ) {
+          return { itemStatus: 'expired_or_older_tx', matchedOrderCode: `Donate-${digits}` };
+        }
+        if (order.bankTransactionId === txKey || order.status === 'credited') {
+          return { itemStatus: 'already_credited', matchedOrderCode: `Donate-${digits}` };
+        }
+        if (order.status !== 'pending_payment') {
+          return { itemStatus: `ignored_${order.status}`, matchedOrderCode: `Donate-${digits}` };
+        }
+        if (amount < order.amount) {
+          return { itemStatus: 'underpaid', matchedOrderCode: `Donate-${digits}` };
+        }
+        creditPendingDonateQrOrder(idx, txKey);
+        return { itemStatus: 'credited_donate', matchedOrderCode: `Donate-${digits}` };
+      }
+      return { itemStatus: 'unmatched', matchedOrderCode: `Donate-${donateDigits[0]}` };
+    }
+
+    return { itemStatus: 'unmatched', matchedOrderCode: '' };
+  }
+
+  async function reconcileUnmatchedBankTransactions(): Promise<{
+    matchedCards: number;
+    matchedDonate: number;
+  }> {
+    const bankTxs = readJson<any[]>('bank-transactions.json', []);
+    if (!Array.isArray(bankTxs) || bankTxs.length === 0) {
+      return { matchedCards: 0, matchedDonate: 0 };
+    }
+    const nowMs = Date.now();
+    let changed = false;
+    let matchedCards = 0;
+    let matchedDonate = 0;
+
+    for (let i = 0; i < bankTxs.length; i++) {
+      const tx = bankTxs[i];
+      if (!tx || tx.status !== 'unmatched') continue;
+      const receivedMs = Date.parse(String(tx.receivedAt || ''));
+      if (Number.isFinite(receivedMs) && nowMs - receivedMs > PENDING_PAYMENT_TTL_MS) {
+        continue;
+      }
+      const res = await tryFulfillBankTransaction({
+        txKey: String(tx.txKey || '').trim(),
+        amount: Number(tx.amount || 0),
+        content: String(tx.content || ''),
+        receivedAtMs: Number.isFinite(receivedMs) ? receivedMs : undefined,
+      });
+      if (res.itemStatus !== 'unmatched') {
+        bankTxs[i] = {
+          ...tx,
+          orderCode: res.matchedOrderCode || tx.orderCode || null,
+          status: res.itemStatus,
+          reconciledAt: new Date().toISOString(),
+        };
+        changed = true;
+        if (res.itemStatus === 'confirmed_and_issued') matchedCards += 1;
+        if (res.itemStatus === 'credited_donate') matchedDonate += 1;
+      }
+    }
+
+    if (changed) {
+      writeJson('bank-transactions.json', bankTxs);
+    }
+    return { matchedCards, matchedDonate };
+  }
+
   async function processIncomingBankTransactions(
     rawItems: any[],
     defaultGateway: string
@@ -8142,10 +8377,15 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       emailSent?: boolean;
     }>
   > {
+    await ensureRemoteKvHydrated(true);
     const bankTxs = readJson<any[]>('bank-transactions.json', []);
-    const seenIds = new Set<string>(
-      bankTxs.map((t) => String(t?.txKey || '').trim()).filter(Boolean)
-    );
+    const txIndexByKey = new Map<string, number>();
+    bankTxs.forEach((t, index) => {
+      const k = String(t?.txKey || '').trim();
+      if (k && !txIndexByKey.has(k)) {
+        txIndexByKey.set(k, index);
+      }
+    });
 
     const results: Array<{
       txKey: string;
@@ -8158,7 +8398,12 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     for (const item of rawItems) {
       if (!item || typeof item !== 'object') continue;
       const transferType = String(item.transferType || item.type || 'in').trim().toLowerCase();
-      if (transferType === 'out' || transferType === 'debit') {
+      if (
+        transferType === 'out' ||
+        transferType === 'debit' ||
+        transferType === '-' ||
+        transferType === 'd'
+      ) {
         continue;
       }
 
@@ -8174,16 +8419,18 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
         continue;
       }
 
-      const content = String(
-        item.content ??
-          item.description ??
-          item.addInfo ??
-          item.memo ??
-          item.remark ??
-          item.note ??
-          ''
-      )
-        .trim()
+      const content = [
+        item.code,
+        item.content,
+        item.description,
+        item.addInfo,
+        item.memo,
+        item.remark,
+        item.note,
+      ]
+        .map((v) => String(v ?? '').trim())
+        .filter(Boolean)
+        .join(' ')
         .slice(0, 500);
 
       const rawTxId = String(
@@ -8207,89 +8454,47 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
             .digest('hex')
             .slice(0, 32);
 
-      if (seenIds.has(txKey)) {
-        results.push({ txKey, status: 'duplicate', amount });
-        continue;
-      }
-
-      const upperContent = content.toUpperCase();
-      const busMatch = upperContent.match(/(?:^|[^A-Z0-9])BUS[-\s]?(\d{6})(?:[^0-9]|$)/i);
-      const napMatch = upperContent.match(/(?:^|[^A-Z0-9])(?:NAP|DONATE)[-\s]?(\d{6})(?:[^0-9]|$)/i);
-      const matchedOrderCode = busMatch
-        ? `BUS-${busMatch[1]}`
-        : napMatch
-        ? `Donate-${napMatch[1]}`
-        : '';
-
-      let itemStatus = 'unmatched';
-      let emailSent: boolean | undefined;
-
-      if (busMatch) {
-        const battleCards = pruneExpiredPendingBattleCards();
-        const idx = battleCards.findIndex(
-          (c) => String(c.orderCode || '').trim().toUpperCase() === `BUS-${busMatch[1]}`
-        );
-        if (idx !== -1) {
-          const card = battleCards[idx];
-          if (card.bankTransactionId === txKey || card.status === 'issued' || card.status === 'redeemed') {
-            itemStatus = 'already_confirmed';
-          } else if (card.status !== 'pending_payment') {
-            itemStatus = `ignored_${card.status}`;
-          } else if (amount < card.amount) {
-            itemStatus = 'underpaid';
-          } else {
-            const confirmed = await confirmPendingBattleCardOrder(
-              idx,
-              'Ngân Hàng Tự Động',
-              txKey
-            );
-            itemStatus = 'confirmed_and_issued';
-            emailSent = confirmed.emailSent;
-          }
+      const existingIdx = txIndexByKey.get(txKey);
+      if (existingIdx !== undefined) {
+        const existingTx = bankTxs[existingIdx];
+        if (FINALIZED_BANK_TX_STATUSES.has(String(existingTx?.status || ''))) {
+          results.push({ txKey, status: 'duplicate', amount });
+          continue;
         }
-      } else if (napMatch) {
-        const donateOrders = pruneExpiredPendingDonateOrders();
-        const digits = napMatch[1];
-        const idx = donateOrders.findIndex((o) => {
-          const codeUpper = String(o.orderCode || '').trim().toUpperCase();
-          return (
-            String(o.digits || '').trim() === digits ||
-            codeUpper === `DONATE-${digits}` ||
-            codeUpper === `DONATE${digits}` ||
-            codeUpper === `NAP${digits}`
-          );
-        });
-        if (idx !== -1) {
-          const order = donateOrders[idx];
-          if (order.bankTransactionId === txKey || order.status === 'credited') {
-            itemStatus = 'already_credited';
-          } else if (order.status !== 'pending_payment') {
-            itemStatus = `ignored_${order.status}`;
-          } else if (amount < order.amount) {
-            itemStatus = 'underpaid';
-          } else {
-            creditPendingDonateQrOrder(idx, txKey);
-            itemStatus = 'credited_donate';
-          }
+        if (existingTx?.status && existingTx.status !== 'unmatched') {
+          results.push({ txKey, status: 'duplicate', amount });
+          continue;
         }
       }
 
-      seenIds.add(txKey);
-      bankTxs.unshift({
+      const fulfilled = await tryFulfillBankTransaction({
         txKey,
         amount,
         content,
-        orderCode: matchedOrderCode || null,
-        status: itemStatus,
+      });
+
+      const txRecord = {
+        txKey,
+        amount,
+        content,
+        orderCode: fulfilled.matchedOrderCode || null,
+        status: fulfilled.itemStatus,
         gateway: String(item.gateway || item.bankName || defaultGateway).slice(0, 40),
         receivedAt: new Date().toISOString(),
-      });
+      };
+      if (existingIdx !== undefined) {
+        bankTxs[existingIdx] = txRecord;
+      } else {
+        bankTxs.unshift(txRecord);
+        txIndexByKey.set(txKey, 0);
+      }
+
       results.push({
         txKey,
-        status: itemStatus,
-        ...(matchedOrderCode ? { orderCode: matchedOrderCode } : {}),
+        status: fulfilled.itemStatus,
+        ...(fulfilled.matchedOrderCode ? { orderCode: fulfilled.matchedOrderCode } : {}),
         amount,
-        ...(typeof emailSent === 'boolean' ? { emailSent } : {}),
+        ...(typeof fulfilled.emailSent === 'boolean' ? { emailSent: fulfilled.emailSent } : {}),
       });
     }
 
@@ -8371,7 +8576,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       return { synced: false, processed: 0, results: [], error: 'BANK_HISTORY_API_URL không hợp lệ.' };
     }
     const now = Date.now();
-    if (!force && now - lastBankHistorySyncMs < 15_000) {
+    if (!force && now - lastBankHistorySyncMs < 4_500) {
       return { synced: false, processed: 0, results: [] };
     }
     if (bankHistorySyncInFlight) {
@@ -8421,6 +8626,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
 
   const handleBankWebhook: express.RequestHandler = async (req, res) => {
     if (!verifyBankWebhookSecret(req, res)) return;
+    await ensureRemoteKvHydrated(true);
 
     const payload = req.body && typeof req.body === 'object' ? req.body : {};
     const extracted = extractBankItemsFromPayload(payload);
@@ -8432,6 +8638,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
         : [payload];
 
     const results = await processIncomingBankTransactions(rawItems, 'bank_webhook');
+    await flushPendingRemoteWrites();
     return res.json({
       ok: true,
       success: true,
@@ -8456,7 +8663,9 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     if (!isOwner && !verifyBankWebhookSecret(req, res)) {
       return;
     }
+    await ensureRemoteKvHydrated(true);
     const syncRes = await syncCustomBankHistoryApi(true);
+    await flushPendingRemoteWrites();
     if (!syncRes.synced && syncRes.error) {
       return res.status(400).json({ ok: false, error: syncRes.error });
     }
@@ -8471,6 +8680,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     if (!isOwnerIdentifier(auth.user.identifier)) {
       return res.status(403).json({ error: 'Quyền gửi lại Gmail thẻ đã khóa đối với Admin. Chỉ Chủ sở hữu (Owner) mới có quyền thực hiện.' });
     }
+    await ensureRemoteKvHydrated(true);
     const cardId = String(req.params.id || '').trim();
     const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
     const idx = battleCards.findIndex((c) => c.id === cardId);
@@ -8497,7 +8707,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     });
   });
 
-  app.post('/api/admin/battle-cards/:id/cancel', (req, res) => {
+  app.post('/api/admin/battle-cards/:id/cancel', async (req, res) => {
     const auth = getAuthUser(req);
     if (!auth) {
       return res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.' });
@@ -8505,6 +8715,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     if (!isOwnerIdentifier(auth.user.identifier)) {
       return res.status(403).json({ error: 'Quyền hủy/thu hồi thẻ đã khóa đối với Admin. Chỉ Chủ sở hữu (Owner) mới có quyền thực hiện.' });
     }
+    await ensureRemoteKvHydrated(true);
     const cardId = String(req.params.id || '').trim();
     const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
     const idx = battleCards.findIndex((c) => c.id === cardId);
@@ -8529,7 +8740,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     });
   });
 
-  const handleDeleteBattleCard: express.RequestHandler = (req, res) => {
+  const handleDeleteBattleCard: express.RequestHandler = async (req, res) => {
     const auth = getAuthUser(req);
     if (!auth) {
       return res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.' });
@@ -8537,6 +8748,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
     if (!isOwnerIdentifier(auth.user.identifier)) {
       return res.status(403).json({ error: 'Quyền xóa thẻ đã khóa đối với Admin. Chỉ Chủ sở hữu (Owner) mới có quyền xóa thẻ.' });
     }
+    await ensureRemoteKvHydrated(true);
     const cardId = String(req.params.id || '').trim();
     const battleCards = readJson<BattleUltraSeaCardRecord[]>('battle-cards.json', []);
     const idx = battleCards.findIndex((c) => c.id === cardId);
@@ -8854,11 +9066,11 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
           ...base,
           ...common,
           statusCode: 'pending_payment',
-          statusLabel: 'Đơn QR đang chờ duyệt',
+          statusLabel: 'Đơn QR đang chờ thanh toán',
           severity: 'warning',
-          summary: `Đơn mua thẻ ${matchedCard.orderCode} (${matchedCard.amount.toLocaleString('vi-VN')} VNĐ) đang ở trạng thái chờ Owner/Admin xác nhận chuyển khoản VietQR. Thẻ chưa được phát hành Số Seri & Mã Thẻ.`,
+          summary: `Đơn mua thẻ ${matchedCard.orderCode} (${matchedCard.amount.toLocaleString('vi-VN')} VNĐ) đang ở trạng thái chờ hệ thống ngân hàng tự động ghi nhận chuyển khoản VietQR. Ngay khi nhận tiền, thẻ sẽ được phát hành lập tức (không duyệt thủ công).`,
           recommendedAction:
-            'Vui lòng chờ Admin xác nhận giao dịch chuyển khoản hoặc gửi phiếu hỗ trợ kèm thời gian chuyển tiền để được duyệt nhanh.',
+            'Bấm "Tôi đã chuyển · Kiểm tra ngay" tại trang Mua Thẻ. Nếu đã chuyển khoản đúng STK & nội dung nhưng chờ lâu, hãy gửi phiếu hỗ trợ kèm thời gian chuyển tiền để Owner đối chiếu sao kê.',
         };
       }
 
@@ -9017,7 +9229,7 @@ QUY TẮC BẮT BUỘC:
    - Trình bày ngắn gọn, dễ hiểu tình trạng thực tế mà máy chủ vừa kiểm tra được (statusCode: ${inspection.statusCode}).
    - Đặt 1-2 câu hỏi kiểm tra/làm rõ cụ thể tùy trường hợp:
      * Nếu statusCode = "missing_input" (chưa có Số Seri/Mã Thẻ/Mã đơn): hỏi rõ họ mua thẻ qua chuyển khoản QR hay được cấp phát, lúc nạp màn hình báo lỗi gì, và nhờ họ gửi Số Seri (14 ký tự), Mã Thẻ (12 ký tự) hoặc Mã đơn (BUS-XXXXXX) ngay vào khung chat để tra cứu trực tiếp.
-     * Nếu statusCode = "pending_payment": trấn an đơn đang chờ duyệt QR, hỏi họ đã chuyển khoản lúc mấy giờ và đúng nội dung mã đơn chưa để đối chiếu, đồng thời gợi ý bấm "Gửi Phiếu Hỗ Trợ Cho Admin" nếu đã chuyển lâu.
+     * Nếu statusCode = "pending_payment": trấn an đơn đang chờ hệ thống ngân hàng tự động ghi nhận chuyển khoản VietQR (thẻ tự phát hành & gửi Gmail lập tức khi tiền vào, không cần duyệt thủ công), hỏi họ đã chuyển khoản lúc mấy giờ và đúng nội dung mã đơn chưa, gợi ý bấm "Tôi đã chuyển · Kiểm tra ngay" hoặc "Gửi Phiếu Hỗ Trợ Cho Admin" nếu đã chuyển lâu.
      * Nếu statusCode = "valid_unused": báo tin vui thẻ đang hợp lệ và chưa nạp, hỏi họ đã nạp tại mục Thẻ Game (#/cards) hay Cổng Nạp (#/donate) và gặp lỗi gì để hướng dẫn kiểm tra ký tự O/0, I/1 và đúng mệnh giá.
      * Nếu statusCode = "wrong_denomination": chỉ rõ sự chênh lệch giữa mệnh giá họ chọn và mệnh giá thực của thẻ, hướng dẫn chọn lại đúng mệnh giá để nạp thành công ngay.
      * Nếu statusCode = "already_redeemed":
@@ -9048,7 +9260,7 @@ ${JSON.stringify(inspection, null, 2)}
       case 'missing_input':
         return `Chào ${playerName}, mình đã tiếp nhận yêu cầu hỗ trợ về "${context?.issueCategory || 'Lỗi nạp thẻ'}" của bạn.\n\nHiện tại trên hồ sơ chưa có Số Seri, Mã Thẻ hoặc Mã đơn để mình tra cứu trực tiếp trên máy chủ. Để mình kiểm tra chuẩn xác như quy trình hỗ trợ thẻ, bạn cho mình biết thêm:\n- Bạn đã mua thẻ Battle Ultra Sea qua QR lúc nào và đã nhận được ảnh thẻ trong Gmail chưa?\n- Khi bấm nạp trên web màn hình báo lỗi gì, và bạn có thể dán giúp mình Số Seri (14 ký tự), Mã Thẻ (12 ký tự) hoặc Mã đơn (BUS-XXXXXX) vào khung chat này không?`;
       case 'pending_payment':
-        return `Chào ${playerName}, mình đã tìm thấy đơn ${inspection.orderCode || ''} trên hệ thống và hiện đơn đang ở trạng thái chờ xác nhận thanh toán VietQR.\n\nBạn cho mình hỏi bạn đã chuyển khoản vào lúc mấy giờ và có ghi đúng nội dung mã đơn không? Nếu bạn đã chuyển khoản xong và chờ lâu, hãy bấm nút "Gửi Phiếu Hỗ Trợ Cho Admin" bên dưới để Chủ sở hữu kiểm tra giao dịch ngân hàng và phát hành thẻ cho bạn nhé.`;
+        return `Chào ${playerName}, mình đã tìm thấy đơn ${inspection.orderCode || ''} trên hệ thống và hiện đơn đang ở trạng thái chờ hệ thống ngân hàng tự động ghi nhận chuyển khoản VietQR (thẻ sẽ phát hành & gửi Gmail lập tức khi tiền vào, không cần duyệt thủ công).\n\nBạn cho mình hỏi bạn đã chuyển khoản vào lúc mấy giờ và có ghi đúng nội dung mã đơn không? Hãy thử bấm "Tôi đã chuyển · Kiểm tra ngay", hoặc nếu đã chuyển lâu hãy bấm nút "Gửi Phiếu Hỗ Trợ Cho Admin" bên dưới để Chủ sở hữu đối chiếu sao kê nhé.`;
       case 'valid_unused':
         return `Chào ${playerName}, mình đã đối chiếu trực tiếp và xác nhận thẻ ${inspection.orderCode || ''} đang hợp lệ và CHƯA ĐƯỢC NẠP.\n\nBạn có thể cho mình biết khi thử nạp ở mục Thẻ Game (#/cards) hay Cổng Nạp (#/donate), hệ thống báo lỗi cụ thể thế nào không? Mình gợi ý kiểm tra kỹ các ký tự dễ nhầm như O/0, I/1 và chọn đúng mệnh giá thẻ nhé.`;
       case 'wrong_denomination':
@@ -9652,11 +9864,12 @@ ${JSON.stringify(inspection, null, 2)}
   });
 
   // Live denomination auto-detection lookup: requires BOTH 14-char Serial AND 12-char Code
-  app.post('/api/battle-cards/lookup', (req, res) => {
+  app.post('/api/battle-cards/lookup', async (req, res) => {
     const auth = getAuthUser(req);
     if (!auth) {
       return res.status(401).json({ error: 'Vui lòng đăng nhập để kiểm tra mệnh giá thẻ.' });
     }
+    await ensureRemoteKvHydrated(true);
     const cleanSerial = String(req.body?.serial || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     const cleanCode = String(req.body?.pin || req.body?.code || '')
       .trim()
@@ -9710,6 +9923,7 @@ ${JSON.stringify(inspection, null, 2)}
         error: 'Bạn cần đăng nhập để nạp thẻ Battle Ultra Sea và cộng Linh Thạch vào tài khoản.',
       });
     }
+    await ensureRemoteKvHydrated(true);
     const { cardType, amount, serial, pin } = req.body || {};
     const cleanSerial = String(serial || '').trim().toUpperCase().replace(/\s+/g, '');
     const cleanPin = String(pin || '').trim().toUpperCase().replace(/\s+/g, '');

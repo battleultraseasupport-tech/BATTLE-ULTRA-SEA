@@ -260,6 +260,12 @@ export function BattleUltraSeaCardsView({
   const [adminCards, setAdminCards] = useState<BattleUltraSeaCardRecord[]>([]);
   const [loadingAdminCards, setLoadingAdminCards] = useState(false);
   const [adminSmtpReady, setAdminSmtpReady] = useState<boolean>(false);
+  const [bankAutoStatus, setBankAutoStatus] = useState<{
+    webhookConfigured: boolean;
+    historyApiConfigured: boolean;
+    autoConfigured: boolean;
+  } | null>(null);
+  const [adminWebhookUrl, setAdminWebhookUrl] = useState<string>('');
   const [adminFilter, setAdminFilter] = useState<AdminFilter>('all');
   const [adminBusyId, setAdminBusyId] = useState<string | null>(null);
   const [adminNotice, setAdminNotice] = useState<{ ok: boolean; text: string } | null>(null);
@@ -325,9 +331,20 @@ export function BattleUltraSeaCardsView({
     setLoadingMyCards(true);
     try {
       const res = await authFetch('/api/battle-cards/my');
-      const data = await readJsonSafe<{ ok?: boolean; cards?: BattleUltraSeaCardRecord[] }>(res);
+      const data = await readJsonSafe<{
+        ok?: boolean;
+        cards?: BattleUltraSeaCardRecord[];
+        bankAutoStatus?: {
+          webhookConfigured: boolean;
+          historyApiConfigured: boolean;
+          autoConfigured: boolean;
+        };
+      }>(res);
       if (res.ok && Array.isArray(data.cards)) {
         setMyCards(data.cards);
+        if (data.bankAutoStatus) {
+          setBankAutoStatus(data.bankAutoStatus);
+        }
       }
     } catch {
       // Ignore transient error
@@ -348,11 +365,19 @@ export function BattleUltraSeaCardsView({
         ok?: boolean;
         cards?: BattleUltraSeaCardRecord[];
         smtpConfigured?: boolean;
+        bankAutoStatus?: {
+          webhookConfigured: boolean;
+          historyApiConfigured: boolean;
+          autoConfigured: boolean;
+        };
+        webhookUrl?: string;
         error?: string;
       }>(res);
       if (res.ok && Array.isArray(data.cards)) {
         setAdminCards(data.cards);
         setAdminSmtpReady(Boolean(data.smtpConfigured));
+        if (data.bankAutoStatus) setBankAutoStatus(data.bankAutoStatus);
+        if (data.webhookUrl) setAdminWebhookUrl(data.webhookUrl);
       } else if (!res.ok) {
         setAdminNotice({
           ok: false,
@@ -414,9 +439,20 @@ export function BattleUltraSeaCardsView({
           forceBankCheck ? '/api/battle-cards/check-bank' : '/api/battle-cards/my',
           forceBankCheck ? { method: 'POST' } : undefined
         );
-        const data = await readJsonSafe<{ ok?: boolean; cards?: BattleUltraSeaCardRecord[] }>(res);
+        const data = await readJsonSafe<{
+          ok?: boolean;
+          cards?: BattleUltraSeaCardRecord[];
+          bankAutoStatus?: {
+            webhookConfigured: boolean;
+            historyApiConfigured: boolean;
+            autoConfigured: boolean;
+          };
+        }>(res);
         if (!res.ok || !Array.isArray(data.cards)) return;
         setMyCards(data.cards);
+        if (data.bankAutoStatus) {
+          setBankAutoStatus(data.bankAutoStatus);
+        }
         const matched = data.cards.find((c) => c.id === pendingQrOrder.order.id);
         if (!matched) {
           setPendingQrOrder(null);
@@ -432,17 +468,21 @@ export function BattleUltraSeaCardsView({
           setBuyNotice({
             ok: true,
             text: matched.emailSent
-              ? `Thanh toán thành công! Thẻ ${matched.orderCode} đã được phát hành và gửi tới Gmail ${matched.recipientEmail}.`
-              : `Thanh toán thành công! Thẻ ${matched.orderCode} đã sẵn sàng trong mục Thẻ Đã Mua.`,
+              ? `Thanh toán thành công! Thẻ ${matched.orderCode} đã được phát hành lập tức và gửi tới Gmail ${matched.recipientEmail}.`
+              : `Thanh toán thành công! Thẻ ${matched.orderCode} đã được phát hành lập tức ngay bên dưới & trong mục Thẻ Đã Mua.`,
           });
           if (canManageAdminCards) void fetchAdminCards();
         } else if (matched.status === 'cancelled' || matched.status === 'revoked') {
           setPendingQrOrder(null);
           setBuyNotice({ ok: false, text: `Đơn ${matched.orderCode} đã bị hủy hoặc thu hồi.` });
         } else if (forceBankCheck) {
+          const autoReady = data.bankAutoStatus?.autoConfigured ?? bankAutoStatus?.autoConfigured;
           setBuyNotice({
-            ok: true,
-            text: `Đơn ${matched.orderCode} vẫn đang chờ hệ thống ngân hàng khớp giao dịch. Nếu bạn vừa chuyển khoản xong, vui lòng đợi vài giây rồi thử lại.`,
+            ok: autoReady !== false,
+            text:
+              autoReady === false
+                ? `Đơn ${matched.orderCode} chưa tự khớp được vì máy chủ chưa kết nối Webhook / API ngân hàng tự động (SePay, Casso hoặc BANK_HISTORY_API_URL). Chủ sở hữu cần gắn webhook /api/bank/webhook để tự phát hành lập tức khi tiền vào.`
+                : `Đơn ${matched.orderCode} chưa thấy giao dịch ngân hàng khớp. Nếu bạn vừa chuyển khoản đúng STK & nội dung ${matched.orderCode}, vui lòng đợi vài giây để hệ thống tự phát hành lập tức.`,
           });
         }
       } catch {
@@ -451,7 +491,7 @@ export function BattleUltraSeaCardsView({
         if (forceBankCheck) setCheckingPendingQr(false);
       }
     },
-    [pendingQrOrder, hasCurrentUser, authFetch, canManageAdminCards, fetchAdminCards]
+    [pendingQrOrder, hasCurrentUser, authFetch, canManageAdminCards, fetchAdminCards, bankAutoStatus]
   );
 
   const handleDeleteMyPendingCard = useCallback(
@@ -501,7 +541,7 @@ export function BattleUltraSeaCardsView({
     if (!pendingQrOrder?.order?.id || !hasCurrentUser) return;
     const timer = window.setInterval(() => {
       void checkPendingQrOrder(false);
-    }, 5000);
+    }, 3000);
     return () => window.clearInterval(timer);
   }, [pendingQrOrder?.order?.id, hasCurrentUser, checkPendingQrOrder]);
 
@@ -626,6 +666,11 @@ export function BattleUltraSeaCardsView({
           order?: BattleUltraSeaCardRecord;
           qrUrl?: string;
           bankInfo?: typeof bankInfo;
+          bankAutoStatus?: {
+            webhookConfigured: boolean;
+            historyApiConfigured: boolean;
+            autoConfigured: boolean;
+          };
           profile?: UserProfile;
           message?: string;
           error?: string;
@@ -641,6 +686,9 @@ export function BattleUltraSeaCardsView({
         if (data.bankInfo) {
           setBankInfo(data.bankInfo);
         }
+        if (data.bankAutoStatus) {
+          setBankAutoStatus(data.bankAutoStatus);
+        }
         if (data.pending && data.order && data.qrUrl) {
           setQrImgError(false);
           setPendingQrOrder({ order: data.order, qrUrl: data.qrUrl });
@@ -648,7 +696,7 @@ export function BattleUltraSeaCardsView({
             ok: true,
             text:
               data.message ||
-              'Đã tạo đơn mua thẻ QR. Sau khi xác nhận chuyển khoản, hệ thống sẽ gửi Mã thẻ & Số seri về Gmail.',
+              'Đã tạo đơn mua thẻ QR. Ngay khi chuyển khoản thành công, hệ thống tự động phát hành lập tức và gửi về Gmail.',
           });
         } else if (data.card) {
           setPurchasedCard(data.card);
@@ -1134,7 +1182,7 @@ export function BattleUltraSeaCardsView({
                       Chuyển Khoản / VietQR {bankInfo.bankLabel} ({formatVnd(buyAmount)})
                     </div>
                     <div className="text-[11px] text-slate-300">
-                      Thanh toán bằng tiền thật đúng số tiền <strong>{formatVnd(buyAmount)}</strong>. Sau khi hệ thống ngân hàng xác nhận đã nhận tiền, ảnh thẻ Battle Ultra Sea (Số Seri, Mã Thẻ &amp; mã QR) sẽ được gửi về Gmail ở trên.
+                      Thanh toán bằng tiền thật đúng số tiền <strong>{formatVnd(buyAmount)}</strong>. Ngay khi chuyển khoản thành công, hệ thống tự động phát hành lập tức ảnh thẻ Battle Ultra Sea (Số Seri, Mã Thẻ &amp; mã QR) về Gmail ở trên (không cần duyệt thủ công).
                     </div>
                   </div>
                 </div>
@@ -1171,7 +1219,7 @@ export function BattleUltraSeaCardsView({
               </button>
             </form>
 
-            {/* Instant Purchase Result (no duplicate card image rendered below the buy button) */}
+            {/* Instant Purchase Result (shows issued serial & code immediately without duplicate card PNG) */}
             {purchasedCard && (
               <div className="rounded-2xl border-2 border-emerald-400/60 bg-[#071a2b] p-5 space-y-3 shadow-xl">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1184,16 +1232,61 @@ export function BattleUltraSeaCardsView({
                   </span>
                 </div>
 
+                {purchasedCard.serial && purchasedCard.code && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="rounded-xl border border-amber-400/40 bg-[#0b1628] px-3 py-2 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-bold text-amber-300 uppercase">Số Seri (14 ký tự)</div>
+                        <div className="font-mono text-xs sm:text-sm font-extrabold text-white tracking-wider truncate">
+                          {purchasedCard.serial}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void copyText(`bought-s-${purchasedCard.id}`, purchasedCard.serial)}
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-[#071222] text-amber-300 hover:border-amber-400 cursor-pointer"
+                        title="Sao chép Số Seri"
+                      >
+                        {copiedKey === `bought-s-${purchasedCard.id}` ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                    <div className="rounded-xl border border-cyan-400/40 bg-[#0b1628] px-3 py-2 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-bold text-cyan-300 uppercase">Mã Thẻ (12 ký tự)</div>
+                        <div className="font-mono text-xs sm:text-sm font-extrabold text-white tracking-wider truncate">
+                          {purchasedCard.code}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void copyText(`bought-c-${purchasedCard.id}`, purchasedCard.code)}
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-[#071222] text-cyan-300 hover:border-cyan-400 cursor-pointer"
+                        title="Sao chép Mã Thẻ"
+                      >
+                        {copiedKey === `bought-c-${purchasedCard.id}` ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <p className="text-xs text-slate-200 leading-relaxed">
                   {purchasedCard.emailSent ? (
                     <>
-                      Ảnh thẻ Battle Ultra Sea (gồm Số Seri, Mã Thẻ &amp; mã QR) đã được gửi tới Gmail{' '}
-                      <strong className="text-white">{purchasedCard.recipientEmail}</strong>. Bạn cũng có thể xem lại trong mục{' '}
+                      Ảnh thẻ Battle Ultra Sea (gồm Số Seri, Mã Thẻ &amp; mã QR) đã được gửi lập tức tới Gmail{' '}
+                      <strong className="text-white">{purchasedCard.recipientEmail}</strong> và lưu trong mục{' '}
                       <strong className="text-cyan-300">Thẻ Đã Mua</strong>.
                     </>
                   ) : (
                     <>
-                      Thẻ Battle Ultra Sea của bạn đã được lưu an toàn trong mục{' '}
+                      Thẻ Battle Ultra Sea của bạn đã được phát hành lập tức &amp; lưu an toàn trong mục{' '}
                       <strong className="text-cyan-300">Thẻ Đã Mua</strong> (Gmail nhận:{' '}
                       <strong className="text-white">{purchasedCard.recipientEmail}</strong>).
                     </>
@@ -1286,10 +1379,10 @@ export function BattleUltraSeaCardsView({
                 </div>
 
                 <p className="text-[11px] text-slate-400">
-                  Hệ thống tự động kiểm tra giao dịch ngân hàng mỗi 5 giây (đơn chờ thanh toán sẽ <strong>tự động xóa sau 12 giờ</strong> nếu chưa thanh toán). Nhập đúng STK{' '}
+                  Hệ thống tự động kiểm tra giao dịch ngân hàng mỗi 3 giây (đơn chưa thanh toán sẽ <strong>tự động xóa sau 12 giờ</strong>). Nhập đúng STK{' '}
                   <strong className="font-mono text-amber-300">{bankInfo.accountNo}</strong> và nội dung{' '}
-                  <strong className="font-mono text-white">{pendingQrOrder.order.orderCode}</strong> (hoặc quét mã QR ở trên để tự điền sẵn) — thẻ Battle Ultra Sea (Số Seri 14 ký tự + Mã Thẻ 12 ký tự) sẽ được phát hành ngay và gửi về Gmail{' '}
-                  <strong className="text-slate-200">{pendingQrOrder.order.recipientEmail}</strong>.
+                  <strong className="font-mono text-white">{pendingQrOrder.order.orderCode}</strong> (hoặc quét mã QR ở trên) — ngay khi chuyển khoản xong, thẻ Battle Ultra Sea sẽ được <strong>gửi lập tức</strong> về Gmail{' '}
+                  <strong className="text-slate-200">{pendingQrOrder.order.recipientEmail}</strong> không cần duyệt thủ công.
                 </p>
               </div>
             )}
@@ -1673,8 +1766,8 @@ export function BattleUltraSeaCardsView({
                       </div>
                     ) : (
                       <div className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-                        Đơn đang chờ xác nhận chuyển khoản VietQR. Mã thẻ &amp; Số seri sẽ được tạo và gửi về Gmail{' '}
-                        <strong>{card.recipientEmail}</strong> sau khi duyệt.
+                        Đơn đang chờ hệ thống ngân hàng ghi nhận chuyển khoản VietQR. Ngay khi nhận tiền, Mã thẻ &amp; Số seri sẽ tự động phát hành lập tức và gửi về Gmail{' '}
+                        <strong>{card.recipientEmail}</strong> (không duyệt thủ công).
                       </div>
                     )}
 
@@ -1698,7 +1791,7 @@ export function BattleUltraSeaCardsView({
                                   card.status === 'redeemed'
                                     ? 'Đã nạp nhưng chưa cộng Linh Thạch'
                                     : card.status === 'pending_payment'
-                                    ? 'Đơn mua QR chờ duyệt lâu'
+                                    ? 'Đơn mua QR chưa nhận thẻ sau khi chuyển khoản'
                                     : 'Nạp báo lỗi / không nhận',
                                 description:
                                   card.status === 'redeemed'
@@ -1827,6 +1920,46 @@ export function BattleUltraSeaCardsView({
               </div>
             )}
 
+            {bankAutoStatus && (
+              <div
+                className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1.5 ${
+                  bankAutoStatus.autoConfigured
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-100'
+                    : 'border-amber-500/50 bg-amber-500/10 text-amber-100'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold">
+                    {bankAutoStatus.autoConfigured
+                      ? 'Gửi thẻ tự động lập tức khi nhận tiền: Đang bật'
+                      : 'Gửi thẻ tự động khi thanh toán: Chưa kết nối Webhook / API ngân hàng'}
+                  </span>
+                  {adminWebhookUrl && (
+                    <button
+                      type="button"
+                      onClick={() => void copyText('admin-bank-webhook', adminWebhookUrl)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-600 bg-[#071222] px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:border-cyan-400 cursor-pointer"
+                    >
+                      {copiedKey === 'admin-bank-webhook' ? (
+                        <Check className="h-3 w-3 text-emerald-400" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      <span>Copy Webhook URL</span>
+                    </button>
+                  )}
+                </div>
+                {!bankAutoStatus.autoConfigured && (
+                  <p className="text-[11px] text-amber-200/90 leading-relaxed">
+                    Để thẻ tự động phát hành &amp; gửi Gmail lập tức ngay khi người mua chuyển khoản (không duyệt thủ công), hãy gắn{' '}
+                    <span className="font-mono text-white">{adminWebhookUrl || '/api/bank/webhook'}</span> trên SePay / Casso cùng biến{' '}
+                    <span className="font-mono text-white">BANK_WEBHOOK_SECRET</span> (hoặc cấu hình{' '}
+                    <span className="font-mono text-white">BANK_HISTORY_API_URL</span>).
+                  </p>
+                )}
+              </div>
+            )}
+
             {adminNotice && (
               <div
                 className={`rounded-xl border p-3 text-xs font-medium ${
@@ -1915,7 +2048,7 @@ export function BattleUltraSeaCardsView({
                   { id: 'all', label: `Tất cả (${adminCards.length})` },
                   {
                     id: 'pending_payment',
-                    label: `Chờ duyệt (${adminCards.filter((c) => c.status === 'pending_payment').length})`,
+                    label: `Chờ thanh toán (${adminCards.filter((c) => c.status === 'pending_payment').length})`,
                   },
                   {
                     id: 'issued',
@@ -2040,7 +2173,7 @@ export function BattleUltraSeaCardsView({
                               className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-500 cursor-pointer disabled:opacity-50"
                             >
                               <Check className="h-3.5 w-3.5" />
-                              <span>Xác nhận &amp; Gửi Mail</span>
+                              <span>Phát hành dự phòng</span>
                             </button>
                           )}
 
