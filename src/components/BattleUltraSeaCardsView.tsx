@@ -181,9 +181,7 @@ export function BattleUltraSeaCardsView({
 
   // Buy state
   const [buyAmount, setBuyAmount] = useState<number>(50000);
-  const [buyEmail, setBuyEmail] = useState<string>(
-    currentUser?.authType === 'gmail' ? currentUser.identifier : ''
-  );
+  const [buyEmail, setBuyEmail] = useState<string>('');
   const [buySubmitting, setBuySubmitting] = useState(false);
   const [buyNotice, setBuyNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [purchasedCard, setPurchasedCard] = useState<BattleUltraSeaCardRecord | null>(null);
@@ -274,12 +272,6 @@ export function BattleUltraSeaCardsView({
   const [issueNote, setIssueNote] = useState('');
   const [issuing, setIssuing] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (currentUser?.authType === 'gmail' && !buyEmail) {
-      setBuyEmail(currentUser.identifier);
-    }
-  }, [currentUser, buyEmail]);
 
   const copyText = async (key: string, value: string) => {
     if (!value) return;

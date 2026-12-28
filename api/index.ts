@@ -7734,9 +7734,7 @@ Hãy viết 1 câu ngắn gọn (tiếng Việt, lịch sự) xác nhận đã k
       });
     }
 
-    const defaultEmail =
-      auth.user.authType === 'gmail' ? auth.user.identifier.trim().toLowerCase() : '';
-    const cleanEmail = String(recipientEmail || defaultEmail).trim().toLowerCase();
+    const cleanEmail = String(recipientEmail || '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return res.status(400).json({
         error: 'Vui lòng nhập địa chỉ Gmail hợp lệ để nhận Mã thẻ và Số seri.',
